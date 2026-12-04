@@ -10,27 +10,11 @@ namespace AuroraScript.Compiler.Backend.Binding
 {
     internal static class ClosurePlanner
     {
-        public static void PlanModule(ModulePlan modulePlan)
+        public static void BindCaptures(ModulePlan modulePlan)
         {
             ArgumentNullException.ThrowIfNull(modulePlan);
 
-            if (modulePlan.Functions.Count == 0)
-            {
-                return;
-            }
-
-            if (modulePlan.Functions.Count == 1 &&
-                modulePlan.Functions[0].NestedFunctions.Length == 0)
-            {
-                PlanSingleNonNestedFunction(modulePlan.Functions[0]);
-                return;
-            }
-
-            if (!HasNestedFunctions(modulePlan))
-            {
-                PlanFlatModule(modulePlan);
-                return;
-            }
+            if (!HasNestedFunctions(modulePlan)) return;
 
             var parentByIndex = new int[modulePlan.Functions.Count];
             Array.Fill(parentByIndex, -1);
@@ -86,31 +70,16 @@ namespace AuroraScript.Compiler.Backend.Binding
                 var function = modulePlan.Functions[i];
                 function.UpvalueSlots = builders.Upvalues[i]?.ToArray() ?? Array.Empty<UpvalueSlot>();
                 function.CapturedLocalSlots = builders.CapturedLocals[i]?.ToArray() ?? Array.Empty<UpvalueSlot>();
-                if (function.IsDirectCallCandidate && !CanBindModuleDirectCall(function))
-                {
-                    function.IsDirectCallCandidate = false;
-                    if (function.IsModuleFunction && function.Visibility == FunctionVisibility.InternalOnly)
-                    {
-                        function.Visibility = FunctionVisibility.ModuleVisible;
-                    }
-                }
-                else
-                {
-                    PreserveWideCallFallback(function);
-                }
-
-                function.RequiresClosureObject = RequiresClosureObject(function);
-                function.CanCacheClosureObject = function.RequiresClosureObject &&
-                    function.UpvalueSlots.Length == 0 &&
-                    !function.IsModuleFunction &&
-                    function.IsLambda;
             }
         }
 
-        private static void PlanSingleNonNestedFunction(FunctionPlan function)
+        public static void PlanEntries(ModulePlan module)
         {
-            function.UpvalueSlots = Array.Empty<UpvalueSlot>();
-            function.CapturedLocalSlots = Array.Empty<UpvalueSlot>();
+            foreach (var function in module.Functions) PlanEntry(function);
+        }
+
+        private static void PlanEntry(FunctionPlan function)
+        {
             if (function.IsDirectCallCandidate && !CanBindModuleDirectCall(function))
             {
                 function.IsDirectCallCandidate = false;
@@ -144,18 +113,11 @@ namespace AuroraScript.Compiler.Backend.Binding
             return false;
         }
 
-        private static void PlanFlatModule(ModulePlan modulePlan)
-        {
-            for (var i = 0; i < modulePlan.Functions.Count; i++)
-            {
-                PlanSingleNonNestedFunction(modulePlan.Functions[i]);
-            }
-        }
-
         private static bool CanBindModuleDirectCall(FunctionPlan function)
         {
             return (function.IsModuleFunction ||
                     function.CallableType != null) &&
+                !function.HasRestParameter &&
                 (!function.HasDefaultParameters || function.IsNativeDeclared) &&
                 function.UpvalueSlots.Length == 0 &&
                 function.CapturedLocalSlots.Length == 0;
@@ -204,8 +166,10 @@ namespace AuroraScript.Compiler.Backend.Binding
             var result = new List<string>[modulePlan.Functions.Count];
             for (var i = 0; i < modulePlan.Functions.Count; i++)
             {
-                var collector = new FreeNameCollector(modulePlan.Functions[i]);
-                collector.Visit(modulePlan.Functions[i].Declaration?.Body);
+                var function = modulePlan.Functions[i];
+                var collector = new FreeNameCollector(function);
+                foreach (var parameter in function.Declaration.Parameters) collector.Visit(parameter.Initializer);
+                collector.Visit(function.Declaration.Body);
                 result[i] = collector.Names;
             }
             return result;

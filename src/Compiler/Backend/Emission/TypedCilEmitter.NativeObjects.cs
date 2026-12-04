@@ -396,17 +396,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 return false;
             }
-            if (TryEmitNativeFieldCompoundWrite(
-                    expression,
-                    memberName,
-                    owner,
-                    field,
-                    out kind))
-            {
-                return true;
-            }
-            if (
-                !HostExportArgumentFacts.CanPass(
+            if (!HostExportArgumentFacts.CanPass(
                     field.Kind,
                     field.Field.FieldType,
                     _code.GetExpressionType(expression.Value)))
@@ -431,30 +421,27 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private bool TryEmitNativeFieldCompoundWrite(
-            SetPropertyExpression expression,
+            CompoundExpression expression,
+            GetPropertyExpression property,
             string memberName,
-            HostNativeObjectDescriptor owner,
-            HostNativeFieldDescriptor field,
             out StackValueKind kind)
         {
             kind = StackValueKind.Datum;
-            if (field.Kind is not (AuroraExportValueKind.Number or AuroraExportValueKind.Int32) ||
-                expression.Value is not BinaryExpression binary ||
-                binary.Left is not GetPropertyExpression read ||
-                !ReferenceEquals(read.Object, expression.Object) ||
-                !TryGetStaticPropertyName(read.Property, out var readName) ||
-                !StringComparer.Ordinal.Equals(readName, memberName) ||
-                !IsNativeFieldCompoundOperator(field.Kind, binary.Operator) ||
+            var op = expression.Operator.SimplerOperator;
+            if (!TryGetNativeField(property.Object, memberName, out var owner, out var field) ||
+                field.IsReadOnly ||
+                field.Kind is not (AuroraExportValueKind.Number or AuroraExportValueKind.Int32) ||
+                !IsNativeFieldCompoundOperator(field.Kind, op) ||
                 !HostExportArgumentFacts.CanPass(
                     field.Kind,
                     field.Field.FieldType,
-                    _code.GetExpressionType(binary)))
+                    _code.GetExpressionType(expression)))
             {
                 return false;
             }
 
             var receiver = DeclareLocal(owner.ClrType);
-            EmitNativeReceiver(expression.Object, owner);
+            EmitNativeReceiver(property.Object, owner);
             _il.Emit(OpCodes.Stloc, receiver);
 
             var result = DeclareLocal(field.Field.FieldType);
@@ -462,11 +449,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldfld, field.Field);
             if (field.Kind == AuroraExportValueKind.Number)
             {
-                EmitNumericBinaryRight(binary.Operator, binary.Right);
+                EmitNumericBinaryRight(op, expression.Right);
             }
             else
             {
-                EmitNativeInt32BinaryRight(binary.Operator, binary.Right);
+                EmitNativeInt32BinaryRight(op, expression.Right);
             }
             _il.Emit(OpCodes.Stloc, result);
 

@@ -26,7 +26,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var thunk = plan.Thunk ??= GetCallableThunk(plan);
 
             _il.Emit(OpCodes.Ldarg_0);
-            EmitDatum(call.Target);
+            EmitCallTarget(call.Target, plan.Callable);
             for (var i = 0; i < call.Arguments.Count; i++)
             {
                 EmitDirectArgument(call.Arguments[i], plan.ParameterTypes[i]);

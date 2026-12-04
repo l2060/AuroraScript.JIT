@@ -526,7 +526,7 @@ public sealed class NativeFunctionTests
             () => workspace.CompileModuleAsync(
                 "native func value(Number input = Math.random()) Number { return input; }"));
         Assert.Contains(
-            "must be a compile-time primitive constant",
+            "parameter default cannot contain a function call",
             nonConstantDefault.Message,
             StringComparison.Ordinal);
 

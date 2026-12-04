@@ -200,6 +200,8 @@ namespace AuroraScript.Compiler.Backend.Plans
         public FunctionId[] NestedFunctions { get; set; }
         public bool IsDirectCallCandidate { get; set; }
         public bool HasDefaultParameters { get; set; }
+        public bool HasRestParameter => Declaration.Parameters.Count != 0 && Declaration.Parameters[^1].IsSpreadOperator;
+        public bool IsReassigned { get; set; }
         public bool HasProtectedRegion { get; set; }
         public bool HasReturnInFinally { get; set; }
         public HashSet<Statement> LoopsWithFinallyTransfer { get; set; }
@@ -387,6 +389,16 @@ namespace AuroraScript.Compiler.Backend.Plans
             return false;
         }
 
+        private readonly Dictionary<FunctionDeclaration, FunctionPlan> _functionsByDeclaration = new(ReferenceEqualityComparer.Instance);
+
+        public bool TryGetFunction(AstNode declaration, out FunctionPlan function)
+        {
+            if (declaration is FunctionDeclaration declared)
+                return _functionsByDeclaration.TryGetValue(declared, out function);
+            function = null;
+            return false;
+        }
+
         public void AddFunction(FunctionPlan function)
         {
             if (!function.Module.Equals(Id))
@@ -396,6 +408,7 @@ namespace AuroraScript.Compiler.Backend.Plans
             _functionIndices.Add(function.Id, _functions.Count);
             function.ModuleIndex = _functions.Count;
             _functions.Add(function);
+            if (function.Declaration != null) _functionsByDeclaration.Add(function.Declaration, function);
         }
     }
 

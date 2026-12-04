@@ -294,6 +294,8 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo EnterModuleFrame = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.EnterModule), typeof(ScriptModule));
         public static readonly MethodInfo LeaveFrame = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.LeaveFrame), typeof(int));
         public static readonly MethodInfo GetArgument = Method(typeof(CallFrameOps), nameof(CallFrameOps.GetArgument), typeof(Span<ScriptDatum>), typeof(int));
+        public static readonly MethodInfo CollectRest = Method(typeof(CallFrameOps), nameof(CallFrameOps.CollectRest), typeof(Span<ScriptDatum>), typeof(int));
+        public static readonly MethodInfo ArgumentCount = typeof(Span<ScriptDatum>).GetProperty(nameof(Span<ScriptDatum>.Length)).GetMethod;
         public static readonly MethodInfo GetArgumentOrDefault = Method(typeof(CallFrameOps), nameof(CallFrameOps.GetArgumentOrDefault), typeof(Span<ScriptDatum>), typeof(int), typeof(ScriptDatum));
         public static readonly MethodInfo IsNullOrEmpty = Method(typeof(string), nameof(string.IsNullOrEmpty), typeof(string));
         public static readonly MethodInfo StringConcat2 = Method(typeof(string), nameof(string.Concat), typeof(string), typeof(string));

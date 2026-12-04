@@ -18,6 +18,13 @@ namespace AuroraScript.Compiler.Ast
             Token = token;
         }
 
+        internal AstNode Declaration { get; set; }
+
+        internal bool RefersToSameType(TypeReference other) =>
+            other != null && (Declaration != null || other.Declaration != null
+                ? ReferenceEquals(Declaration, other.Declaration)
+                : QualifierName == other.QualifierName && Name == other.Name);
+
         public string Name => Token.Value;
 
         public string QualifierName => Qualifier?.Value;

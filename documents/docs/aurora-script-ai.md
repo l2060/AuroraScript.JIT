@@ -114,7 +114,8 @@ Rules:
 
 - Parameter names must be unique.
 - A rest parameter must be last.
-- A rest parameter cannot have a default value.
+- A rest parameter collects a fresh array and accepts the optional type annotation `Array`.
+- A default is evaluated for an omitted argument. Function and constructor calls inside a default are syntax errors.
 - Function declarations inside a block are local to that block.
 - Lambdas use `=>` and may have expression or block bodies.
 - `native func` requires a return contract. Use `void` for a procedure; it is not an alias for `Null`.
@@ -174,9 +175,8 @@ Literals:
   integers default to int32; exact results outside int32 use wider internal
   integer storage, preserving `2147483647 + 1 == 2147483648` and `typeof "number"`.
   Overflow widens, `% 0` produces NaN, and negative zero is preserved.
-- `(int32)value` follows CLR numeric conversion semantics: truncation toward
-  zero and the .NET result for non-finite or out-of-range values. Strings and
-  booleans are not numeric casts.
+- `(int32)value` truncates numeric values toward zero and rejects non-finite
+  or out-of-range results. Strings and booleans are not numeric casts.
 - Use `(a + b) | 0` or `(a + b) >>> 0` for explicit 32-bit wrapping.
   `>>` is signed for all Number values, including `U` literals; `>>>` is unsigned.
 - Strong boundaries reject known mismatches during compilation and dynamic
@@ -364,7 +364,7 @@ import http from "http";
 - Use `native func work(...) void { ... }` for a procedure. Falling through
   and `return;` are valid; returning an expression is invalid. Direct native
   statement calls use a CLR `void` ABI, while dynamic calls evaluate to `null`.
-- `export type` declares compile-time shapes for native field derivation. Shapes may nest or form cycles (for example `Node { Number value; Node next; }`). They are not runtime contracts; missing or mismatched fields are not rejected as shape errors.
+- `export type` declares compile-time shapes for native field derivation. Shapes may nest or form cycles (for example `Node { Number value; Node next; }`). Typed boundaries validate the declared fields, including nested shapes. Missing fields read as null.
 - Avoid `console.log` in hot paths.
 - Avoid unnecessary closure captures in loops.
 - Cache repeated dynamic property lookups in local variables when the same property is used many times.

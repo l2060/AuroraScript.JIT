@@ -19,17 +19,10 @@ namespace AuroraScript.Compiler.Backend.Emission
             out StackValueKind returnKind)
         {
             returnKind = StackValueKind.Datum;
-            if (!_code.TryGetCallableType(
-                _module.Declaration, call.Target, out var callable, out var callableModule))
-            {
-                if (call.Target is not NameExpression name ||
-                    !TypeReferenceFacts.TryGetFunctionType(_module.Declaration,
-                        GetBindingContract(_code.GetName(name)), out callable)) return false;
-                callableModule = callable.Parent as ModuleDeclaration ?? _module.Declaration;
-            }
-            if (!callable.IsStrong) return false;
-
-            var plan = GetCallablePlan(callable, callableModule);
+            var target = call.Target;
+            while (target is GroupExpression { Expressions.Count: 1 } group) target = group.Expression;
+            if (!_code.TryGetCallableType(_module, target, out var callable, out var scope) || !callable.IsStrong) return false;
+            var plan = GetCallablePlan(callable, scope);
             if (!HasSpread(call.Arguments))
             {
                 if (call.Arguments.Count != callable.Parameters.Count)
@@ -39,7 +32,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     ValidateBoundary(call.Arguments[i], callable.Parameters[i].DeclaredType);
             }
 
-            if (CanUseCallableThunk(call, plan))
+            if (target is NameExpression && CanUseCallableThunk(call, plan))
             {
                 returnKind = EmitCallableThunkCall(call, plan, materializeVoid);
             }

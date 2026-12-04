@@ -15,25 +15,50 @@ namespace AuroraScript.Compiler.Backend.Code
     /// </summary>
     internal static class TypeReferenceFacts
     {
-        public static bool TryGetCallableType(
-            ModuleDeclaration module,
-            FunctionPlan function,
-            IReadOnlyDictionary<NameExpression, BoundName> names,
-            Expression expression,
-            out FunctionTypeDeclaration declaration,
-            out ModuleDeclaration declarationModule)
+        public static TypeReference GetBindingContract(ModulePlan module, FunctionPlan function, BoundName binding)
         {
-            declaration = null;
+            var local = binding.Local;
+            var upvalue = binding.Upvalue;
+            while (!local.IsValid && upvalue.IsValid)
+            {
+                var capture = function.UpvalueSlots[upvalue.Value];
+                function = module.Functions[module.GetFunctionIndex(capture.SourceFunction)];
+                local = capture.SourceLocal;
+                upvalue = capture.SourceUpvalue;
+            }
+            return local.IsValid && function.LocalSlots[local.Value].Declaration is ParameterDeclaration parameter
+                ? parameter.DeclaredType : null;
+        }
+
+        public static TypeReference GetFieldContract(ModulePlan module, FunctionPlan function,
+            IReadOnlyDictionary<NameExpression, BoundName> names, IReadOnlyDictionary<Expression, TypeDeclaration> shapes,
+            Expression owner, string fieldName)
+        {
+            while (owner is GroupExpression { Expressions.Count: 1 } group) owner = group.Expression;
+            if (!shapes.TryGetValue(owner, out var shape) && owner is NameExpression name && names.TryGetValue(name, out var binding))
+                TryGetCustomType(module.Declaration, GetBindingContract(module, function, binding), out shape);
+            if (shape == null) return null;
+            foreach (var field in shape.Fields)
+                if (field.Name.Value == fieldName) return field.Type;
+            return null;
+        }
+
+        public static bool TryGetCallableType(ModulePlan module, FunctionPlan function,
+            IReadOnlyDictionary<NameExpression, BoundName> names, IReadOnlyDictionary<Expression, TypeDeclaration> shapes,
+            Expression expression, out FunctionTypeDeclaration declaration, out ModuleDeclaration declarationModule)
+        {
+            while (expression is GroupExpression { Expressions.Count: 1 } group) expression = group.Expression;
+            var contract = expression switch
+            {
+                NameExpression name when names.TryGetValue(name, out var binding) => GetBindingContract(module, function, binding),
+                CheckExpression check => check.AssertedType,
+                GetPropertyExpression { Property: NameExpression key } property =>
+                    GetFieldContract(module, function, names, shapes, property.Object, key.Identifier.Value),
+                _ => null
+            };
             declarationModule = null;
-            while (expression is GroupExpression group && group.Expressions.Count == 1)
-                expression = group.Expressions[0];
-            if (expression is not NameExpression name ||
-                !names.TryGetValue(name, out var binding) || !binding.IsLocal ||
-                (uint)binding.Local.Value >= (uint)function.LocalSlots.Length ||
-                function.LocalSlots[binding.Local.Value].Declaration is not ParameterDeclaration parameter ||
-                !TryGetFunctionType(module, parameter.DeclaredType, out declaration))
-                return false;
-            declarationModule = declaration.Parent as ModuleDeclaration ?? module;
+            if (!TryGetFunctionType(module.Declaration, contract, out declaration)) return false;
+            declarationModule = declaration.Parent as ModuleDeclaration ?? module.Declaration;
             return true;
         }
 

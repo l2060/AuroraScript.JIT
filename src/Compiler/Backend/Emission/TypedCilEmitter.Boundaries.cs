@@ -72,7 +72,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         _il.Emit(OpCodes.Ldarg_3);
                         _il.Emit(OpCodes.Call, GetShapeCheck(nested));
                     }
-                    else EmitDatumBoundary(field.Type, scope);
+                    else EmitDatumBoundary(field.Type, scope, materializeCallable: false);
                     _il.Emit(OpCodes.Pop);
                 }
                 _il.MarkLabel(done);
@@ -100,23 +100,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 ? GetStructuralFieldType(property.Object, name) : null;
         }
 
-        private TypeReference GetStructuralFieldType(Expression owner, string name)
-        {
-            var shape = _code.GetStructuralType(owner);
-            if (shape == null && owner is NameExpression ownerName &&
-                _code.GetName(ownerName) is var binding && binding.IsLocal &&
-                _function.LocalSlots[binding.Local.Value].Declaration is ParameterDeclaration parameter)
-            {
-                TypeReferenceFacts.TryGetCustomType(
-                    _module.Declaration,
-                    parameter.DeclaredType,
-                    out shape);
-            }
-            if (shape == null) return null;
-            foreach (var field in shape.Fields)
-                if (field.Name.Value == name) return field.Type;
-            return null;
-        }
+        private TypeReference GetStructuralFieldType(Expression owner, string name) => _code.GetFieldContract(_module, owner, name);
 
         private void EmitPropertyValue(SetPropertyExpression property)
         {
@@ -132,34 +116,22 @@ namespace AuroraScript.Compiler.Backend.Emission
             return owner is NameExpression name && _code.GetName(name) is var binding &&
                 binding.IsLocal && _shapeProofs.TryGetValue(binding.Local.Value, out var proof) ? proof : null;
         }
-        private TypeReference GetBindingContract(BoundName binding)
-        {
-            var function = _function;
-            var local = binding.Local;
-            var upvalue = binding.Upvalue;
-            while (!local.IsValid && upvalue.IsValid)
-            {
-                var source = function.UpvalueSlots[upvalue.Value];
-                function = _module.Functions[_module.GetFunctionIndex(source.SourceFunction)];
-                local = source.SourceLocal;
-                upvalue = source.SourceUpvalue;
-            }
-            return local.IsValid && function.LocalSlots[local.Value].Declaration is ParameterDeclaration parameter
-                ? parameter.DeclaredType : null;
-        }
+        private TypeReference GetBindingContract(BoundName binding) => TypeReferenceFacts.GetBindingContract(_module, _function, binding);
 
         private void ValidateCallBoundary(FunctionCallExpression call)
         {
             FunctionPlan target = null;
-            if (call.Target is NameExpression name && _code.GetName(name).DirectFunction is var id && id.IsValid)
+            var operand = call.Target;
+            while (operand is GroupExpression { Expressions.Count: 1 } group) operand = group.Expression;
+            if (operand is NameExpression name && _code.GetName(name).DirectFunction is var id && id.IsValid)
                 target = _module.Functions[_module.GetFunctionIndex(id)];
             else _function.ImportedNativeCalls.TryGetValue(call, out target);
-            if (target == null && call.Target is NameExpression moduleName &&
-                _code.GetName(moduleName).ModuleSymbol.IsValid)
-                foreach (var candidate in _module.Functions)
-                    if (candidate.Name == moduleName.Identifier.Value) { target = candidate; break; }
-            if (target == null || HasSpread(call.Arguments)) return;
-            for (var i = 0; i < Math.Min(call.Arguments.Count, target.Declaration.Parameters.Count); i++)
+            if (target == null && operand is NameExpression moduleName &&
+                _code.GetName(moduleName).ModuleSymbol is var symbol && symbol.IsValid)
+                _module.TryGetFunction(_session.CompileSession.Symbols[symbol].Declaration, out target);
+            if (target == null || target.IsReassigned || HasSpread(call.Arguments)) return;
+            var fixedCount = target.Declaration.Parameters.Count - (target.HasRestParameter ? 1 : 0);
+            for (var i = 0; i < Math.Min(call.Arguments.Count, fixedCount); i++)
                 ValidateBoundary(call.Arguments[i], target.Declaration.Parameters[i].DeclaredType);
         }
 
@@ -167,18 +139,19 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (target == null || value == null) return;
             var expected = TypeReferenceFacts.GetFlowType(_module.Declaration, target, _session.CompileSession.HostExports);
-            var actual = _code.GetExpressionType(value);
-            if (actual == FlowValueType.Dynamic || actual == FlowValueType.None) return;
-            var compatible = expected == actual ||
-                FlowValueTypeFacts.IsNumberCompatible(expected) && FlowValueTypeFacts.IsNumberCompatible(actual) ||
-                expected is FlowValueType.Int64 or FlowValueType.UInt64 && FlowValueTypeFacts.IsNumeric(actual) ||
-                actual == FlowValueType.Null && IsNullableContract(target) ||
-                expected == FlowValueType.Object && !FlowValueTypeFacts.IsNumeric(actual) && actual != FlowValueType.Boolean && actual != FlowValueType.String;
-            // A union is an uncertain value, not a statically known mismatch.
-            var bits = (uint)actual;
-            if (!compatible && (bits & (bits - 1)) == 0)
+            var actual = _code.GetPossibleValueTypes(value);
+            if (actual == FlowValueType.None || expected == FlowValueType.None) return;
+            var accepted = expected switch
+            {
+                FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Number => FlowValueTypeFacts.NumberStorage,
+                FlowValueType.Int64 or FlowValueType.UInt64 => FlowValueTypeFacts.NumberStorage | FlowValueType.Int64 | FlowValueType.UInt64,
+                FlowValueType.Object => FlowValueType.Object | FlowValueTypeFacts.PackedArrays | FlowValueType.Null,
+                _ when (expected & FlowValueTypeFacts.References) != 0 => expected | FlowValueType.Null,
+                _ => expected
+            };
+            if ((accepted & actual) == 0)
                 throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
-                    $"Type mismatch: expected {target.DisplayName}, actual {actual}.");
+                    $"Type mismatch: expected {target.DisplayName}, actual {_code.GetExpressionType(value)}.");
             if (TypedDocumentLiteralConstants.TryGetNumber(value, out var number) &&
                 (expected == FlowValueType.Int32 && !TypeCheckOps.IsInt32(number) ||
                  expected == FlowValueType.UInt32 && !TypeCheckOps.IsUInt32(number)))
@@ -186,15 +159,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                     $"Value does not satisfy {target.DisplayName}.");
         }
 
-        private bool IsNullableContract(TypeReference type)
-        {
-            var flow = TypeReferenceFacts.GetFlowType(_module.Declaration, type, _session.CompileSession.HostExports);
-            return flow is FlowValueType.Object or FlowValueType.String or FlowValueType.Null ||
-                FlowValueTypeFacts.IsPackedArray(flow);
-        }
-
         // Consumes and returns a Datum. Used only where native proof was lost.
-        private void EmitDatumBoundary(TypeReference target, ModuleDeclaration scope = null)
+        private void EmitDatumBoundary(TypeReference target, ModuleDeclaration scope = null, bool materializeCallable = true)
         {
             if (target == null) return;
             scope ??= _module.Declaration;
@@ -211,7 +177,10 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (TypeReferenceFacts.TryGetFunctionType(scope, target, out var callable))
             {
                 if (callable.IsStrong)
-                    _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckCallable)));
+                {
+                    if (materializeCallable) EmitCallableView(callable);
+                    else _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckCallable)));
+                }
                 return;
             }
             if (TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var native))
@@ -227,16 +196,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(FlowValueTypeFacts.GetCheckedType(target.Name)));
         }
 
-        private StackValueKind EmitBoundary(Expression value, TypeReference target)
+        private StackValueKind EmitBoundary(Expression value, TypeReference target, bool materializeCallable = true)
         {
             ValidateBoundary(value, target);
             var type = FlowValueTypeFacts.FromCheckedTypeName(target.Name);
             if (value != null && TryEmitProvenCheck(value, type, out var proven)) return proven;
             EmitDatumOrNull(value);
-            return EmitDatumBoundaryValue(target);
+            return EmitDatumBoundaryValue(target, materializeCallable);
         }
 
-        private StackValueKind EmitDatumBoundaryValue(TypeReference target)
+        private StackValueKind EmitDatumBoundaryValue(TypeReference target, bool materializeCallable = true)
         {
             var type = FlowValueTypeFacts.FromCheckedTypeName(target.Name);
             if (type is FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Int64 or FlowValueType.UInt64)
@@ -250,7 +219,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _ => StackValueKind.UInt64
                 };
             }
-            EmitDatumBoundary(target);
+            EmitDatumBoundary(target, materializeCallable: materializeCallable);
             return type == FlowValueType.None ? StackValueKind.Datum : EmitCheckedDatumConversion(type);
         }
 

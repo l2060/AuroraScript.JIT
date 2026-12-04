@@ -168,11 +168,14 @@ namespace AuroraScript.Runtime
             return MismatchNumber(value);
         }
 
-        /// <summary>Explicit numeric cast using CLR's native double-to-int32 conversion semantics.</summary>
+        /// <summary>Explicit numeric cast: truncate toward zero, rejecting non-finite or out-of-range results.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int CastInt32Number(double value)
         {
-            return (int)value;
+            var integer = System.Math.Truncate(value);
+            if (integer >= int.MinValue && integer <= int.MaxValue)
+                return (int)integer;
+            throw new AuroraRuntimeException("Cannot convert number to int32: value is not finite or is out of range.");
         }
 
         /// <summary>Explicitly casts a numeric datum to int32, truncating toward zero.</summary>
@@ -604,7 +607,17 @@ namespace AuroraScript.Runtime
         {
             // Only an ordinary own data slot can be read without invoking user code.
             if (proven && owner.Reference is ScriptObject obj && obj.GetType() == typeof(ScriptObject) &&
-                obj.TryGetOwnDataProperty(name, out var value)) return value;
+                obj.TryGetOwnDataProperty(name, out var value))
+            {
+                // Shape checks leave the object untouched. Exact 64-bit contracts
+                // can accept a Number whose stored payload still needs conversion.
+                return expected switch
+                {
+                    CheckedType.Int64 => CheckInt64(value),
+                    CheckedType.UInt64 => CheckUInt64(value),
+                    _ => value
+                };
+            }
             return Check(ObjectOps.GetProperty(owner, context, name), expected);
         }
 

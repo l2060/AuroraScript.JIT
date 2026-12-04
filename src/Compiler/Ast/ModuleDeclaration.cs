@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Core;
 using System;
@@ -133,6 +134,11 @@ namespace AuroraScript.Compiler.Ast
             TypeReference reference,
             out FunctionTypeDeclaration declaration)
         {
+            if (reference?.Declaration != null)
+            {
+                declaration = reference.Declaration as FunctionTypeDeclaration;
+                return declaration != null;
+            }
             declaration = null;
             if (reference == null)
             {
@@ -216,6 +222,11 @@ namespace AuroraScript.Compiler.Ast
             TypeReference reference,
             out TypeDeclaration declaration)
         {
+            if (reference?.Declaration != null)
+            {
+                declaration = reference.Declaration as TypeDeclaration;
+                return declaration != null;
+            }
             declaration = null;
             if (reference == null)
             {
@@ -250,6 +261,45 @@ namespace AuroraScript.Compiler.Ast
         }
 
 
+
+        internal bool IsExportedTypeOnly(string name) =>
+            ((TryGetType(name, out var type) && type.Access == MemberAccess.Export) ||
+             (TryGetFunctionType(name, out var callable) && callable.Access == MemberAccess.Export)) &&
+            !HasValueExport(name);
+
+        private bool HasValueExport(string name)
+        {
+            for (var i = 0; i < Functions.Count; i++)
+            {
+                var function = Functions[i];
+                if (function.Access == MemberAccess.Export &&
+                    function.Flags != FunctionFlags.Declare &&
+                    function.Name != null &&
+                    StringComparer.Ordinal.Equals(function.Name.Value, name))
+                {
+                    return true;
+                }
+            }
+
+            for (var i = 0; i < Statements.Count; i++)
+            {
+                switch (Statements[i])
+                {
+                    case VariableDeclaration variable
+                        when variable.Access == MemberAccess.Export &&
+                            variable.Name != null &&
+                            StringComparer.Ordinal.Equals(variable.Name.Value, name):
+                        return true;
+                    case EnumDeclaration enumeration
+                        when enumeration.Access == MemberAccess.Export &&
+                            enumeration.Identifier != null &&
+                            StringComparer.Ordinal.Equals(enumeration.Identifier.Value, name):
+                        return true;
+                }
+            }
+
+            return false;
+        }
 
         public bool AddContext(ContextDeclaration declaration)
         {

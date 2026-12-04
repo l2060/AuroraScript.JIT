@@ -136,7 +136,9 @@ export native func distance(Number dx, Number dy) Number {
 }
 ```
 
-Default parameters are written `name = expression`; a rest parameter starts with `...`, must be last, and cannot have a default. Functions are values. An object “method” is a function-valued property, not a separate declaration form:
+Parameter positions require names. Ordinary functions and lambdas evaluate a default only when the caller omits that argument. Passing `null` supplies a value. Default expressions must be free of function and constructor calls. A trailing `...xs` collects the remaining arguments into a fresh mutable `Array`, including an empty array when none remain. Its optional annotation is `Array` and it has no default.
+
+Functions are values. An object can store one in a property.
 
 ```as
 var operations = {
@@ -166,6 +168,8 @@ invocation. Any parameter or return annotation makes a callable strong. Strong c
 lambda parameter types, and permits a compatible non-capturing function value
 to expose a guarded native entry. Calls fall back to the ordinary Datum closure
 when no matching native entry exists. Untyped targets are accepted through checked calls; explicitly incompatible function signatures are compilation errors. Weak callable declarations supply dispatch hints and preserve dynamic invocation.
+A strong callable retains its argument count, parameter checks and return contract
+when stored, captured, obtained from a typed field or returned to an untyped caller.
 A callable declared `void` discards the target's result: calls used as values
 produce `null`, including dynamic fallback and spread calls. An `@global()` declaration file uses
 `declare type Callback(...);` for a host-provided callable type.
@@ -229,8 +233,8 @@ The source-level primitive and collection forms are:
 | `regex` | `/pattern/flags`, `new Regex(pattern, flags)` | Literal flags are `g`, `i`, `m`, `u`, and `y`. |
 | `enum` | `enum Mode { Read, Write = 4 }` | Object whose members are 32-bit integer numbers. |
 
-Named `type` declarations are compile-time shapes. They do not change the
-weakly typed object model and do not insert runtime structure scans:
+A named structural type declares field contracts. An assertion, typed parameter
+or typed return validates those fields on the existing object.
 
 ```as
 export type Point {

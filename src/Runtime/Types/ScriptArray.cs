@@ -104,10 +104,7 @@ namespace AuroraScript.Runtime.Types
             {
                 _items = new ScriptDatum[Math.Max(4, array.Length)];
                 _count = array.Length;
-                for (int i = 0; i < _count; i++)
-                {
-                    _items[i] = array[i];
-                }
+                array.CopyTo(_items);
             }
         }
 

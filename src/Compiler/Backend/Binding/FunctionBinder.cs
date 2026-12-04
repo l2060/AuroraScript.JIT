@@ -13,39 +13,26 @@ namespace AuroraScript.Compiler.Backend.Binding
 {
     internal static class FunctionBinder
     {
-        public static FunctionPlanRegistry RegisterNestedFunctions(CompileSession session, ModulePlan modulePlan)
-        {
-            ArgumentNullException.ThrowIfNull(session);
-            ArgumentNullException.ThrowIfNull(modulePlan);
-
-            var functions = new FunctionPlanRegistry(modulePlan);
-            RegisterModuleInitializerFunctions(session, modulePlan, functions);
-            return functions;
-        }
-
         public static void BindFunctionBodies(
             CompileSession session,
-            ModulePlan modulePlan,
-            FunctionPlanRegistry functions)
+            ModulePlan modulePlan)
         {
             ArgumentNullException.ThrowIfNull(session);
             ArgumentNullException.ThrowIfNull(modulePlan);
-            ArgumentNullException.ThrowIfNull(functions);
 
             for (var i = 0; i < modulePlan.Functions.Count; i++)
             {
-                BindFunction(session, modulePlan, modulePlan.Functions[i], functions);
+                BindFunction(session, modulePlan, modulePlan.Functions[i]);
             }
-            new FunctionBodyBinder(session, modulePlan, modulePlan.InitializerFunction, functions)
+            new FunctionBodyBinder(session, modulePlan, modulePlan.InitializerFunction)
                 .BindInitializerMembers();
         }
 
-        private static void RegisterModuleInitializerFunctions(
+        public static void RegisterNestedFunctions(
             CompileSession session,
-            ModulePlan modulePlan,
-            FunctionPlanRegistry functions)
+            ModulePlan modulePlan)
         {
-            var collector = new ModuleInitializerFunctionCollector(session, modulePlan, functions);
+            var collector = new ModuleInitializerFunctionCollector(session, modulePlan);
             for (var i = 0; i < modulePlan.Declaration.Statements.Count; i++)
             {
                 collector.Visit(modulePlan.Declaration.Statements[i]);
@@ -58,66 +45,15 @@ namespace AuroraScript.Compiler.Backend.Binding
         private static void BindFunction(
             CompileSession session,
             ModulePlan modulePlan,
-            FunctionPlan function,
-            FunctionPlanRegistry functions)
+            FunctionPlan function)
         {
             if (function.Declaration == null)
             {
                 return;
             }
 
-            var binder = new FunctionBodyBinder(session, modulePlan, function, functions);
+            var binder = new FunctionBodyBinder(session, modulePlan, function);
             binder.Bind();
-        }
-
-        internal sealed class FunctionPlanRegistry
-        {
-            private readonly ModulePlan _modulePlan;
-            private Dictionary<FunctionDeclaration, FunctionPlan> _map;
-
-            public FunctionPlanRegistry(ModulePlan modulePlan)
-            {
-                _modulePlan = modulePlan ?? throw new ArgumentNullException(nameof(modulePlan));
-            }
-
-            public bool TryGetValue(FunctionDeclaration declaration, out FunctionPlan function)
-            {
-                if (declaration == null)
-                {
-                    function = null;
-                    return false;
-                }
-
-                return EnsureMap().TryGetValue(declaration, out function);
-            }
-
-            public void Add(FunctionDeclaration declaration, FunctionPlan function)
-            {
-                EnsureMap().Add(declaration, function);
-            }
-
-            private Dictionary<FunctionDeclaration, FunctionPlan> EnsureMap()
-            {
-                if (_map != null)
-                {
-                    return _map;
-                }
-
-                var map = new Dictionary<FunctionDeclaration, FunctionPlan>(
-                    Math.Max(4, _modulePlan.Functions.Count),
-                    ReferenceEqualityComparer.Instance);
-                for (var i = 0; i < _modulePlan.Functions.Count; i++)
-                {
-                    var function = _modulePlan.Functions[i];
-                    if (function.Declaration != null)
-                    {
-                        map[function.Declaration] = function;
-                    }
-                }
-
-                _map = map;
-                return map;
-            }
         }
 
         private sealed class ModuleInitializerFunctionCollector
@@ -125,16 +61,13 @@ namespace AuroraScript.Compiler.Backend.Binding
             private ScopeId _parentScope;
             private readonly CompileSession _session;
             private readonly ModulePlan _modulePlan;
-            private readonly FunctionPlanRegistry _functions;
 
             public ModuleInitializerFunctionCollector(
                 CompileSession session,
-                ModulePlan modulePlan,
-                FunctionPlanRegistry functions)
+                ModulePlan modulePlan)
             {
                 _session = session;
                 _modulePlan = modulePlan;
-                _functions = functions;
                 _parentScope = modulePlan.ModuleScope;
             }
 
@@ -170,7 +103,7 @@ namespace AuroraScript.Compiler.Backend.Binding
             {
                 if (declaration == null ||
                     declaration.Flags == FunctionFlags.Declare ||
-                    _functions.TryGetValue(declaration, out _))
+                    _modulePlan.TryGetFunction(declaration, out _))
                 {
                     return;
                 }
@@ -183,7 +116,6 @@ namespace AuroraScript.Compiler.Backend.Binding
                     BackendScopeKind.Function));
                 var plan = new FunctionPlan(functionId, _modulePlan.Id, functionScope, declaration, FunctionVisibility.InternalOnly, isModuleFunction: false);
                 _modulePlan.AddFunction(plan);
-                _functions.Add(declaration, plan);
             }
         }
 
@@ -192,7 +124,6 @@ namespace AuroraScript.Compiler.Backend.Binding
             private readonly CompileSession _session;
             private readonly ModulePlan _modulePlan;
             private readonly FunctionPlan _function;
-            private readonly FunctionPlanRegistry _functions;
             private LocalSlotBuilder _localSlots;
             private List<LocalScope> _localScopes;
             private Dictionary<AstNode, int> _localScopeByNode;
@@ -202,13 +133,11 @@ namespace AuroraScript.Compiler.Backend.Binding
             public FunctionBodyBinder(
                 CompileSession session,
                 ModulePlan modulePlan,
-                FunctionPlan function,
-                FunctionPlanRegistry functions)
+                FunctionPlan function)
             {
                 _session = session;
                 _modulePlan = modulePlan;
                 _function = function;
-                _functions = functions;
                 _localSlots = new LocalSlotBuilder(Math.Max(4, function.Declaration?.Parameters.Count ?? 0));
                 _localScopes = new List<LocalScope>();
                 _localScopeByNode = new Dictionary<AstNode, int>(ReferenceEqualityComparer.Instance);
@@ -255,6 +184,12 @@ namespace AuroraScript.Compiler.Backend.Binding
                         }
                     }
 
+                    foreach (var parameter in declaration.Parameters)
+                    {
+                        if (parameter.Initializer == null) continue;
+                        CollectDeclarations(parameter.Initializer);
+                        DeclareUsedContexts(parameter.Initializer);
+                    }
                     CollectDeclarations(declaration.Body);
                     DeclareUsedContexts(declaration.Body);
                     if (TypeReferenceFacts.IsVoid(declaration.ReturnType))
@@ -790,7 +725,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                     DeclareLocal(declaration.Name.Value, BackendSymbolKind.Local, declaration.Access, declaration, false);
                 }
 
-                if (!_functions.TryGetValue(declaration, out var nestedPlan))
+                if (!_modulePlan.TryGetFunction(declaration, out var nestedPlan))
                     throw new InvalidOperationException("Nested function was not registered before body binding.");
                 nestedPlan.ParentLocalScopeId = CurrentScopeId;
                 (_nestedFunctions ??= new List<FunctionId>()).Add(nestedPlan.Id);

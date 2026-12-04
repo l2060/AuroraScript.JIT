@@ -15,6 +15,9 @@ namespace AuroraScript.Compiler.Backend.Emission
     {
         private readonly int _dynamicDelegateCapacity;
         private CallableReturnPredictions _callableReturns;
+        private Dictionary<Ast.FunctionTypeDeclaration, (FieldInfo Field, int DelegateId)> _callableViews;
+        internal Dictionary<Ast.FunctionTypeDeclaration, (FieldInfo Field, int DelegateId)> CallableViews =>
+            _callableViews ??= new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<(string Module, ConstructorInfo Constructor), MethodInfo> _clrConstructors = new();
 
         internal MethodInfo GetClrConstructor(string module, ConstructorInfo constructor)
@@ -114,9 +117,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return function.DynamicDelegateId;
             }
 
+            return function.DynamicDelegateId = ReserveDynamicDelegate(method, function.CallConvention, function.NativeEntryMethod);
+        }
+
+        internal int ReserveDynamicDelegate(DynamicMethod method, FunctionCallConvention convention, MethodInfo nativeEntry)
+        {
             var id = DynamicMethodRegistry.Reserve();
-            function.DynamicDelegateId = id;
-            AddPendingDynamicDelegate(new PendingDynamicDelegate(id, method, function.CallConvention, function.NativeEntryMethod));
+            AddPendingDynamicDelegate(new PendingDynamicDelegate(id, method, convention, nativeEntry));
             return id;
         }
 

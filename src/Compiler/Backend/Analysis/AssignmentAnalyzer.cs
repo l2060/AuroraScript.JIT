@@ -9,7 +9,7 @@ using System.Collections.Generic;
 
 namespace AuroraScript.Compiler.Backend.Analysis
 {
-    internal static class ConstAssignmentAnalyzer
+    internal static class AssignmentAnalyzer
     {
         public static void Apply(CompileSession session, ModulePlan modulePlan)
         {
@@ -24,7 +24,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
         {
             private readonly CompileSession _session;
             private readonly ModulePlan _modulePlan;
-            private readonly Dictionary<FunctionDeclaration, FunctionPlan> _functionsByDeclaration;
             private readonly Stack<FunctionPlan> _functionStack = new();
             private readonly Stack<int> _scopeStack = new();
 
@@ -32,7 +31,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
             {
                 _session = session;
                 _modulePlan = modulePlan;
-                _functionsByDeclaration = BuildFunctionMap(modulePlan);
             }
 
             public void VisitModule()
@@ -84,6 +82,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         Visit(tryStatement.Body);
                         VisitCatch(tryStatement);
                         Visit(tryStatement.FinallyBody);
+                        return;
+                    case ForInStatement { Initializer: null } loop:
+                        ValidateNameAssignment(loop.Iterator.Left);
+                        Visit(loop.Iterator.Right);
+                        Visit(loop.Body);
                         return;
                     case AssignmentExpression assignment:
                         ValidateAssignmentTarget(assignment.Left);
@@ -159,7 +162,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
             {
                 if (declaration == null ||
                     declaration.Flags == FunctionFlags.Declare ||
-                    !_functionsByDeclaration.TryGetValue(declaration, out var function))
+                    !_modulePlan.TryGetFunction(declaration, out var function))
                 {
                     return;
                 }
@@ -228,10 +231,16 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     }
                 }
 
-                if (_modulePlan.TryGetSymbol(value, out var symbolId) &&
-                    _session.Symbols[symbolId].HasFlag(BackendSymbolFlags.Const))
+                if (!_modulePlan.TryGetSymbol(value, out var symbolId)) return;
+                var symbol = _session.Symbols[symbolId];
+                if (symbol.HasFlag(BackendSymbolFlags.Const)) ThrowConstAssignment(value, name);
+                if (symbol.Declaration is FunctionDeclaration declaration &&
+                    _modulePlan.TryGetFunction(declaration, out var target))
                 {
-                    ThrowConstAssignment(value, name);
+                    if (target.IsNativeDeclared)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, name,
+                            $"Native function '{value}' cannot be assigned.");
+                    target.IsReassigned = true;
                 }
             }
 
@@ -384,22 +393,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     $"Cannot assign to constant '{name}'.");
             }
 
-            private static Dictionary<FunctionDeclaration, FunctionPlan> BuildFunctionMap(ModulePlan modulePlan)
-            {
-                var map = new Dictionary<FunctionDeclaration, FunctionPlan>(
-                    modulePlan.Functions.Count,
-                    ReferenceEqualityComparer.Instance);
-                for (var i = 0; i < modulePlan.Functions.Count; i++)
-                {
-                    var function = modulePlan.Functions[i];
-                    if (function.Declaration != null)
-                    {
-                        map[function.Declaration] = function;
-                    }
-                }
-
-                return map;
-            }
         }
 
         private readonly struct ChildVisitor : IAstChildVisitor

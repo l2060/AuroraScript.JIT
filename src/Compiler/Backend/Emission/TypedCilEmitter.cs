@@ -198,7 +198,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             for (var i = 0; i < _module.Functions.Count; i++)
             {
                 var function = _module.Functions[i];
-                if (!function.IsDirectCallCandidate ||
+                if (!function.IsDirectCallCandidate || function.HasRestParameter ||
                     (function.HasDefaultParameters &&
                         !function.IsNativeDeclared))
                 {
@@ -1138,7 +1138,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     : null;
                 if (argumentType == typeof(ScriptDatum) && declaredType != null)
                 {
-                    EmitDatumBoundary(declaredType);
+                    EmitDatumBoundary(declaredType, materializeCallable: false);
                     if (TypeReferenceFacts.TryGetCustomType(_module.Declaration, declaredType, out _))
                         _shapeProofs[slot.Id.Value] = _lastShapeProof;
                 }
@@ -1158,7 +1158,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     : null;
             if (declaredType != null)
             {
-                var kind = EmitDatumBoundaryValue(declaredType);
+                var kind = EmitDatumBoundaryValue(declaredType, materializeCallable: false);
                 ConvertBoundaryToLocal(slot, kind);
                 if (TypeReferenceFacts.TryGetCustomType(_module.Declaration, declaredType, out _))
                     _shapeProofs[slot.Value] = _lastShapeProof;
@@ -1200,18 +1200,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
                 if (convention == FunctionCallConvention.Span)
                 {
-                    _il.Emit(OpCodes.Ldarg_1);
-                    EmitInt32(parameterIndex);
-                    var defaultValue = _function.Declaration.Parameters[parameterIndex].Initializer;
-                    if (defaultValue == null)
-                    {
-                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetArgument);
-                    }
-                    else
-                    {
-                        EmitDatum(defaultValue);
-                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetArgumentOrDefault);
-                    }
+                    EmitSpanArgument(parameterIndex, _function.Declaration.Parameters[parameterIndex]);
                 }
                 else
                 {
@@ -1228,6 +1217,32 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
                 parameterIndex++;
             }
+        }
+
+        private void EmitSpanArgument(int index, ParameterDeclaration parameter)
+        {
+            if (parameter.Initializer == null)
+            {
+                _il.Emit(OpCodes.Ldarg_1);
+                EmitInt32(index);
+                _il.Emit(OpCodes.Call, parameter.IsSpreadOperator ? TypedRuntimeMetadata.CollectRest : TypedRuntimeMetadata.GetArgument);
+                return;
+            }
+
+            ValidateBoundary(parameter.Initializer, parameter.DeclaredType);
+            var supplied = _il.DefineLabel();
+            var done = _il.DefineLabel();
+            _il.Emit(OpCodes.Ldarga_S, (byte)1);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ArgumentCount);
+            EmitInt32(index);
+            _il.Emit(OpCodes.Bgt, supplied);
+            EmitDatum(parameter.Initializer);
+            _il.Emit(OpCodes.Br, done);
+            _il.MarkLabel(supplied);
+            _il.Emit(OpCodes.Ldarg_1);
+            EmitInt32(index);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetArgument);
+            _il.MarkLabel(done);
         }
 
         private void EmitStatement(Statement statement)
@@ -2072,11 +2087,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 else if (FlowValueTypeFacts.IsNumeric(actual))
                 {
                     EmitNumber(expression.Value);
-                    // A proven int32 range has the same truncation semantics as
-                    // C#'s native conversion, so emit the CLR conversion directly.
-                    // Numeric values already have a native representation. Use
-                    // CLR conversion semantics for explicit numeric casts.
-                    _il.Emit(OpCodes.Conv_I4);
+                    _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CastInt32Number)));
                 }
                 else
                 {
@@ -2242,7 +2253,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             throw new NotSupportedException("Unsupported check flow type.");
         }
 
-        private StackValueKind EmitGetProperty(GetPropertyExpression expression)
+        private StackValueKind EmitGetProperty(GetPropertyExpression expression, bool materializeCallable = true)
         {
             var structuralField = GetStructuralFieldType(expression);
             if (structuralField != null &&
@@ -2266,7 +2277,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 TryGetStaticPropertyName(expression.Property, out var fieldName);
                 _session.Builder.LoadStringConstant(_il, fieldName);
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetProperty);
-                EmitDatumBoundary(structuralField);
+                EmitDatumBoundary(structuralField, materializeCallable: materializeCallable);
                 return StackValueKind.Datum;
             }
             if (_code.Function.CompileTimeProperties.TryGetValue(
@@ -2364,24 +2375,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (fieldType == FlowValueType.Int32)
             {
-                if (IsDeclaredInt32Field(expression.Object, name))
-                {
-                    // The check already proves an exact int32, so it answers
-                    // the integer directly instead of handing the datum back
-                    // to the general numeric coercion.
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Value);
-                    return StackValueKind.Int32;
-                }
                 ConvertStackToInt32(StackValueKind.Datum, truncateThroughInt64: false);
                 return StackValueKind.Int32;
             }
             if (fieldType == FlowValueType.UInt32)
             {
-                if (IsDeclaredUInt32Field(expression.Object, name))
-                {
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckUInt32Value);
-                    return StackValueKind.UInt32;
-                }
                 ConvertStackToUInt32(StackValueKind.Datum);
                 return StackValueKind.UInt32;
             }
@@ -2406,44 +2404,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return StackValueKind.String;
             }
             return StackValueKind.Datum;
-        }
-
-        private bool IsDeclaredInt32Field(Expression owner, string name)
-        {
-            var declaration = _code.GetStructuralType(owner);
-            if (declaration == null)
-            {
-                return false;
-            }
-            for (var i = 0; i < declaration.Fields.Count; i++)
-            {
-                var field = declaration.Fields[i];
-                if (StringComparer.Ordinal.Equals(field.Name.Value, name))
-                {
-                    return FlowValueTypeFacts.FromCheckedTypeName(field.Type?.Name) ==
-                        FlowValueType.Int32;
-                }
-            }
-            return false;
-        }
-
-        private bool IsDeclaredUInt32Field(Expression owner, string name)
-        {
-            var declaration = _code.GetStructuralType(owner);
-            if (declaration == null)
-            {
-                return false;
-            }
-            for (var i = 0; i < declaration.Fields.Count; i++)
-            {
-                var field = declaration.Fields[i];
-                if (StringComparer.Ordinal.Equals(field.Name.Value, name))
-                {
-                    return FlowValueTypeFacts.FromCheckedTypeName(field.Type?.Name) ==
-                        FlowValueType.UInt32;
-                }
-            }
-            return false;
         }
 
         private StackValueKind EmitSetProperty(SetPropertyExpression expression)
@@ -4025,7 +3985,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             while (callTarget is GroupExpression group) callTarget = group.Expression;
             if (!fixedClosure && callTarget is GetElementExpression element) return EmitElementCall(call, element);
             if (!fixedClosure && callTarget is GetPropertyExpression property &&
-                TryGetStaticPropertyName(property.Property, out var name))
+                TryGetStaticPropertyName(property.Property, out var name) && GetStructuralFieldType(property) == null)
             {
                 return EmitPropertyCall(call, property.Object, name, materializeVoid);
             }
@@ -4033,7 +3993,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var hasSpread = HasSpread(call.Arguments);
             if (!hasSpread && call.Arguments.Count <= 7)
             {
-                EmitDatum(call.Target);
+                EmitCallTarget(call.Target, contract);
                 if (fixedClosure)
                 {
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumToObject);
@@ -4065,7 +4025,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             var target = DeclareLocal(typeof(ScriptDatum));
-            EmitDatum(call.Target);
+            EmitCallTarget(call.Target, contract);
             _il.Emit(OpCodes.Stloc, target);
             var arguments = DeclareLocal(typeof(ScriptDatum[]));
             var count = DeclareLocal(typeof(int));
@@ -4738,9 +4698,18 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private StackValueKind EmitName(NameExpression expression)
+        private StackValueKind EmitName(NameExpression expression, bool materializeCallable = true)
         {
             var binding = _code.GetName(expression);
+            if (materializeCallable && (binding.IsLocal || binding.Upvalue.IsValid) &&
+                TypeReferenceFacts.TryGetFunctionType(_module.Declaration, GetBindingContract(binding), out var callable) &&
+                callable.IsStrong)
+            {
+                if (binding.IsLocal) ConvertToDatum(EmitLocalValue(binding.Local));
+                else EmitLoadUpvalue(binding.Upvalue);
+                EmitCallableView(callable);
+                return StackValueKind.Datum;
+            }
             if (binding.IsContext)
             {
                 _il.Emit(OpCodes.Ldarg_0);
@@ -4931,32 +4900,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitInt32ArithmeticOperator(op);
                 return StackValueKind.Int32;
             }
-            if ((op == Operator.Add || op == Operator.Subtract ||
-                    op == Operator.Multiply || op == Operator.Modulo) &&
-                IsStrongStructuralInt32Operand(binary.Left) &&
-                IsStrongStructuralInt32Operand(binary.Right))
-            {
-                EmitInt32Value(binary.Left);
-                EmitInt32Value(binary.Right);
-                EmitInt32ArithmeticOperator(op);
-                return StackValueKind.Int32;
-            }
             if ((op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply || op == Operator.Modulo) &&
                 _code.IsExactIntegerNumber(binary) && CanEmitIntegerNumber(binary.Left) && CanEmitIntegerNumber(binary.Right))
             {
-                // Exact integer range analysis can leave the expression's
-                // operands in Number storage even though the result is already
-                // proven Int32. Emit the operation at its result width instead
-                // of materializing two Int64 values and narrowing them again.
-                if (_code.GetExpressionType(binary) == FlowValueType.Int32 &&
-                    !FlowValueTypeFacts.ContainsExact64(_code.GetExpressionType(binary.Left)) &&
-                    !FlowValueTypeFacts.ContainsExact64(_code.GetExpressionType(binary.Right)))
-                {
-                    EmitInt32Value(binary.Left);
-                    EmitInt32Value(binary.Right);
-                    EmitInt32ArithmeticOperator(op);
-                    return StackValueKind.Int32;
-                }
                 EmitIntegerNumber(binary.Left);
                 EmitIntegerNumber(binary.Right);
                 _il.Emit(op == Operator.Add ? OpCodes.Add : op == Operator.Subtract ? OpCodes.Sub :
@@ -5924,6 +5870,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (expression.Left is GetPropertyExpression property &&
                 TryGetStaticPropertyName(property.Property, out var propertyName))
             {
+                if (TryEmitNativeFieldCompoundWrite(expression, property, propertyName, out var nativeKind))
+                    return nativeKind;
                 if (TryGetClrMember(
                         property.Object,
                         propertyName,
@@ -5942,9 +5890,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                         property))
                 {
                     var clrReceiver = SaveClrOperand(property.Object);
-                    ConvertToDatum(EmitClrMemberRead(clrReceiver, propertyName, clrOwner, clrStatic, clrRead));
-                    EmitDatum(expression.Right);
-                    _il.Emit(OpCodes.Call, GetDynamicBinary(op));
+                    var fieldKind = EmitClrMemberRead(clrReceiver, propertyName, clrOwner, clrStatic, clrRead);
+                    EmitMemberCompoundValue(expression, fieldKind, null);
                     var clrValue = DeclareLocal(typeof(ScriptDatum));
                     _il.Emit(OpCodes.Stloc, clrValue);
                     EmitClrMemberWrite(clrReceiver, clrValue, propertyName, clrOwner, clrStatic, clrWrite);
@@ -5953,46 +5900,23 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var contract = GetStructuralFieldType(property);
                 ValidateBoundary(expression, contract);
                 var receiverKind = EmitExpression(property.Object);
-                if (receiverKind == StackValueKind.Object)
-                {
-                    var objectReceiver = DeclareLocal(typeof(ScriptObject));
-                    _il.Emit(OpCodes.Stloc, objectReceiver);
-                    _il.Emit(OpCodes.Ldloc, objectReceiver);
-                    _il.Emit(OpCodes.Ldarg_0);
-                    _session.Builder.LoadStringConstant(_il, propertyName);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetObjectProperty);
-                    EmitDatumBoundary(contract);
-                    EmitDatum(expression.Right);
-                    _il.Emit(OpCodes.Call, GetDynamicBinary(op));
-                    EmitDatumBoundary(contract);
-                    var objectResult = DeclareLocal(typeof(ScriptDatum));
-                    _il.Emit(OpCodes.Stloc, objectResult);
-                    _il.Emit(OpCodes.Ldloc, objectReceiver);
-                    _il.Emit(OpCodes.Ldarg_0);
-                    _session.Builder.LoadStringConstant(_il, propertyName);
-                    _il.Emit(OpCodes.Ldloc, objectResult);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetObjectProperty);
-                    return StackValueKind.Datum;
-                }
-
-                ConvertToDatum(receiverKind);
-                var receiver = DeclareLocal(typeof(ScriptDatum));
+                var objectReceiver = receiverKind == StackValueKind.Object;
+                if (!objectReceiver) ConvertToDatum(receiverKind);
+                var receiver = DeclareLocal(objectReceiver ? typeof(ScriptObject) : typeof(ScriptDatum));
                 _il.Emit(OpCodes.Stloc, receiver);
                 _il.Emit(OpCodes.Ldloc, receiver);
                 _il.Emit(OpCodes.Ldarg_0);
                 _session.Builder.LoadStringConstant(_il, propertyName);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetProperty);
-                EmitDatumBoundary(contract);
-                EmitDatum(expression.Right);
-                _il.Emit(OpCodes.Call, GetDynamicBinary(op));
-                EmitDatumBoundary(contract);
+                _il.Emit(OpCodes.Call, objectReceiver ? TypedRuntimeMetadata.GetObjectProperty : TypedRuntimeMetadata.GetProperty);
+                var left = contract == null ? StackValueKind.Datum : EmitDatumBoundaryValue(contract);
+                EmitMemberCompoundValue(expression, left, contract);
                 var result = DeclareLocal(typeof(ScriptDatum));
                 _il.Emit(OpCodes.Stloc, result);
                 _il.Emit(OpCodes.Ldloc, receiver);
                 _il.Emit(OpCodes.Ldarg_0);
                 _session.Builder.LoadStringConstant(_il, propertyName);
                 _il.Emit(OpCodes.Ldloc, result);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetProperty);
+                _il.Emit(OpCodes.Call, objectReceiver ? TypedRuntimeMetadata.SetObjectProperty : TypedRuntimeMetadata.SetProperty);
                 return StackValueKind.Datum;
             }
 
@@ -6045,6 +5969,42 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             throw new NotSupportedException("Typed compound target.");
+        }
+
+        private void EmitMemberCompoundValue(CompoundExpression expression, StackValueKind left, TypeReference contract)
+        {
+            var op = expression.Operator.SimplerOperator;
+            var right = _code.GetExpressionType(expression.Right);
+            if (left is StackValueKind.Number or StackValueKind.Int32 or StackValueKind.UInt32 &&
+                FlowValueTypeFacts.IsNumberCompatible(right) && (IsArithmetic(op) || IsBitwise(op)))
+            {
+                ConvertStackToNumber(left);
+                EmitNumericBinaryRight(op, expression.Right);
+                if (contract?.Name is "int32" or "uint32")
+                {
+                    var signed = contract.Name == "int32";
+                    _il.Emit(OpCodes.Call, signed ? TypedRuntimeMetadata.CheckInt32Number : TypedRuntimeMetadata.CheckUInt32Number);
+                    ConvertToDatum(signed ? StackValueKind.Int32 : StackValueKind.UInt32);
+                }
+                else ConvertToDatum(StackValueKind.Number);
+                return;
+            }
+            if (left == StackValueKind.Int64 && right == FlowValueType.Int64 && IsArithmetic(op))
+            {
+                EmitInt64BinaryRight(op, expression.Right);
+                ConvertToDatum(left);
+                return;
+            }
+            if (left == StackValueKind.UInt64 && right == FlowValueType.UInt64 && IsArithmetic(op))
+            {
+                EmitUInt64BinaryRight(op, expression.Right);
+                ConvertToDatum(left);
+                return;
+            }
+            ConvertToDatum(left);
+            EmitDatum(expression.Right);
+            _il.Emit(OpCodes.Call, GetDynamicBinary(op));
+            EmitDatumBoundary(contract);
         }
 
         private StackValueKind EmitPackedCompound(CompoundExpression expression,
@@ -6495,19 +6455,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 !_session.CompileSession.Symbols[binding.ModuleSymbol].HasFlag(BackendSymbolFlags.DeclaredOnly);
         }
 
-        private bool IsStrongStructuralInt32Operand(Expression expression)
-        {
-            if (expression is not GetPropertyExpression property)
-                return false;
-            if (_code.GetExpressionType(property) == FlowValueType.Int32 ||
-                _code.GetExpressionType(property) == FlowValueType.UInt32)
-                return true;
-            var field = GetStructuralFieldType(property);
-            if (field == null) return false;
-            var type = FlowValueTypeFacts.FromCheckedTypeName(field.Name);
-            return type == FlowValueType.Int32 || type == FlowValueType.UInt32;
-        }
-
         private StackValueKind EmitUnary(UnaryExpression unary, bool resultUsed)
         {
             var op = unary.Operator;
@@ -6657,17 +6604,16 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             var increment = unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement;
             var postfix = unary.Operator == Operator.PostIncrement || unary.Operator == Operator.PostDecrement;
+            var integerContract = GetBindingContract(binding)?.Name;
             if (_code.GetLocalType(binding.Local) == FlowValueType.Int32 &&
                 _code.GetExpressionType(unary) == FlowValueType.Int32)
             {
                 _il.Emit(OpCodes.Ldloc, _locals[binding.Local.Value]);
                 if (resultUsed && postfix) _il.Emit(OpCodes.Dup);
                 _il.Emit(OpCodes.Ldc_I4_1);
-                // A declared/explicit int32 local already has its boundary
-                // checked when it enters the function. Its arithmetic follows
-                // CLR unchecked int32 wraparound; overflow checks here would
-                // reintroduce Number semantics at every ++/--.
-                _il.Emit(increment ? OpCodes.Add : OpCodes.Sub);
+                _il.Emit(integerContract == "int32"
+                    ? increment ? OpCodes.Add_Ovf : OpCodes.Sub_Ovf
+                    : increment ? OpCodes.Add : OpCodes.Sub);
                 if (resultUsed && !postfix) _il.Emit(OpCodes.Dup);
                 _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
                 return resultUsed ? StackValueKind.Int32 : StackValueKind.Void;
@@ -6678,7 +6624,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldloc, _locals[binding.Local.Value]);
                 if (resultUsed && postfix) _il.Emit(OpCodes.Dup);
                 _il.Emit(OpCodes.Ldc_I4_1);
-                _il.Emit(increment ? OpCodes.Add : OpCodes.Sub);
+                _il.Emit(integerContract == "uint32"
+                    ? increment ? OpCodes.Add_Ovf_Un : OpCodes.Sub_Ovf_Un
+                    : increment ? OpCodes.Add : OpCodes.Sub);
                 if (resultUsed && !postfix) _il.Emit(OpCodes.Dup);
                 _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
                 return resultUsed ? StackValueKind.UInt32 : StackValueKind.Void;
@@ -7282,36 +7230,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return;
                 }
             }
-            if (TryEmitInt32ArithmeticAsNumber(expression)) return;
             if (TryEmitAddAsNumber(expression)) return;
             var kind = EmitExpression(expression);
             ConvertStackToNumber(kind);
-        }
-
-        private bool TryEmitInt32ArithmeticAsNumber(Expression expression)
-        {
-            if (expression is not BinaryExpression binary ||
-                binary.Operator != Operator.Add &&
-                binary.Operator != Operator.Subtract &&
-                binary.Operator != Operator.Multiply ||
-                _code.GetExpressionType(binary.Left) != FlowValueType.Int32 ||
-                _code.GetExpressionType(binary.Right) != FlowValueType.Int32)
-            {
-                return false;
-            }
-
-            // Int32 operands widened to Int64 preserve the exact arithmetic
-            // result.  Convert only the final result to Number; converting each
-            // operand to double first needlessly widens a strongly typed
-            // operation and can lose integer precision earlier than necessary.
-            EmitInt32Value(binary.Left);
-            _il.Emit(OpCodes.Conv_I8);
-            EmitInt32Value(binary.Right);
-            _il.Emit(OpCodes.Conv_I8);
-            _il.Emit(binary.Operator == Operator.Add ? OpCodes.Add :
-                binary.Operator == Operator.Subtract ? OpCodes.Sub : OpCodes.Mul);
-            _il.Emit(OpCodes.Conv_R8);
-            return true;
         }
 
         /// <summary>
@@ -8051,7 +7972,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private static FunctionCallConvention SelectConvention(FunctionPlan function)
         {
             return function.IsDirectCallCandidate &&
-                !function.HasDefaultParameters &&
+                !function.HasDefaultParameters && !function.HasRestParameter &&
                 GetParameterCount(function) <= 7
                     ? GetFastConvention(GetParameterCount(function))
                     : FunctionCallConvention.Span;

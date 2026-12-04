@@ -20,30 +20,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
         {
             ArgumentNullException.ThrowIfNull(session);
             ArgumentNullException.ThrowIfNull(module);
-            var functionsByDeclaration =
-                new Dictionary<FunctionDeclaration, FunctionPlan>(
-                    ReferenceEqualityComparer.Instance);
-            var moduleFunctions =
-                new Dictionary<string, FunctionPlan>(StringComparer.Ordinal);
-            for (var i = 0; i < module.Functions.Count; i++)
-            {
-                var function = module.Functions[i];
-                if (function.Declaration != null)
-                {
-                    functionsByDeclaration[function.Declaration] = function;
-                }
-                if (function.IsModuleFunction &&
-                    !string.IsNullOrEmpty(function.Name))
-                {
-                    moduleFunctions[function.Name] = function;
-                }
-            }
-
-            var analyzer = new Analyzer(
-                session,
-                module,
-                functionsByDeclaration,
-                moduleFunctions);
+            var analyzer = new Analyzer(session, module);
             analyzer.Visit(
                 module.Declaration,
                 module.InitializerFunction);
@@ -60,21 +37,20 @@ namespace AuroraScript.Compiler.Backend.Analysis
         {
             private readonly ModulePlan _module;
             private readonly CompileSession _session;
-            private readonly Dictionary<FunctionDeclaration, FunctionPlan>
-                _functionsByDeclaration;
-            private readonly Dictionary<string, FunctionPlan> _moduleFunctions;
-
-            public Analyzer(
-                CompileSession session,
-                ModulePlan module,
-                Dictionary<FunctionDeclaration, FunctionPlan>
-                    functionsByDeclaration,
-                Dictionary<string, FunctionPlan> moduleFunctions)
+            public Analyzer(CompileSession session, ModulePlan module)
             {
                 _session = session;
                 _module = module;
-                _functionsByDeclaration = functionsByDeclaration;
-                _moduleFunctions = moduleFunctions;
+            }
+
+            private bool TryGetModuleFunction(NameExpression name, FunctionPlan owner, out FunctionPlan target)
+            {
+                target = null;
+                if (name == null || !_module.TryGetSymbol(name.Identifier.Value, out var symbol) ||
+                    !_module.TryGetFunction(_session.Symbols[symbol].Declaration, out var found) ||
+                    found.IsReassigned || HasLocal(owner, name)) return false;
+                target = found;
+                return true;
             }
 
             public void Visit(AstNode node, FunctionPlan owner)
@@ -106,14 +82,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         return;
 
                 var target = Unwrap(call.Target) as NameExpression;
-                FunctionPlan callee = null;
-                if (target != null)
-                    _moduleFunctions.TryGetValue(
-                        target.Identifier.Value,
-                        out callee);
-
-                if (callee != null &&
-                    !HasLocal(owner, target.Identifier.Value))
+                if (TryGetModuleFunction(target, owner, out var callee))
                 {
                     var count = Math.Min(
                         call.Arguments.Count,
@@ -160,19 +129,13 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 FunctionPlan function = null;
                 if (argument is LambdaExpression lambda)
                 {
-                    _functionsByDeclaration.TryGetValue(
+                    _module.TryGetFunction(
                         lambda.Function,
                         out function);
                 }
-                else if (argument is NameExpression name &&
-                    _moduleFunctions.TryGetValue(
-                        name.Identifier.Value,
-                        out var named) &&
-                    !HasLocal(owner, name.Identifier.Value))
-                {
-                    function = named;
-                }
-                if (function == null)
+                else if (argument is NameExpression name)
+                    TryGetModuleFunction(name, owner, out function);
+                if (function == null || function.HasRestParameter)
                     return;
 
                 if (function.IsLambda)
@@ -223,7 +186,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 if (Unwrap(call.Target) is not GetPropertyExpression property ||
                     Unwrap(property.Object) is not NameExpression receiver ||
                     Unwrap(property.Property) is not NameExpression member ||
-                    HasLocal(owner, receiver.Identifier.Value))
+                    HasLocal(owner, receiver))
                 {
                     return false;
                 }
@@ -320,9 +283,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         function.Declaration.Parameters[i].DeclaredType;
                     if (actual != null &&
                         expected != null &&
-                        !StringComparer.Ordinal.Equals(
-                            actual.DisplayName,
-                            expected.DisplayName))
+                        !actual.RefersToSameType(expected))
                     {
                         throw new AuroraCompilationException(AuroraCompilationStage.Emission,
                             argument,
@@ -331,9 +292,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 }
                 if (function.Declaration.ReturnType != null &&
                     callable.ReturnType != null &&
-                    !StringComparer.Ordinal.Equals(
-                        function.Declaration.ReturnType.DisplayName,
-                        callable.ReturnType.DisplayName))
+                    !function.Declaration.ReturnType.RefersToSameType(callable.ReturnType))
                 {
                     throw new AuroraCompilationException(AuroraCompilationStage.Emission,
                         argument,
@@ -372,17 +331,13 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     var actual = function.Declaration.Parameters[i].DeclaredType;
                     if (actual != null &&
                         expected != null &&
-                        !StringComparer.Ordinal.Equals(
-                            actual.DisplayName,
-                            expected.DisplayName))
+                        !actual.RefersToSameType(expected))
                     {
                         return;
                     }
                 }
                 if (function.Declaration.ReturnType != null &&
-                    !StringComparer.Ordinal.Equals(
-                        function.Declaration.ReturnType.DisplayName,
-                        callable.ReturnType.DisplayName))
+                    !function.Declaration.ReturnType.RefersToSameType(callable.ReturnType))
                 {
                     return;
                 }
@@ -418,6 +373,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                                         expected.Qualifier,
                                         expected.Token)
                                     {
+                                        Declaration = expected.Declaration,
                                         AllowsNull = true
                                     }
                                     : expected;
@@ -454,22 +410,19 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 return true;
             }
 
-            private static bool HasLocal(
-                FunctionPlan function,
-                string name)
+            private static bool HasLocal(FunctionPlan function, NameExpression name)
             {
-                if (function == null)
+                if (function == null || function.LocalScopes.Length == 0) return false;
+                foreach (var upvalue in function.UpvalueSlots)
+                    if (upvalue.Name == name.Identifier.Value) return true;
+                var scope = 0;
+                for (AstNode node = name; node != null; node = node.Parent)
+                    if (function.LocalScopeByNode.TryGetValue(node, out scope)) break;
+                while (scope >= 0)
                 {
-                    return false;
-                }
-                for (var i = 0; i < function.LocalSlots.Length; i++)
-                {
-                    if (StringComparer.Ordinal.Equals(
-                            function.LocalSlots[i].Name,
-                            name))
-                    {
-                        return true;
-                    }
+                    foreach (var local in function.LocalSlots)
+                        if (local.ScopeId == scope && local.Name == name.Identifier.Value) return true;
+                    scope = function.LocalScopes[scope].ParentId;
                 }
                 return false;
             }

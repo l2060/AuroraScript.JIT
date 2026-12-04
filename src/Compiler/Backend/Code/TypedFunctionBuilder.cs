@@ -72,8 +72,8 @@ namespace AuroraScript.Compiler.Backend.Code
                         CanCompleteNormally(conditional.Else);
                 case TryStatement guarded:
                     return (guarded.FinallyBody == null || CanCompleteNormally(guarded.FinallyBody)) &&
-                        (CanCompleteNormally(guarded.Body) ||
-                            guarded.CatchBody != null && CanCompleteNormally(guarded.CatchBody));
+                        (CanCompleteNormally(guarded.Body) || guarded.CatchBody == null ||
+                            CanCompleteNormally(guarded.CatchBody));
                 default:
                     return true;
             }
@@ -445,11 +445,13 @@ namespace AuroraScript.Compiler.Backend.Code
                             break;
                         case GetPropertyExpression property:
                             BindExpression(property.Object);
+                            ValidateMemberName(property.Object, property.Property);
                             // A member name is a key, not a lexical name.
                             if (property.Property is not NameExpression) BindExpression(property.Property);
                             break;
                         case SetPropertyExpression property:
                             BindExpression(property.Object);
+                            ValidateMemberName(property.Object, property.Property);
                             if (property.Property is not NameExpression) BindExpression(property.Property);
                             BindExpression(property.Value);
                             break;
@@ -496,6 +498,21 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
             }
 
+            private void ValidateMemberName(Expression owner, Expression property)
+            {
+                while (owner is GroupExpression { Expressions.Count: 1 } group) owner = group.Expression;
+                if (owner is not NameExpression alias || property is not NameExpression member ||
+                    !Names.TryGetValue(alias, out var binding) || binding.IsLocal || binding.Upvalue.IsValid)
+                    return;
+                foreach (var import in _module.Declaration.Imports)
+                {
+                    if (!import.Include && import.Name?.Value == binding.Name &&
+                        import.Module?.IsExportedTypeOnly(member.Identifier.Value) == true)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, member,
+                            $"Type '{binding.Name}.{member.Identifier.Value}' is compile-time only and cannot be used as a value.");
+                }
+            }
+
             private BoundName ResolveName(NameExpression expression)
             {
                 var name = expression.Identifier?.Value;
@@ -511,6 +528,14 @@ namespace AuroraScript.Compiler.Backend.Code
                 var moduleSymbol = (local.IsValid && !_function.IsModuleInitializer) || upvalue.IsValid || !_module.TryGetSymbol(name, out var symbol)
                     ? SymbolId.Invalid
                     : symbol;
+                if (!local.IsValid && !upvalue.IsValid && !moduleSymbol.IsValid &&
+                    (_module.Declaration.TryGetFunctionType(name, out _) ||
+                     _module.Declaration.TryGetAmbientFunctionType(name, out _)))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, expression,
+                        $"Function type '{name}' is compile-time only and cannot be used as a value.");
+                if (!local.IsValid && !upvalue.IsValid && !moduleSymbol.IsValid && _module.Declaration.TryGetType(name, out _))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, expression,
+                        $"Type '{name}' is compile-time only and cannot be used as a value.");
                 var directFunction = moduleSymbol.IsValid && _directFunctions.TryGetValue(moduleSymbol, out var direct)
                     ? direct
                     : FunctionId.Invalid;
@@ -621,12 +646,6 @@ namespace AuroraScript.Compiler.Backend.Code
             private List<ShapeSnapshot> _shapeSnapshots;
             private int _shapeSnapshotCount;
             private readonly FlowValueType[] _forcedLocalTypes;
-            // Strong int32/uint32 provenance is separate from inferred integer
-            // storage.  Only this provenance is allowed to select unchecked
-            // CLR-style 32-bit arithmetic.
-            private readonly bool[] _strongIntegerLocals;
-            private readonly HashSet<Expression> _strongIntegerExpressions =
-                new(ReferenceEqualityComparer.Instance);
             private readonly bool[] _writtenLocals;
             private bool[] _unobservedInitialNulls;
             private readonly DirectParameterType[] _parameterTypes;
@@ -680,7 +699,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 _clrTypes = new Dictionary<Expression, Type>(ReferenceEqualityComparer.Instance);
                 _localClrTypes = new Type[function.LocalSlots.Length];
                 _forcedLocalTypes = new FlowValueType[function.LocalSlots.Length];
-                _strongIntegerLocals = new bool[function.LocalSlots.Length];
                 _writtenLocals = new bool[function.LocalSlots.Length];
                 _parameterTypes = parameterTypes;
                 _directReturnTypes = directReturnTypes;
@@ -726,8 +744,6 @@ namespace AuroraScript.Compiler.Backend.Code
                         if (checkedType != FlowValueType.None && _locals[i] == checkedType)
                         {
                             _forcedLocalTypes[i] = checkedType;
-                            if (checkedType is FlowValueType.Int32 or FlowValueType.UInt32)
-                                _strongIntegerLocals[i] = true;
                         }
                         if (function.LocalSlots[i].Declaration is
                                 ParameterDeclaration typedParameter &&
@@ -908,7 +924,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 _moduleCachedReads?.Clear();
                 _moduleValueEpoch = 0;
                 _expressionTypes.Clear();
-                _strongIntegerExpressions.Clear();
                 _nativeCalls?.Clear();
                 _hostCalls?.Clear();
                 _clrCalls?.Clear();
@@ -918,6 +933,19 @@ namespace AuroraScript.Compiler.Backend.Code
                     _structuralTypes.Clear();
                     _nativeObjectTypes.Clear();
                     _clrTypes.Clear();
+                }
+                if (_function.HasDefaultParameters)
+                {
+                    foreach (var parameter in _function.Declaration.Parameters)
+                    {
+                        if (parameter.Initializer == null) continue;
+                        var before = SnapshotStructural();
+                        AnalyzeExpression(parameter.Initializer);
+                        IntersectStructural(before);
+                        _shapeSnapshotCount--;
+                        _guardedIntegerRanges.Clear();
+                        _moduleValues?.Clear();
+                    }
                 }
             }
 
@@ -951,26 +979,6 @@ namespace AuroraScript.Compiler.Backend.Code
                             var initializerType = variable.Initializer == null
                                 ? FlowValueType.Null
                                 : AnalyzeExpression(variable.Initializer);
-                            // An explicit integer suffix or cast establishes
-                            // native integer storage for the
-                            // local, just like a declared int32/uint32
-                            // parameter. Keep that contract across later
-                            // mutations and compound assignments; otherwise the
-                            // first ++/+= can merge the native value with Number
-                            // and every subsequent use is emitted through double.
-                            if (TryGetExplicitIntegerType(variable.Initializer, out var explicitIntegerType))
-                            {
-                                _forcedLocalTypes[slot.Value] = explicitIntegerType;
-                                _locals[slot.Value] = explicitIntegerType;
-                                _strongIntegerLocals[slot.Value] = true;
-                            }
-                            else if (initializerType is FlowValueType.Int32 or FlowValueType.UInt32 &&
-                                IsStrongIntegerExpression(variable.Initializer))
-                            {
-                                _forcedLocalTypes[slot.Value] = initializerType;
-                                _locals[slot.Value] = initializerType;
-                                _strongIntegerLocals[slot.Value] = true;
-                            }
                             MergeLocal(slot, initializerType);
                             RecordIntegerRange(slot, TryGetIntegerRange(variable.Initializer, out var initializerMin, out var initializerMax), initializerMin, initializerMax);
                             if (!_writtenLocals[slot.Value] &&
@@ -1158,8 +1166,6 @@ namespace AuroraScript.Compiler.Backend.Code
                             _module.Declaration,
                             check.AssertedType,
                             _hostExports);
-                        if (type is FlowValueType.Int32 or FlowValueType.UInt32)
-                            _strongIntegerExpressions.Add(expression);
                         break;
                     case TypedDocumentExpression tdoc:
                         var inferredTDocType = AnalyzeExpression(tdoc.Value);
@@ -1167,9 +1173,6 @@ namespace AuroraScript.Compiler.Backend.Code
                         break;
                     case LiteralExpression literal:
                         type = LiteralTypeFacts.GetType(literal);
-                        if (literal.Token is NumberToken number &&
-                            number.Suffix is NumericLiteralSuffix.Int32 or NumericLiteralSuffix.UInt32)
-                            _strongIntegerExpressions.Add(expression);
                         break;
                     case NameExpression name:
                         type = AnalyzeName(name);
@@ -1193,14 +1196,6 @@ namespace AuroraScript.Compiler.Backend.Code
                                 binary.Right,
                                 binaryLeft,
                                 binaryRight);
-                        if (IsStrongIntegerArithmetic(binary, binaryLeft, binaryRight))
-                        {
-                            type = binaryLeft == FlowValueType.UInt32 &&
-                                binaryRight == FlowValueType.UInt32
-                                    ? FlowValueType.UInt32
-                                    : FlowValueType.Int32;
-                            _strongIntegerExpressions.Add(binary);
-                        }
                         if (TryGetExactIntegerQuotient(binary, out var numerator, out var divisor) &&
                             TryGetIntegerRange(numerator, out var numeratorMin, out var numeratorMax) &&
                             numeratorMin >= -9007199254740991L && numeratorMax <= 9007199254740991L)
@@ -1544,17 +1539,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (clrType != null)
                 {
                     _clrTypes[expression] = clrType;
-                }
-                // Preserve the declared integer provenance of structural fields,
-                // packed elements, and explicit checks when the expression is
-                // copied into another local. This prevents a later arithmetic
-                // use from falling back to Number merely because the value came
-                // through a property read.
-                if (type is FlowValueType.Int32 or FlowValueType.UInt32 &&
-                    TryGetDeclaredNumericType(expression, out var declaredInteger) &&
-                    declaredInteger == type)
-                {
-                    _strongIntegerExpressions.Add(expression);
                 }
                 InvalidateModuleValuesAfter(expression);
                 return type;
@@ -2103,27 +2087,9 @@ namespace AuroraScript.Compiler.Backend.Code
             private TypeDeclaration InferStructuralFieldType(
                 GetPropertyExpression property)
             {
-                if (!_structuralTypes.TryGetValue(property.Object, out var owner) ||
-                    !TryGetStaticPropertyName(property.Property, out var name))
-                {
-                    return null;
-                }
-
-                var module = GetTypeModule(owner);
-                for (var i = 0; i < owner.Fields.Count; i++)
-                {
-                    var field = owner.Fields[i];
-                    if (StringComparer.Ordinal.Equals(field.Name.Value, name) &&
-                        TypeReferenceFacts.TryGetCustomType(
-                            module,
-                            field.Type,
-                            out var nested))
-                    {
-                        return nested;
-                    }
-                }
-
-                return null;
+                if (!TryGetStaticPropertyName(property.Property, out var name)) return null;
+                var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, property.Object, name);
+                return TypeReferenceFacts.TryGetCustomType(_module.Declaration, field, out var nested) ? nested : null;
             }
 
             private static ModuleDeclaration GetTypeModule(TypeDeclaration declaration)
@@ -2188,7 +2154,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 out FunctionTypeDeclaration declaration,
                 out ModuleDeclaration declarationModule) =>
                 TypeReferenceFacts.TryGetCallableType(
-                    _module.Declaration, _function, _names, expression,
+                    _module, _function, _names, _structuralTypes, expression,
                     out declaration, out declarationModule);
 
             private static Expression UnwrapGroups(Expression expression)
@@ -2293,29 +2259,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     return false;
                 }
-                if (!_structuralTypes.TryGetValue(owner, out var declaration) &&
-                    owner is NameExpression ownerName &&
-                    _names.TryGetValue(ownerName, out var ownerBinding) && ownerBinding.IsLocal &&
-                    _function.LocalSlots[ownerBinding.Local.Value].Declaration is ParameterDeclaration parameter)
-                {
-                    TypeReferenceFacts.TryGetCustomType(
-                        _module.Declaration,
-                        parameter.DeclaredType,
-                        out declaration);
-                }
-                if (declaration == null) return false;
-
-                for (var i = 0; i < declaration.Fields.Count; i++)
-                {
-                    var field = declaration.Fields[i];
-                    if (StringComparer.Ordinal.Equals(field.Name.Value, name))
-                    {
-                        var module = GetTypeModule(declaration);
-                        type = TypeReferenceFacts.GetFlowType(module, field.Type);
-                        return type != FlowValueType.None;
-                    }
-                }
-                return false;
+                var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, owner, name);
+                type = TypeReferenceFacts.GetFlowType(_module.Declaration, field, _hostExports);
+                return type != FlowValueType.None;
             }
 
             private static FlowValueType GetTypedDocumentFlowType(
@@ -3088,33 +3034,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (!_names.TryGetValue(conditionName, out var conditionBinding) ||
                     !conditionBinding.IsLocal ||
                     IsCaptured(conditionBinding.Local) ||
-                    !_expressionTypes.TryGetValue(condition.Right, out var boundType))
-                {
-                    return false;
-                }
-                var boundedInt32 = boundType == FlowValueType.Int32;
-                if (!boundedInt32 && boundType == FlowValueType.Number &&
-                    TryGetIntegerRange(condition.Right, out var boundMin, out var boundMax))
-                    boundedInt32 = FitsInt32(boundMin, boundMax);
-                if (!boundedInt32) return false;
-
-                var inductionType = _locals[conditionBinding.Local.Value];
-                if (inductionType == FlowValueType.Number)
-                {
-                    var declaration = _function.LocalSlots[conditionBinding.Local.Value].Declaration as VariableDeclaration;
-                    var initialSafe = declaration?.Initializer != null &&
-                        TryEvaluateInt32Constant(declaration.Initializer, out _);
-                    if (!initialSafe &&
-                        (!TryGetIntegerRange(conditionName, out var currentMin, out var currentMax) ||
-                            !FitsInt32(currentMin, currentMax)))
-                    {
-                        return false;
-                    }
-                    _forcedLocalTypes[conditionBinding.Local.Value] = FlowValueType.Int32;
-                    _locals[conditionBinding.Local.Value] = FlowValueType.Int32;
-                    _strongIntegerLocals[conditionBinding.Local.Value] = true;
-                }
-                else if (inductionType != FlowValueType.Int32)
+                    _locals[conditionBinding.Local.Value] != FlowValueType.Int32 ||
+                    !_expressionTypes.TryGetValue(condition.Right, out var boundType) ||
+                    boundType != FlowValueType.Int32)
                 {
                     return false;
                 }
@@ -3216,14 +3138,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (_rejectNestedLoops &&
                         node is ForStatement or ForInStatement or WhileStatement)
                     {
-                        if (_owner.WritesLocal(node, _slot) && !IsBoundedInt32Loop(node)) IsValid = false;
-                        if (IsValid && _owner.WritesLocal(node, _slot))
-                        {
-                            var previous = _rejectNestedLoops;
-                            _rejectNestedLoops = false;
-                            Visit(node);
-                            _rejectNestedLoops = previous;
-                        }
+                        if (_owner.WritesLocal(node, _slot)) IsValid = false;
                         return;
                     }
 
@@ -3278,25 +3193,6 @@ namespace AuroraScript.Compiler.Backend.Code
 
                     var visitor = new ChildVisitor(this);
                     AstTraversal.VisitChildren(node, ref visitor);
-                }
-
-                private bool IsBoundedInt32Loop(AstNode node)
-                {
-                    var condition = node switch
-                    {
-                        WhileStatement loop => loop.Condition,
-                        ForStatement loop => loop.Condition,
-                        _ => null
-                    };
-                    return condition is BinaryExpression binary &&
-                        (binary.Operator == Operator.LessThan ||
-                            binary.Operator == Operator.LessThanOrEqual) &&
-                        _owner.IsLocalName(binary.Left, _slot) &&
-                        _owner._expressionTypes.TryGetValue(binary.Right, out var bound) &&
-                        (bound == FlowValueType.Int32 ||
-                            bound == FlowValueType.Number &&
-                            _owner.TryGetIntegerRange(binary.Right, out var boundMin, out var boundMax) &&
-                            TypeAnalyzer.FitsInt32(boundMin, boundMax));
                 }
 
                 private void AddDelta(int delta)
@@ -3673,74 +3569,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 return false;
             }
 
-            private bool IsStrongIntegerArithmetic(
-                BinaryExpression binary,
-                FlowValueType left,
-                FlowValueType right)
-            {
-                if (binary.Operator != Operator.Add &&
-                    binary.Operator != Operator.Subtract &&
-                    binary.Operator != Operator.Multiply &&
-                    binary.Operator != Operator.Modulo ||
-                    !FlowValueTypeFacts.IsNumberCompatible(left) ||
-                    !FlowValueTypeFacts.IsNumberCompatible(right) ||
-                    FlowValueTypeFacts.ContainsExact64(left) ||
-                    FlowValueTypeFacts.ContainsExact64(right))
-                    return false;
-                if ((left == FlowValueType.Int32 || left == FlowValueType.UInt32) &&
-                    right == left)
-                    return true;
-                return IsStrongIntegerExpression(binary.Left) &&
-                    IsStrongIntegerExpression(binary.Right);
-            }
-
-            private bool IsStrongIntegerExpression(Expression expression)
-            {
-                while (expression is GroupExpression group && group.Expressions.Count == 1)
-                    expression = group.Expression;
-                if (expression == null) return false;
-                if (_strongIntegerExpressions.Contains(expression)) return true;
-                if (expression is LiteralExpression literal &&
-                    literal.Token is NumberToken number)
-                {
-                    return number.Suffix is NumericLiteralSuffix.Int32 or NumericLiteralSuffix.UInt32;
-                }
-                if (expression is NameExpression name &&
-                    _names.TryGetValue(name, out var binding) && binding.IsLocal)
-                    return _strongIntegerLocals[binding.Local.Value];
-                return false;
-            }
-
-            private bool TryGetExplicitIntegerType(
-                Expression expression,
-                out FlowValueType type)
-            {
-                while (expression is GroupExpression group && group.Expressions.Count == 1)
-                    expression = group.Expression;
-                if (expression is CheckExpression check)
-                {
-                    type = TypeReferenceFacts.GetFlowType(
-                        _module.Declaration,
-                        check.AssertedType,
-                        _hostExports);
-                    if (type is FlowValueType.Int32 or FlowValueType.UInt32)
-                        return true;
-                }
-                if (expression is LiteralExpression literal &&
-                    literal.Token is NumberToken number)
-                {
-                    type = number.Suffix switch
-                    {
-                        NumericLiteralSuffix.Int32 => FlowValueType.Int32,
-                        NumericLiteralSuffix.UInt32 => FlowValueType.UInt32,
-                        _ => FlowValueType.None
-                    };
-                    return type != FlowValueType.None;
-                }
-                type = FlowValueType.None;
-                return false;
-            }
-
             private bool TryGetDeclaredNumericType(
                 Expression expression,
                 out FlowValueType type)
@@ -4003,10 +3831,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
                 if (op == Operator.Negate)
                 {
-                    if (operand == FlowValueType.Int32)
-                    {
-                        return FlowValueType.Int32;
-                    }
                     if (operand is FlowValueType.Int64 or FlowValueType.UInt64)
                     {
                         return operand;
@@ -4191,12 +4015,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         _invariantIntegerRanges[i] = (min, max);
                         changed = true;
                     }
-                    // An inferred Number keeps IEEE/Number overflow semantics.
-                    // A finite integer range alone is insufficient to replace it
-                    // with int32 storage; explicit strong integer declarations and
-                    // the loop induction proof are the only narrowing paths.
-                    if (_locals[i] == FlowValueType.Number &&
-                        _strongIntegerLocals[i] && FitsInt32(min, max))
+                    if (_locals[i] == FlowValueType.Number && FitsInt32(min, max))
                     {
                         _locals[i] = _forcedLocalTypes[i] = FlowValueType.Int32;
                         changed = true;

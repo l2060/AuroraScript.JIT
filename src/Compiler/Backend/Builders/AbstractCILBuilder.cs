@@ -113,8 +113,27 @@ namespace AuroraScript.Compiler.Backend.Builders
             return _typesToCreate.TryGetValue(typeName, out typeBuilder);
         }
 
+        private Dictionary<TypeBuilder, ILGenerator> _delegateInitializers;
+
+        internal FieldInfo DefineCachedDelegate(MethodBuilder method)
+        {
+            var owner = (TypeBuilder)method.DeclaringType;
+            var field = owner.DefineField(method.Name + "$entry", typeof(ScriptFunctionDelegate),
+                FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.InitOnly);
+            _delegateInitializers ??= new();
+            if (!_delegateInitializers.TryGetValue(owner, out var il))
+                _delegateInitializers.Add(owner, il = owner.DefineTypeInitializer().GetILGenerator());
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ldftn, method);
+            il.Emit(OpCodes.Newobj, typeof(ScriptFunctionDelegate).GetConstructors()[0]);
+            il.Emit(OpCodes.Stsfld, field);
+            return field;
+        }
+
         public void FinalizeBuild()
         {
+            if (_delegateInitializers != null)
+                foreach (var il in _delegateInitializers.Values) il.Emit(OpCodes.Ret);
             foreach (var typeBuilder in _typesToCreate)
             {
                 typeBuilder.Value.CreateType();

@@ -95,7 +95,7 @@
       "scope": "module",
       "notes": [
         "Compile-time object shape for native field derivation.",
-        "Not a host NativeType contract and not a runtime structure check.",
+        "Assertions, typed parameters and typed returns validate declared fields recursively. Qualified type names retain their declaration scope.",
         "Fields only; constructors and methods belong on declare type, not on type."
       ]
     },
@@ -209,7 +209,11 @@
       "id": "lambda",
       "syntax": "x => x + 1; (a, b = 1) => { return a + b; }",
       "scope": "expression",
-      "notes": ["Expression body is lowered to return expression."]
+      "notes": [
+        "Parameters require unique identifiers. A default expression can contain neither a function call nor a constructor call.",
+        "A supplied null is preserved. An omitted argument evaluates its default.",
+        "An expression body returns its value."
+      ]
     },
     {
       "id": "template-string",

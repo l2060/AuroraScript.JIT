@@ -226,21 +226,22 @@ namespace AuroraScript.Compiler.Backend.Code
                 FlowValueType.UInt64Array;
         }
 
-        public static bool ContainsPackedArray(FlowValueType type)
-        {
-            const FlowValueType packed = FlowValueType.Int32Array |
-                FlowValueType.Int8Array |
-                FlowValueType.Float32Array |
-                FlowValueType.Float64Array |
-                FlowValueType.BooleanArray |
-                FlowValueType.UInt8Array |
-                FlowValueType.Int16Array |
-                FlowValueType.UInt16Array |
-                FlowValueType.UInt32Array |
-                FlowValueType.Int64Array |
-                FlowValueType.UInt64Array;
-            return (type & packed) != 0;
-        }
+        internal const FlowValueType PackedArrays = FlowValueType.Int32Array |
+            FlowValueType.Int8Array |
+            FlowValueType.Float32Array |
+            FlowValueType.Float64Array |
+            FlowValueType.BooleanArray |
+            FlowValueType.UInt8Array |
+            FlowValueType.Int16Array |
+            FlowValueType.UInt16Array |
+            FlowValueType.UInt32Array |
+            FlowValueType.Int64Array |
+            FlowValueType.UInt64Array;
+
+        public static bool ContainsPackedArray(FlowValueType type) => (type & PackedArrays) != 0;
+
+        internal const FlowValueType References = FlowValueType.Object | FlowValueType.String | PackedArrays;
+        internal const FlowValueType NumberStorage = FlowValueType.Number | FlowValueType.Int32 | FlowValueType.UInt32;
 
         public static bool IsNativeDirectParameter(DirectParameterType parameter)
         {
@@ -651,13 +652,16 @@ namespace AuroraScript.Compiler.Backend.Code
                 : BoundName.Unbound;
         }
 
+        public TypeReference GetFieldContract(ModulePlan module, Expression owner, string name) =>
+            TypeReferenceFacts.GetFieldContract(module, Function, _names, _structuralTypes, owner, name);
+
         public bool TryGetCallableType(
-            ModuleDeclaration module,
+            ModulePlan module,
             Expression expression,
             out FunctionTypeDeclaration declaration,
             out ModuleDeclaration declarationModule) =>
             TypeReferenceFacts.TryGetCallableType(
-                module, Function, _names, expression, out declaration, out declarationModule);
+                module, Function, _names, _structuralTypes, expression, out declaration, out declarationModule);
 
         public LocalSlotId GetDeclarationSlot(VariableDeclaration declaration)
         {
@@ -673,6 +677,20 @@ namespace AuroraScript.Compiler.Backend.Code
             return expression != null && _expressionTypes.TryGetValue(expression, out var type)
                 ? type
                 : FlowValueType.Null;
+        }
+
+        // A native reference slot also represents script null. Keep that possibility
+        // when comparing value contracts without widening its CLR storage.
+        public FlowValueType GetPossibleValueTypes(Expression value)
+        {
+            while (value is GroupExpression { Expressions.Count: 1 } group) value = group.Expression;
+            var type = GetExpressionType(value);
+            if ((type & FlowValueTypeFacts.References) == 0 ||
+                value is LiteralExpression or MapExpression or ArrayLiteralExpression or LambdaExpression or TemplateStringExpression)
+                return type;
+            if (value is CheckExpression check)
+                return type | (GetPossibleValueTypes(check.Value) & FlowValueType.Null);
+            return type | FlowValueType.Null;
         }
 
         public FlowValueType GetLocalType(LocalSlotId slot)

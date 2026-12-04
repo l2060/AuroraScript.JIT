@@ -149,6 +149,24 @@ namespace AuroraScript.Compiler.Backend.Emission
         private StackValueKind EmitClrResult(Type type)
         {
             if (type == typeof(void)) { EmitNull(); return StackValueKind.Datum; }
+            if (Nullable.GetUnderlyingType(type) is { } underlying && ClrTypeCatalog.GetFlowType(underlying) != FlowValueType.Object)
+            {
+                var nullable = DeclareLocal(type);
+                var missing = _il.DefineLabel();
+                var done = _il.DefineLabel();
+                _il.Emit(OpCodes.Stloc, nullable);
+                _il.Emit(OpCodes.Ldloca, nullable);
+                _il.Emit(OpCodes.Call, type.GetProperty("HasValue").GetMethod);
+                _il.Emit(OpCodes.Brfalse, missing);
+                _il.Emit(OpCodes.Ldloca, nullable);
+                _il.Emit(OpCodes.Call, type.GetMethod("GetValueOrDefault", Type.EmptyTypes));
+                ConvertToDatum(EmitClrResult(underlying));
+                _il.Emit(OpCodes.Br, done);
+                _il.MarkLabel(missing);
+                EmitNull();
+                _il.MarkLabel(done);
+                return StackValueKind.Datum;
+            }
             if (type == typeof(float))
             {
                 _il.Emit(OpCodes.Conv_R8);
@@ -244,9 +262,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (_code.GetClrType(expression) is { } clrType &&
                 target.IsAssignableFrom(clrType))
             {
-                var instance = EmitRequiredClrInstance(expression, clrType);
-                _il.Emit(OpCodes.Ldloc, instance);
-                if (clrType != target) _il.Emit(OpCodes.Castclass, target);
+                EmitDatum(expression);
+                _il.Emit(OpCodes.Call, typeof(ClrDirectOps).GetMethod(nameof(ClrDirectOps.GetNullableInstance))
+                    .MakeGenericMethod(target));
                 return;
             }
 

@@ -53,7 +53,7 @@ annotation-argument = identifier | string-literal | number-literal | boolean-lit
 annotated-function = annotation+ function-declaration ;
 
 function-declaration = [ "native" ] "func" identifier parameter-list [ type-reference ] block ;
-function-type-declaration = "type" identifier parameter-list [ type-reference ] ";" ;
+function-type-declaration = "type" identifier signature-parameters [ type-reference ] ";" ;
 declare-function     = "declare" "func" identifier parameter-list [ type-reference ] ";" ;
 declare-variable     = "declare" ( "var" | "const" ) identifier ";" ;
 declare-function-type = "declare" function-type-declaration ;
@@ -67,8 +67,12 @@ ambient-member       = "constructor" parameter-list ";"
 type-declaration     = "type" identifier "{" type-field* "}" ;
 type-field           = type-reference identifier ";" ;
 type-reference       = identifier [ "." identifier ] ;
-parameter-list       = "(" [ parameter { "," parameter } ] ")" ;
-parameter            = [ type-reference ] [ "..." ] identifier [ "=" expression ] ;
+signature-parameters = "(" [ named-parameter { "," named-parameter } ] ")" ;
+named-parameter      = [ type-reference ] identifier ;
+parameter-list       = "(" [ parameter { "," parameter } [ "," rest-parameter ] | rest-parameter ] ")" ;
+parameter            = named-parameter [ "=" parameter-default ] ;
+rest-parameter       = [ "Array" ] "..." identifier ;  (* ordinary functions only *)
+parameter-default    = expression ;  (* excludes function and constructor calls throughout the expression *)
 
 variable-declaration = ( "var" | "const" ) binding [ "=" expression ] ";" ;
 binding              = identifier | object-pattern | array-pattern ;
@@ -107,7 +111,7 @@ assignment          = lambda-expression
 
 lambda-expression   = ( identifier | "(" [ lambda-parameter { "," lambda-parameter } ] ")" )
                        "=>" ( expression | block ) ;
-lambda-parameter    = identifier [ "=" expression ] ;
+lambda-parameter    = identifier [ "=" parameter-default ] ;
 
 primary-expression  = identifier
                     | literal

@@ -238,18 +238,30 @@ namespace AuroraScript.Runtime
                 Next.ReleaseLinked();
             }
 
-            while (_frameCount > restoreDepth)
-            {
-                var index = --_frameCount;
-                var frame = _frames[index];
-                _frames[index] = default;
-                Module = frame.Module;
-                Target = frame.Target;
-                DirectName = frame.DirectName;
-                Upvalues = frame.Upvalues;
-                UserState = frame.UserState;
-                Location = frame.Location;
-            }
+            while (_frameCount > restoreDepth) PopFrame();
+        }
+
+        // The checked view supplies a target and a signature. The original callable
+        // must see the same caller module, captures and user state as a direct call.
+        internal ScriptDatum TakeCallableTarget()
+        {
+            var target = Upvalues[0].Value;
+            PopFrame();
+            return target;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void PopFrame()
+        {
+            var index = --_frameCount;
+            var frame = _frames[index];
+            _frames[index] = default;
+            Module = frame.Module;
+            Target = frame.Target;
+            DirectName = frame.DirectName;
+            Upvalues = frame.Upvalues;
+            UserState = frame.UserState;
+            Location = frame.Location;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

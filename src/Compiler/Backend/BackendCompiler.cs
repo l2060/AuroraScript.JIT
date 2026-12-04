@@ -58,9 +58,8 @@ namespace AuroraScript.Compiler.Backend
             }
             session.Modules = plans;
             AnalyzeModuleConstants(session, plans, cancellationToken);
-            var functionMaps = RegisterNestedFunctions(session, plans, cancellationToken);
-            AnalyzeModules(session, plans, functionMaps, cancellationToken);
-            ValidateConstAssignments(session, plans, cancellationToken);
+            RegisterNestedFunctions(session, plans, cancellationToken);
+            AnalyzeModules(session, plans, cancellationToken);
             return session;
         }
 
@@ -74,10 +73,11 @@ namespace AuroraScript.Compiler.Backend
             PredefineCompileBlockModule(session, modulePlan);
             session.Modules = [modulePlan];
 
-            var functionMaps = RegisterNestedFunctions(session, [modulePlan], cancellationToken);
-            FunctionBinder.BindFunctionBodies(session, modulePlan, functionMaps[0]);
-            ClosurePlanner.PlanModule(modulePlan);
-            ValidateConstAssignments(session, [modulePlan], cancellationToken);
+            RegisterNestedFunctions(session, [modulePlan], cancellationToken);
+            FunctionBinder.BindFunctionBodies(session, modulePlan);
+            ClosurePlanner.BindCaptures(modulePlan);
+            AssignmentAnalyzer.Apply(session, modulePlan);
+            ClosurePlanner.PlanEntries(modulePlan);
 
             blockPlan.Session = session;
             blockPlan.Module = modulePlan;
@@ -147,9 +147,8 @@ namespace AuroraScript.Compiler.Backend
             session.Modules = plans;
             AnalyzeModuleConstants(session, plans, cancellationToken);
 
-            var functionMaps = RegisterNestedFunctions(session, plans, cancellationToken);
-            AnalyzeModules(session, plans, functionMaps, cancellationToken);
-            ValidateConstAssignments(session, plans, cancellationToken);
+            RegisterNestedFunctions(session, plans, cancellationToken);
+            AnalyzeModules(session, plans, cancellationToken);
             return session;
         }
 
@@ -170,7 +169,7 @@ namespace AuroraScript.Compiler.Backend
             }
         }
 
-        private static void ValidateConstAssignments(
+        private static void RegisterNestedFunctions(
             CompileSession session,
             ModulePlan[] plans,
             CancellationToken cancellationToken)
@@ -178,54 +177,28 @@ namespace AuroraScript.Compiler.Backend
             for (var i = 0; i < plans.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                ConstAssignmentAnalyzer.Apply(session, plans[i]);
+                FunctionBinder.RegisterNestedFunctions(session, plans[i]);
             }
-        }
-
-        private static FunctionBinder.FunctionPlanRegistry[] RegisterNestedFunctions(
-            CompileSession session,
-            ModulePlan[] plans,
-            CancellationToken cancellationToken)
-        {
-            var functionMaps = new FunctionBinder.FunctionPlanRegistry[plans.Length];
-            for (var i = 0; i < plans.Length; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                functionMaps[i] = FunctionBinder.RegisterNestedFunctions(session, plans[i]);
-            }
-            return functionMaps;
         }
 
         private static void AnalyzeModules(
             CompileSession session,
             ModulePlan[] plans,
-            FunctionBinder.FunctionPlanRegistry[] functionMaps,
             CancellationToken cancellationToken)
         {
-            if (plans.Length <= 1)
+            void AnalyzeModule(int i)
             {
-                for (var i = 0; i < plans.Length; i++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    ModuleUsageAnalyzer.Apply(session, plans[i]);
-                    FunctionBinder.BindFunctionBodies(session, plans[i], functionMaps[i]);
-                    CallableContractAnalyzer.Apply(session, plans[i]);
-                    ClosurePlanner.PlanModule(plans[i]);
-                }
-                return;
+                cancellationToken.ThrowIfCancellationRequested();
+                var plan = plans[i];
+                FunctionBinder.BindFunctionBodies(session, plan);
+                ClosurePlanner.BindCaptures(plan);
+                AssignmentAnalyzer.Apply(session, plan);
+                CallableContractAnalyzer.Apply(session, plan);
+                ClosurePlanner.PlanEntries(plan);
             }
 
-            var parallelOptions = new ParallelOptions
-            {
-                CancellationToken = cancellationToken
-            };
-            Parallel.For(0, plans.Length, parallelOptions, i =>
-            {
-                ModuleUsageAnalyzer.Apply(session, plans[i]);
-                FunctionBinder.BindFunctionBodies(session, plans[i], functionMaps[i]);
-                CallableContractAnalyzer.Apply(session, plans[i]);
-                ClosurePlanner.PlanModule(plans[i]);
-            });
+            if (plans.Length == 1) AnalyzeModule(0);
+            else Parallel.For(0, plans.Length, new ParallelOptions { CancellationToken = cancellationToken }, AnalyzeModule);
         }
 
         private static void PredefineModule(
@@ -301,7 +274,10 @@ namespace AuroraScript.Compiler.Backend
                 var visibility = function.Access == MemberAccess.Export
                     ? FunctionVisibility.Exported
                     : FunctionVisibility.ModuleVisible;
-                modulePlan.AddFunction(new FunctionPlan(functionId, modulePlan.Id, functionScope, function, visibility, isModuleFunction: true));
+                modulePlan.AddFunction(new FunctionPlan(functionId, modulePlan.Id, functionScope, function, visibility, isModuleFunction: true)
+                {
+                    IsDirectCallCandidate = function.IsNative && session.Capabilities.CanUseModuleDirectCall
+                });
             }
 
             symbolCount += AddGlobalDeclarationSymbols(session, modulePlan, moduleScope, globalDeclarations);
@@ -337,7 +313,8 @@ namespace AuroraScript.Compiler.Backend
             var count = 0;
             foreach (var declaration in globalDeclarations.Declarations.Values)
             {
-                if (modulePlan.TryGetSymbol(declaration.Name, out _))
+                if (modulePlan.TryGetSymbol(declaration.Name, out _) ||
+                    globalDeclarations.CallableTypes.ContainsKey(declaration.Name))
                 {
                     continue;
                 }

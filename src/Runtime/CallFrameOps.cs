@@ -46,11 +46,50 @@ namespace AuroraScript.Runtime
             context.LeaveFrame(restoreDepth);
         }
 
+        private static readonly ConditionalWeakTable<ScriptDomain, ConditionalWeakTable<ScriptFunctionDelegate, CallableViews>> _contractScopes = new();
+
+        /// <summary>Materializes the checked callable once per domain, contract and target.</summary>
+        public static ScriptDatum BindCallable(ScriptDatum value, ScriptContext context, ScriptFunctionDelegate entry)
+        {
+            TypeCheckOps.CheckCallable(value);
+            if (value.Kind == ValueKind.Null) return value;
+            var contracts = _contractScopes.GetOrCreateValue(context.Domain);
+            return contracts.GetValue(entry, static method => new CallableViews(method)).Bind(value, context);
+        }
+
+        private sealed class CallableViews(ScriptFunctionDelegate entry)
+        {
+            private readonly ConditionalWeakTable<ScriptObject, ClosureFunction> _targets = new();
+
+            public ScriptDatum Bind(ScriptDatum value, ScriptContext context)
+            {
+                var target = ScriptDatum.ToObject(value);
+                if (!_targets.TryGetValue(target, out var view)) view = CreateView(target, value, context);
+                return ScriptDatum.FromFunction(view);
+            }
+
+            private ClosureFunction CreateView(ScriptObject target, ScriptDatum value, ScriptContext context)
+            {
+                return _targets.GetValue(target, _ =>
+                {
+                    var view = new ClosureFunction(context.Domain, context.Module, entry, [new Upvalue { Value = value }], entry.Method.Name);
+                    _targets.Add(view, view);
+                    return view;
+                });
+            }
+        }
+
         /// <summary>Gets an argument or the script null value when it is absent.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetArgument(Span<ScriptDatum> arguments, int index)
         {
             return (uint)index < (uint)arguments.Length ? arguments[index] : default;
+        }
+
+        /// <summary>Copies the remaining arguments into the script's mutable rest array.</summary>
+        public static ScriptDatum CollectRest(Span<ScriptDatum> arguments, int index)
+        {
+            return ScriptDatum.FromArray(new ScriptArray(arguments[Math.Min(index, arguments.Length)..]));
         }
 
         /// <summary>Gets an argument or a supplied default value when it is absent.</summary>

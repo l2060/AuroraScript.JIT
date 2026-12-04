@@ -25,10 +25,12 @@ namespace AuroraScript.Runtime.Interop
                 $"Expected a CLR instance assignable to '{typeof(T).FullName}'.");
         }
 
+        public static T GetNullableInstance<T>(ScriptDatum value) =>
+            value.Kind == ValueKind.Null && !typeof(T).IsValueType ? default : GetRequiredInstance<T>(value);
+
         public static ScriptDatum CheckInstance<T>(ScriptDatum value)
         {
-            if (value.Kind == ValueKind.Null && !typeof(T).IsValueType) return value;
-            _ = GetRequiredInstance<T>(value);
+            _ = GetNullableInstance<T>(value);
             return value;
         }
 

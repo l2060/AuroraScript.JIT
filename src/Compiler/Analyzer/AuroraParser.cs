@@ -562,29 +562,7 @@ namespace AuroraScript.Compiler.Analyzer
             if (token is IdentifierToken it) return SetRange(new NameExpression(it), it.Range, it.Range);
 
             // Grouping (
-            if (token.Symbol == Symbols.PT_LEFTPARENTHESIS)
-            {
-                if (TryParseNumericCast(token.Range, out var cast)) return cast;
-                using (scopeStack.Scope(ScopeType.GROUP))
-                {
-                    var group = new GroupExpression(Operator.Grouping);
-                    if (this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
-                    {
-                        this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
-                        return group;
-                    }
-                    while (true)
-                    {
-                        var exp = ParseExpression(0);
-                        if (exp != null) group.AddExpression(exp);
-                        if (this.Lexer.TestNext(Symbols.PT_COMMA)) continue;
-                        break;
-                    }
-                    var rightParen = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
-                    return SetRange(group, token.Range, rightParen);
-                }
-
-            }
+            if (token.Symbol == Symbols.PT_LEFTPARENTHESIS) return ParseGroupOrCast(token.Range);
 
             // Array Literal [
             if (token.Symbol == Symbols.PT_LEFTBRACKET)
@@ -668,28 +646,7 @@ namespace AuroraScript.Compiler.Analyzer
         private Expression ParsePrefix(Symbols symbol, SourceSpan range)
         {
             // Grouping (
-            if (symbol == Symbols.PT_LEFTPARENTHESIS)
-            {
-                if (TryParseNumericCast(range, out var cast)) return cast;
-                using (scopeStack.Scope(ScopeType.GROUP))
-                {
-                    var group = new GroupExpression(Operator.Grouping);
-                    if (this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
-                    {
-                        var rightParen = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
-                        return SetRange(group, range, rightParen);
-                    }
-                    while (true)
-                    {
-                        var exp = ParseExpression(0);
-                        if (exp != null) group.AddExpression(exp);
-                        if (this.Lexer.TestNext(Symbols.PT_COMMA)) continue;
-                        break;
-                    }
-                    var rightParenRange = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
-                    return SetRange(group, range, rightParenRange);
-                }
-            }
+            if (symbol == Symbols.PT_LEFTPARENTHESIS) return ParseGroupOrCast(range);
 
             // Array Literal [
             if (symbol == Symbols.PT_LEFTBRACKET)
@@ -764,6 +721,25 @@ namespace AuroraScript.Compiler.Analyzer
 
             var unexpected = new OperatorToken { Symbol = symbol, Value = symbol?.Name, Range = range };
             throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, unexpected, $"Unknown prefix token: {unexpected.Value}");
+        }
+
+        private Expression ParseGroupOrCast(SourceSpan start)
+        {
+            if (TryParseNumericCast(start, out var cast)) return cast;
+            using var scope = scopeStack.Scope(ScopeType.GROUP);
+            var group = new GroupExpression(Operator.Grouping);
+            if (!Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
+            {
+                do
+                {
+                    var item = ParseExpression(0);
+                    if (item == null)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            Lexer.PeekRange(), "Expected an expression between parentheses.");
+                    group.AddExpression(item);
+                } while (Lexer.TestNext(Symbols.PT_COMMA));
+            }
+            return SetRange(group, start, Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS));
         }
 
         private bool TryParseNumericCast(SourceSpan start, out Expression expression)
@@ -906,7 +882,7 @@ namespace AuroraScript.Compiler.Analyzer
                 SetRange(binary, left.Range, right.Range);
 
                 if (binary is AssignmentExpression assignExp) return OptimizeAssignment(assignExp);
-                if (binary is CompoundExpression compoundExp) return OptimizeCompoundAssignment(compoundExp);
+                if (binary is CompoundExpression compoundExp) EnsureAssignableTarget(compoundExp.Left, op);
 
                 return binary;
             }
@@ -2079,9 +2055,13 @@ namespace AuroraScript.Compiler.Analyzer
                 var startRange = forRange;
                 // Branch 2: `for (x ...)`
                 var exp = ParseExpression(0);
-                if (exp is InExpression inExpr)
+                if (exp is IncludedExpression membership && Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
                 {
-                    // Case: `for (x in y)`
+                    if (membership.Left is not NameExpression target)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            membership.Left.Range, "A for-in target must be a binding name.");
+                    var inExpr = SetRange(new InExpression(Operator.In, target, membership.Right),
+                        membership.Range, membership.Range);
                     this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
                     body = ParseStatement();
                     if (body == null)
@@ -3137,6 +3117,7 @@ namespace AuroraScript.Compiler.Analyzer
                         declaredType?.Token.Range ??
                         varname.Range,
                     defaultValue?.Range ?? varname.Range);
+                ValidateParameterDefault(defaultValue);
                 param.IsSpreadOperator = isSpread;
                 param.DeclaredType = declaredType;
                 arguments.Add(param);
@@ -3174,34 +3155,50 @@ namespace AuroraScript.Compiler.Analyzer
             return FlowValueTypeFacts.IsCheckedTypeName(typeName);
         }
 
-        // Helper for Infix Lambda
+        private void ValidateParameterDefault(Expression value)
+        {
+            if (value != null && value is not LiteralExpression)
+                value.Accept(_defaultValidator ??= new DefaultValueValidator(Lexer.FullPath));
+        }
+
+        private DefaultValueValidator _defaultValidator;
+
+        private sealed class DefaultValueValidator(string source) : IAstVisitor
+        {
+            protected override void VisitCallExpression(FunctionCallExpression node)
+            {
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, source, node.Range,
+                    "A parameter default cannot contain a function call.");
+            }
+        }
+
         private Expression CreateLambda(Expression left)
         {
-            // Left is arguments.
-            // Needs to be converted to ParameterDeclarations.
-            var args = new List<ParameterDeclaration>(4);
-
+            var args = new List<ParameterDeclaration>();
             if (left is GroupExpression group)
             {
-                // Extract args from group
-                for (int i = 0; i < group.Expressions.Count; i++)
+                foreach (var item in group.Expressions)
                 {
-                    var node = group.Expressions[i];
-                    if (node is NameExpression name)
+                    var parameter = item as NameExpression;
+                    Expression defaultValue = null;
+                    if (item is AssignmentExpression { Left: NameExpression name } assignment)
                     {
-                        args.Add(SetRange(new ParameterDeclaration((byte)args.Count, name.Identifier, null), name.Range, name.Range));
+                        parameter = name;
+                        defaultValue = assignment.Right;
+                        ValidateParameterDefault(defaultValue);
                     }
-                    // Assignment/Default value? `(x=1)` -> AssignmentExpression in group
-                    else if (node is AssignmentExpression assign && assign.Left is NameExpression nameL)
-                    {
-                        args.Add(SetRange(new ParameterDeclaration((byte)args.Count, nameL.Identifier, assign.Right), nameL.Range, assign.Right?.Range ?? nameL.Range));
-                    }
+                    if (parameter == null) throw InvalidLambdaParameter(item);
+                    foreach (var previous in args)
+                        if (previous.Name.Value == parameter.Identifier.Value)
+                            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                                parameter.Range, $"Duplicate parameter name '{parameter.Identifier.Value}'.");
+                    args.Add(SetRange(new ParameterDeclaration((byte)args.Count, parameter.Identifier, defaultValue),
+                        parameter.Range, item.Range));
                 }
             }
-            else if (left is NameExpression nameExp)
-            {
-                args.Add(SetRange(new ParameterDeclaration(0, nameExp.Identifier, null), nameExp.Range, nameExp.Range));
-            }
+            else if (left is NameExpression single)
+                args.Add(SetRange(new ParameterDeclaration(0, single.Identifier, null), single.Range, single.Range));
+            else throw InvalidLambdaParameter(left);
 
             // Ensure unique name
             var position = this.Lexer.PeekRange();
@@ -3223,6 +3220,9 @@ namespace AuroraScript.Compiler.Analyzer
                 using (scopeStack.Scope(ScopeType.FUNCTION))
                 {
                     var expr = ParseExpression(0);
+                    if (expr == null)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            Lexer.PeekRange(), "Expected a lambda body.");
                     bodyStmt = new ReturnStatement(expr);
                     var block = new BlockStatement();
                     block.IsFunction = true;
@@ -3236,6 +3236,10 @@ namespace AuroraScript.Compiler.Analyzer
             var lambda = new LambdaExpression(funcDecl);
             return SetRange(lambda, left.Range, bodyStmt.Range);
         }
+
+        private AuroraCompilationException InvalidLambdaParameter(Expression expression) =>
+            new(AuroraCompilationStage.Parsing, Lexer.FullPath, expression.Range,
+                "Expected a lambda parameter name or a parameter with a default value.");
 
         private Expression OptimizeAssignment(AssignmentExpression assignment)
         {
@@ -3284,26 +3288,6 @@ namespace AuroraScript.Compiler.Analyzer
             SetRange(callExp, target.Range, rightParen);
             var newExp = new NewExpression(op, callExp);
             return SetRange(newExp, newRange, rightParen);
-        }
-
-        private Expression OptimizeCompoundAssignment(CompoundExpression assignment)
-        {
-            EnsureAssignableTarget(assignment.Left, assignment.Operator);
-            var op = assignment.Operator.SimplerOperator;
-            if (op == null)
-            {
-                return assignment;
-            }
-
-            var value = new BinaryExpression(op, assignment.Left, assignment.Right);
-            value.Range = MergeRanges(assignment.Left.Range, assignment.Right.Range);
-            if (assignment.Left is GetPropertyExpression getter)
-            {
-                var setter = new SetPropertyExpression(getter.Object, getter.Property, value);
-                setter.Range = MergeRanges(assignment.Range, getter.Range);
-                return setter;
-            }
-            return assignment;
         }
 
         private void EnsureAssignableTarget(Expression target, Operator op)

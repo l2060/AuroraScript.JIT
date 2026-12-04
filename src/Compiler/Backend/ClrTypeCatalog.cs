@@ -207,7 +207,8 @@ namespace AuroraScript.Compiler.Backend
 
         public static FlowValueType GetFlowType(Type type)
         {
-            type = Nullable.GetUnderlyingType(type) ?? type;
+            if (Nullable.GetUnderlyingType(type) is { } underlying)
+                return FlowValueType.Null | GetFlowType(underlying);
             if (type == typeof(void)) return FlowValueType.Null;
             if (type == typeof(bool)) return FlowValueType.Boolean;
             if (type == typeof(string)) return FlowValueType.String;
