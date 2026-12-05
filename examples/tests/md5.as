@@ -7,7 +7,7 @@
 *
 **/
 
-func throwMethod() {
+export func throwMethod() {
 	console.log("Start testError");
 	var ax = xxxx.c(1);
 	console.log("End testError");

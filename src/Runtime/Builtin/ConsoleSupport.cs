@@ -47,9 +47,11 @@ namespace AuroraScript.Runtime.Builtin
         [Export("log", MatchFailure.Throw, DynamicAdapter = nameof(LOG))]
         public static void LogCore(ScriptContext ctx, ulong value) => ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-        /// <summary>Writes a native ulong using script formatting.</summary>
+        /// <summary>Writes a script value, including the captured call stack for errors.</summary>
         [Export("log", MatchFailure.Throw, DynamicAdapter = nameof(LOG))]
-        public static void LogCore(ScriptContext ctx, ScriptDatum value1) => ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(value1.ToString());
+        public static void LogCore(ScriptContext ctx, ScriptDatum value1) =>
+            ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(
+                value1.Kind == ValueKind.Error ? DatumToString(ctx, value1) : value1.ToString());
 
 
         /// <summary>Writes a native ulong using script formatting.</summary>

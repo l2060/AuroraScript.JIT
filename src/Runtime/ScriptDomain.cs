@@ -261,13 +261,19 @@ namespace AuroraScript.Runtime
             HotPatchType patchType,
             CancellationToken cancellationToken = default)
         {
-            EngineOptions ExeOptions = Engine.Options;
-            if (!ExeOptions.Runtime.EnableHotReload)
+            var options = Engine.Options;
+            if (!options.Runtime.EnableHotReload)
             {
                 throw new AuroraException("Dynamic patching is disabled by EngineOptions.Runtime.HotReload.");
             }
-            DynamicBuilder builder = new DynamicBuilder(ExeOptions);
-            var compiler = new IncrementalCompiler(this, ExeOptions, builder);
+            AbstractCILBuilder builder = options.Compiler.Mode switch
+            {
+#if NET9_0_OR_GREATER
+                CompilationMode.Persistence when options.Optimization.Level == OptimizeOptions.Debug => new PersistedBuilder(options),
+#endif
+                _ => new DynamicBuilder(options)
+            };
+            var compiler = new IncrementalCompiler(this, options, builder);
             DynamicCallMethod invoker;
             try
             {

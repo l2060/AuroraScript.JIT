@@ -785,7 +785,7 @@ export func testIterator() {
 
 }
 
-func deepInterruption() {
+export func deepInterruption() {
 	func lll() {
 		console.log("Start testInterruption");
 		md5.throwMethod();

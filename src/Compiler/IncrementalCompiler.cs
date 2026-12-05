@@ -17,11 +17,11 @@ using System.Threading.Tasks;
 namespace AuroraScript.Compiler
 {
     internal delegate ScriptDatum DynamicCallMethod(ScriptContext ctx, Span<ScriptDatum> args);
-    internal class IncrementalCompiler(ScriptDomain _domain, EngineOptions _options, DynamicBuilder _builder)
+    internal class IncrementalCompiler(ScriptDomain _domain, EngineOptions _options, AbstractCILBuilder _builder)
     {
         public readonly ScriptDomain Domain = _domain;
         public readonly EngineOptions Options = _options;
-        public readonly DynamicBuilder Builder = _builder;
+        public readonly AbstractCILBuilder Builder = _builder;
 
         // A patch preserves the loaded module object at the same absolute source path.
         public async Task<DynamicCallMethod> BuildPatchAsync(

@@ -47,10 +47,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 InitializeModule(il, modules[i], globalLocal);
             }
 
-            _builder.LoadNull(il);
+            il.Emit(OpCodes.Ldsfld, TypedRuntimeMetadata.DatumNull);
             il.Emit(OpCodes.Ret);
             _builder.FinalizeBuild();
-            return (DynamicCallMethod)patchMethod.CreateDelegate(typeof(DynamicCallMethod));
+            return _builder.CreatePatchInvoker(patchMethod);
         }
 
         private void EnsureModule(ILGenerator il, ModulePlan module, LocalBuilder globalLocal)

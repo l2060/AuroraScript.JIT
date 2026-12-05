@@ -36,6 +36,10 @@
     <ProjectReference Include="..\src\AuroraScript.csproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <RuntimeHostConfigurationOption Include="AuroraScript.Examples.ScriptDirectory" Value="$(MSBuildProjectDirectory)/tests" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Update="config.tdoc">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

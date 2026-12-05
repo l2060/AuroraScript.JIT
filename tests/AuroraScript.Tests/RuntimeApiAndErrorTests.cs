@@ -2,6 +2,7 @@ using AuroraScript.Runtime;
 using AuroraScript.Runtime.Types;
 using AuroraScript.Tests.Infrastructure;
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -50,6 +51,30 @@ public sealed class RuntimeApiAndErrorTests
         Assert.Contains("release failure", error.Message, StringComparison.Ordinal);
         Assert.NotNull(error.StackTrace);
         Assert.Contains(error.StackTrace, frame => frame.Method.Contains("inner", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LoggingCaughtErrorPrintsScriptCallStack()
+    {
+        using var workspace = new TestWorkspace();
+        using var output = new StringWriter();
+        var engine = workspace.CreateEngine(output: output);
+        workspace.WriteSource("main.as",
+            """
+            @module(TEST);
+            func fail() { throw new Error('test'); }
+            export func run() {
+                try { fail(); } catch (error) { console.log(error); }
+            }
+            """);
+        await engine.BuildAsync("main.as");
+        using var domain = engine.CreateDomain();
+        domain.Execute("TEST", "run");
+
+        var log = output.ToString();
+        Assert.Contains("Error: test", log);
+        Assert.Contains("at main.as fail() line: 2", log);
+        Assert.Contains("at main.as run() line: 4", log);
     }
 
     [Theory]

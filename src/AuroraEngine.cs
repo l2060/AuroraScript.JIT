@@ -281,12 +281,12 @@ namespace AuroraScript
                 MethodInfo entryPoint;
                 if (builder is PersistedBuilder persisted)
                 {
-                    var peImage = persisted.Serialize();
+                    var (peImage, pdbImage) = persisted.Serialize();
                     if (!string.IsNullOrEmpty(Options.Output.AssemblyFile))
                     {
                         await File.WriteAllBytesAsync(Options.Output.AssemblyFile, peImage, cancellationToken).ConfigureAwait(false);
                     }
-                    scriptAssembly = Assembly.Load(peImage);
+                    scriptAssembly = Assembly.Load(peImage, pdbImage);
                     var type = scriptAssembly.GetType(AbstractCILBuilder.EntryPointTypeName);
                     entryPoint = type?.GetMethod(AbstractCILBuilder.EntryPointMethodName);
                 }

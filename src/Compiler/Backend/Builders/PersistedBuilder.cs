@@ -3,14 +3,14 @@ using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Runtime;
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Diagnostics.SymbolStore;
-using System.Linq;
+using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.Loader;
 
 
 namespace AuroraScript.Compiler.Backend.Builders
@@ -54,6 +54,21 @@ namespace AuroraScript.Compiler.Backend.Builders
             return (methodBuilder, methodBuilder.GetILGenerator());
         }
 
+        public override (MethodInfo Method, ILGenerator IL) DefineDynamicMethod(ModuleDeclaration module) => DefineDomainInitMethod();
+
+        public override DynamicCallMethod CreatePatchInvoker(MethodInfo method)
+        {
+            var (peImage, pdbImage) = Serialize();
+            // Replaced functions may still be reachable as closures in the script.
+            // A collectible context lets each patch live as long as its delegates do.
+            var context = new AssemblyLoadContext(name: null, isCollectible: true);
+            using var pe = new MemoryStream(peImage, writable: false);
+            using var symbols = new MemoryStream(pdbImage, writable: false);
+            var assembly = context.LoadFromStream(pe, symbols);
+            var entry = (MethodInfo)assembly.ManifestModule.ResolveMethod(method.MetadataToken);
+            return entry.CreateDelegate<DynamicCallMethod>();
+        }
+
         public override (MethodInfo Method, ILGenerator IL) DefineMethod(
             string moduleKey,
             string methodName,
@@ -89,7 +104,7 @@ namespace AuroraScript.Compiler.Backend.Builders
         }
 
 
-        public byte[] Serialize()
+        public (byte[] PeImage, byte[] PdbImage) Serialize()
         {
             var builder = _assemblyBuilder;
             var metadataBuilder = builder.GenerateMetadata(out BlobBuilder ilBuilder, out var mappedFieldData, out var pdbMetadataBuilder);
@@ -100,13 +115,11 @@ namespace AuroraScript.Compiler.Backend.Builders
 
             if (IsDebugMode)
             {
-                var rowCounts = pdbMetadataBuilder.GetRowCounts();
-                var typeSystemRowCounts = rowCounts.Take(MetadataTokens.TableCount).ToArray();
-                EnsureValidPortablePdbRowCounts(typeSystemRowCounts);
-                var pdbBuilder = new PortablePdbBuilder(pdbMetadataBuilder, typeSystemRowCounts.ToImmutableArray(), default);
+                var pdbBuilder = new PortablePdbBuilder(pdbMetadataBuilder, metadataBuilder.GetRowCounts(), default);
                 pdbBlob = new BlobBuilder();
                 pdbContentId = pdbBuilder.Serialize(pdbBlob);
                 debugDirectoryBuilder = new DebugDirectoryBuilder();
+                debugDirectoryBuilder.AddCodeViewEntry(InternalConstant.AssemblyName + ".pdb", pdbContentId, pdbBuilder.FormatVersion);
                 debugDirectoryBuilder.AddReproducibleEntry();
                 debugDirectoryBuilder.AddEmbeddedPortablePdbEntry(pdbBlob, pdbBuilder.FormatVersion);
             }
@@ -148,7 +161,7 @@ namespace AuroraScript.Compiler.Backend.Builders
 
             var peBlob = new BlobBuilder();
             peBuilder.Serialize(peBlob);
-            return peBlob.ToArray();
+            return (peBlob.ToArray(), pdbBlob?.ToArray());
         }
 
 
@@ -162,32 +175,6 @@ namespace AuroraScript.Compiler.Backend.Builders
         }
 
 
-
-        private static void EnsureValidPortablePdbRowCounts(int[] typeSystemRowCounts)
-        {
-            const ulong ValidPortablePdbExternalTables = 0x0000041007F3D857;
-
-            for (int i = 0; i < typeSystemRowCounts.Length; i++)
-            {
-                if (((1UL << i) & ValidPortablePdbExternalTables) == 0)
-                {
-                    typeSystemRowCounts[i] = 0;
-                }
-                else
-                {
-                    if (typeSystemRowCounts[i] < 0)
-                    {
-                        typeSystemRowCounts[i] = 0;
-                    }
-                }
-            }
-
-            const int MODULE_REF_TABLE_INDEX = 48;
-            if (MODULE_REF_TABLE_INDEX < typeSystemRowCounts.Length)
-            {
-                typeSystemRowCounts[MODULE_REF_TABLE_INDEX] = 0;
-            }
-        }
 
         public override MethodInfo GetRuntimeEntryPoint() => null;
 
@@ -230,7 +217,7 @@ namespace AuroraScript.Compiler.Backend.Builders
             throw new PlatformNotSupportedException("CompilationMode.Persistence requires .NET 9.0 or later.");
         }
 
-        public byte[] Serialize()
+        public (byte[] PeImage, byte[] PdbImage) Serialize()
         {
             throw new PlatformNotSupportedException("CompilationMode.Persistence requires .NET 9.0 or later.");
         }

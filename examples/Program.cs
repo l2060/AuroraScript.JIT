@@ -19,7 +19,10 @@ namespace Examples
 
     public class Program
     {
-        private static readonly string scriptDirectory = Path.Combine(AppContext.BaseDirectory, "tests");
+        private static readonly string scriptDirectory =
+            AppContext.GetData("AuroraScript.Examples.ScriptDirectory") is string projectScripts && Directory.Exists(projectScripts)
+                ? projectScripts
+                : Path.Combine(AppContext.BaseDirectory, "tests");
         // load script from memory, override file system script
         private static readonly IScriptSourceResolver memorySource = ScriptSources.Memory(scriptDirectory).Add("seed.as", "console.log('load from memory overlay'); export func go(){ console.log('seed from memory...');  }");
         // load script from file system
@@ -56,9 +59,9 @@ namespace Examples
         })
         .WithOptimization(optimization =>
         {
-            optimization.StackTrace = false;
+            optimization.StackTrace = true;
             optimization.ModuleConstInlining = true;
-            optimization.Level = OptimizeOptions.Release;
+            optimization.Level = OptimizeOptions.Debug;
         });
 
 

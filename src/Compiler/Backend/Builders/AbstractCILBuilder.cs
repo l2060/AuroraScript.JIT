@@ -41,6 +41,8 @@ namespace AuroraScript.Compiler.Backend.Builders
             throw new NotSupportedException($"{GetType().Name} does not support hot-patch dynamic methods.");
         }
 
+        public virtual DynamicCallMethod CreatePatchInvoker(MethodInfo method) => method.CreateDelegate<DynamicCallMethod>();
+
         public virtual (MethodInfo Method, ILGenerator IL) DefineBlockMethod(string methodName)
         {
             throw new NotSupportedException($"{GetType().Name} does not support standalone compiled blocks.");

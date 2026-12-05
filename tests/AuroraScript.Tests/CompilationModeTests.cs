@@ -300,10 +300,14 @@ public sealed class CompilationModeTests
 
         using var stream = File.OpenRead(assemblyPath);
         using var peReader = new PEReader(stream);
-        var embeddedPdb = Assert.Single(peReader.ReadDebugDirectory()
-            .Where(entry => entry.Type == DebugDirectoryEntryType.EmbeddedPortablePdb));
+        var debugDirectory = peReader.ReadDebugDirectory();
+        var embeddedPdb = Assert.Single(debugDirectory, entry => entry.Type == DebugDirectoryEntryType.EmbeddedPortablePdb);
         using var provider = peReader.ReadEmbeddedPortablePdbDebugDirectoryData(embeddedPdb);
         var reader = provider.GetMetadataReader();
+        var codeView = Assert.Single(debugDirectory, entry => entry.Type == DebugDirectoryEntryType.CodeView);
+        var pdbId = new BlobContentId(reader.DebugMetadataHeader!.Id);
+        Assert.Equal(pdbId.Guid, peReader.ReadCodeViewDebugDirectoryData(codeView).Guid);
+        Assert.Equal(pdbId.Stamp, codeView.Stamp);
         var document = Assert.Single(reader.Documents.Where(handle =>
             string.Equals(
                 Path.GetFullPath(ReadDocumentName(reader, handle)),

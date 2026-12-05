@@ -2,6 +2,8 @@ using AuroraScript.Core;
 using AuroraScript.Runtime;
 using AuroraScript.Tests.Infrastructure;
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -9,6 +11,43 @@ namespace AuroraScript.Tests;
 
 public sealed class HotReloadTests
 {
+#if NET9_0_OR_GREATER
+    [Fact]
+    public async Task PersistenceDebugPatchRetainsSourceLinesForRecompiledDependencies()
+    {
+        using var workspace = new TestWorkspace();
+        const string mainSource = "@module(TEST); import dep from './dep'; export func run() { return dep.fail(); }";
+        var mainPath = workspace.WriteSource("main.as", mainSource);
+        var dependencyPath = workspace.WriteSource("dep.as", "export func fail() { return 1; }");
+        var options = EngineOptions.Default
+            .WithCompiler(compiler =>
+            {
+                compiler.Mode = CompilationMode.Persistence;
+                compiler.SourceResolver = ScriptSources.FileSystem(workspace.Root);
+            })
+            .WithOptimization(optimization => optimization.Level = OptimizeOptions.Debug)
+            .WithRuntime(runtime => runtime.HotReload = true);
+        var engine = new AuroraEngine(options);
+        await engine.BuildAsync(mainPath);
+        using var domain = engine.CreateDomain();
+        ScriptAssert.Equal(1, domain.Execute("TEST", "run"));
+
+        workspace.WriteSource("dep.as",
+            """
+            export func fail() {
+                throw new Error('patched');
+            }
+            """);
+        domain.ReplacePatch(mainPath, mainSource);
+        var error = Assert.Throws<AuroraRuntimeException>(() => domain.Execute("TEST", "run"));
+
+        Assert.Equal("patched", error.Message);
+        Assert.Contains(new StackTrace(error, true).GetFrames(), frame =>
+            frame.GetFileLineNumber() == 2 && frame.GetFileName() is string file &&
+            Path.GetFullPath(file) == dependencyPath);
+    }
+#endif
+
     [Fact]
     public async Task DisabledHotReloadRejectsDynamicPatch()
     {
