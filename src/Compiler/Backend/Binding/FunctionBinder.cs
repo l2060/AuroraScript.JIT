@@ -125,6 +125,7 @@ namespace AuroraScript.Compiler.Backend.Binding
             private readonly ModulePlan _modulePlan;
             private readonly FunctionPlan _function;
             private LocalSlotBuilder _localSlots;
+            private Dictionary<(int Scope, string Name), LocalSlotId> _localSlotsByName;
             private List<LocalScope> _localScopes;
             private Dictionary<AstNode, int> _localScopeByNode;
             private Stack<int> _scopeStack;
@@ -153,10 +154,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                 foreach (var statement in _modulePlan.Declaration.Statements)
                     if (statement is VariableDeclaration variable) DeclarePattern(variable);
                 _scopeStack.Pop();
-                _function.LocalScopes = _localScopes.ToArray();
-                _function.LocalScopeByNode = _localScopeByNode;
-                _function.LocalSlots = _localSlots.ToArray();
-                BindImportedNativeCalls(_function.Declaration.Body);
+                PublishLocals();
             }
 
             public void Bind()
@@ -171,6 +169,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                         DeclareLocal(declaration.Name.Value, BackendSymbolKind.Local, declaration.Access, declaration, false);
                     }
 
+                    _function.FirstParameterSlot = _localSlots.Count;
                     for (var i = 0; i < declaration.Parameters.Count; i++)
                     {
                         var parameter = declaration.Parameters[i];
@@ -183,6 +182,8 @@ namespace AuroraScript.Compiler.Backend.Binding
                             DeclareLocal(parameter.Name.Value, BackendSymbolKind.Parameter, MemberAccess.Internal, parameter, true);
                         }
                     }
+
+                    _function.ParameterCount = _localSlots.Count - _function.FirstParameterSlot;
 
                     foreach (var parameter in declaration.Parameters)
                     {
@@ -203,170 +204,19 @@ namespace AuroraScript.Compiler.Backend.Binding
                     _scopeStack.Pop();
                 }
 
-                _function.LocalScopes = _localScopes.ToArray();
-                _function.LocalScopeByNode = _localScopeByNode;
-                _function.LocalSlots = _localSlots.ToArray();
+                PublishLocals();
                 if (_nestedFunctions != null)
                 {
                     _function.NestedFunctions = _nestedFunctions.ToArray();
                 }
-                BindImportedNativeCalls(declaration.Body);
             }
 
-            private void BindImportedNativeCalls(AstNode node)
+            private void PublishLocals()
             {
-                if (node == null ||
-                    node is FunctionDeclaration or LambdaExpression)
-                {
-                    return;
-                }
-
-                if (node is FunctionCallExpression call)
-                {
-                    TryBindImportedNativeCall(call);
-                }
-                if (node is GetPropertyExpression property)
-                {
-                    TryBindCompileTimeProperty(property);
-                }
-
-                var visitor = new ImportedNativeCallVisitor(this);
-                AstTraversal.VisitChildren(node, ref visitor);
-            }
-
-            private void TryBindCompileTimeProperty(GetPropertyExpression property)
-            {
-                if (!_session.Options.Optimization.EnableModuleConstInlining)
-                {
-                    return;
-                }
-                var root = property.Object;
-                while (root is GetPropertyExpression parent)
-                {
-                    root = parent.Object;
-                }
-                if (root is NameExpression owner &&
-                    HasLocal(owner.Identifier?.Value))
-                {
-                    return;
-                }
-
-                if (ModuleConstInliningAnalyzer.TryResolvePropertyConstantInfo(
-                        _session,
-                        _modulePlan,
-                        property,
-                        out var constant))
-                {
-                    _function.CompileTimeProperties[property] = constant;
-                }
-            }
-
-            private void TryBindImportedNativeCall(
-                FunctionCallExpression call)
-            {
-                if (call.Target is not GetPropertyExpression
-                    {
-                        Object: NameExpression owner,
-                        Property: NameExpression member
-                    } ||
-                    HasSpreadArgument(call) ||
-                    HasLocal(owner.Identifier.Value))
-                {
-                    return;
-                }
-
-                ImportDeclaration import = null;
-                for (var i = 0; i < _modulePlan.Declaration.Imports.Count; i++)
-                {
-                    var candidate = _modulePlan.Declaration.Imports[i];
-                    if (!candidate.Include &&
-                        candidate.Name?.Value == owner.Identifier.Value)
-                    {
-                        import = candidate;
-                        break;
-                    }
-                }
-                if (import?.Module == null)
-                {
-                    return;
-                }
-
-                for (var moduleIndex = 0;
-                    moduleIndex < _session.Modules.Length;
-                    moduleIndex++)
-                {
-                    var module = _session.Modules[moduleIndex];
-                    if (!ReferenceEquals(
-                        module.Declaration,
-                        import.Module))
-                    {
-                        continue;
-                    }
-                    for (var functionIndex = 0;
-                        functionIndex < module.Functions.Count;
-                        functionIndex++)
-                    {
-                        var target = module.Functions[functionIndex];
-                        if (target.IsNativeDeclared &&
-                            target.Visibility ==
-                                FunctionVisibility.Exported &&
-                            target.Name == member.Identifier.Value)
-                        {
-                            _function.ImportedNativeCalls[call] = target;
-                            return;
-                        }
-                    }
-                    return;
-                }
-            }
-
-            private bool HasLocal(string name)
-            {
-                if (string.IsNullOrEmpty(name))
-                {
-                    return false;
-                }
-                for (var i = 0; i < _function.LocalSlots.Length; i++)
-                {
-                    if (string.Equals(
-                        _function.LocalSlots[i].Name,
-                        name,
-                        StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            private static bool HasSpreadArgument(
-                FunctionCallExpression call)
-            {
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    if (call.Arguments[i] is SpreadExpression)
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            private readonly struct ImportedNativeCallVisitor :
-                IAstChildVisitor
-            {
-                private readonly FunctionBodyBinder _owner;
-
-                public ImportedNativeCallVisitor(
-                    FunctionBodyBinder owner)
-                {
-                    _owner = owner;
-                }
-
-                public void Visit(AstNode node)
-                {
-                    _owner.BindImportedNativeCalls(node);
-                }
+                _function.LocalScopes = _localScopes.ToArray();
+                _function.LocalScopeByNode = _localScopeByNode;
+                _function.LocalSlots = _localSlots.ToArray();
+                _function.LocalSlotsByName = _localSlotsByName;
             }
 
             private void ValidateNativeContract(FunctionDeclaration declaration)
@@ -795,6 +645,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                     typeof(ScriptDatum),
                     isParameter);
                 _localSlots.Add(slot);
+                (_localSlotsByName ??= new()).Add((slot.ScopeId, slot.Name), slot.Id);
             }
 
             private bool TryGetConflictingLocal(string name, int scopeId, out LocalSlot slot)
@@ -822,16 +673,11 @@ namespace AuroraScript.Compiler.Backend.Binding
 
             private bool TryGetLocalInScope(string name, int scopeId, out LocalSlot slot)
             {
-                for (var i = 0; i < _localSlots.Count; i++)
+                if (_localSlotsByName != null && _localSlotsByName.TryGetValue((scopeId, name), out var id))
                 {
-                    if (_localSlots[i].ScopeId == scopeId &&
-                        string.Equals(_localSlots[i].Name, name, StringComparison.Ordinal))
-                    {
-                        slot = _localSlots[i];
-                        return true;
-                    }
+                    slot = _localSlots[id.Value];
+                    return true;
                 }
-
                 slot = default;
                 return false;
             }

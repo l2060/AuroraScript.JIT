@@ -3,6 +3,7 @@ using AuroraScript.Compiler.Backend.Binding;
 using AuroraScript.Compiler.Backend.Plans;
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 
@@ -42,7 +43,17 @@ namespace AuroraScript.Compiler.Backend
         public ClrTypeCatalog ClrTypes { get; }
         public ScopeTable Scopes { get; }
         public SymbolTable Symbols { get; }
-        public ModulePlan[] Modules { get; set; }
+        public ModulePlan[] Modules { get; private set; }
+
+        public void SetModules(ModulePlan[] modules)
+        {
+            Modules = modules;
+            if (!Array.Exists(modules, static m => m.Declaration.Imports.Count != 0)) return;
+            var byDeclaration = new Dictionary<ModuleDeclaration, ModulePlan>(modules.Length, ReferenceEqualityComparer.Instance);
+            foreach (var module in modules) byDeclaration.TryAdd(module.Declaration, module);
+            foreach (var module in modules)
+                module.LinkImports(byDeclaration);
+        }
 
         public void ReportWarning(AstNode node, string message)
         {

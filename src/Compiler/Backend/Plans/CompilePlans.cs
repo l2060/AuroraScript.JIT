@@ -3,6 +3,7 @@ using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Binding;
 using AuroraScript.Compiler.Backend.Code;
+using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Core;
 using AuroraScript.Runtime;
 using AuroraScript.Tokens;
@@ -148,6 +149,11 @@ namespace AuroraScript.Compiler.Backend.Plans
         public bool IsInherited { get; }
     }
 
+    // A try/finally without a catch consumes script exceptions. Its exceptional
+    // exit can therefore reach the implicit null return even if every normal
+    // path explicitly returns. Keep that boundary check in the emitted body.
+    internal enum Fallthrough { Never, AfterImplicitCatch, Normal }
+
     internal sealed class FunctionPlan
     {
         public FunctionPlan(
@@ -193,15 +199,42 @@ namespace AuroraScript.Compiler.Backend.Plans
         public MethodInfo Method { get; set; }
         public int DynamicDelegateId { get; set; }
         public LocalSlot[] LocalSlots { get; set; }
+        public Dictionary<(int Scope, string Name), LocalSlotId> LocalSlotsByName { get; set; }
+
+        public LocalSlotId ResolveLocal(string name, int scope)
+        {
+            if (LocalSlotsByName == null) return LocalSlotId.Invalid;
+            while (scope >= 0)
+            {
+                if (LocalSlotsByName.TryGetValue((scope, name), out var slot)) return slot;
+                scope = (uint)scope < (uint)LocalScopes.Length ? LocalScopes[scope].ParentId : -1;
+            }
+            return LocalSlotId.Invalid;
+        }
+
+        public UpvalueSlotId ResolveUpvalue(string name)
+        {
+            foreach (var slot in UpvalueSlots)
+                if (StringComparer.Ordinal.Equals(slot.Name, name)) return slot.Id;
+            return UpvalueSlotId.Invalid;
+        }
+
+        // The binder allocates all parameter slots together, after a named lambda's self binding.
+        public int FirstParameterSlot { get; set; }
+        public int ParameterCount { get; set; }
         public LocalScope[] LocalScopes { get; set; }
         public Dictionary<AstNode, int> LocalScopeByNode { get; set; }
         public UpvalueSlot[] UpvalueSlots { get; set; }
         public UpvalueSlot[] CapturedLocalSlots { get; set; }
         public FunctionId[] NestedFunctions { get; set; }
         public bool IsDirectCallCandidate { get; set; }
+        // Populated only for a local initialized to a lambda whose every read is a dominated invocation.
+        public List<FunctionCallExpression> LocalInvocationSites { get; set; }
+        public Dictionary<FunctionCallExpression, FunctionPlan> DirectLambdaCalls { get; set; }
         public bool HasDefaultParameters { get; set; }
         public bool HasRestParameter => Declaration.Parameters.Count != 0 && Declaration.Parameters[^1].IsSpreadOperator;
         public bool IsReassigned { get; set; }
+        public Fallthrough BodyFallthrough { get; set; }
         public bool HasProtectedRegion { get; set; }
         public bool HasReturnInFinally { get; set; }
         public HashSet<Statement> LoopsWithFinallyTransfer { get; set; }
@@ -214,7 +247,8 @@ namespace AuroraScript.Compiler.Backend.Plans
             CompileTimeProperties { get; }
         public bool IsLambda => Declaration?.Flags == FunctionFlags.Lambda;
         public bool IsNativeDeclared => Declaration?.IsNative == true;
-        public MethodInfo NativeEntryMethod { get; set; }
+        public NativeEntry NativeEntry { get; set; }
+        public MethodInfo NativeEntryMethod => NativeEntry?.Method;
         /// <summary>
         /// True when the native entry reads or writes the active module of the
         /// context it receives. Such an entry observes the caller module when it
@@ -242,8 +276,14 @@ namespace AuroraScript.Compiler.Backend.Plans
         private Dictionary<FunctionId, Dictionary<int, ContextualParameterType?>>
             _contextualParameters;
 
-        public ModulePlan(ModuleId id, ModuleDeclaration declaration)
+        private Dictionary<SymbolId, ModulePlan> _importedModules;
+        public SymbolTable Symbols { get; }
+        public bool InlineModuleConstants { get; }
+
+        public ModulePlan(CompileSession session, ModuleId id, ModuleDeclaration declaration)
         {
+            Symbols = session.Symbols;
+            InlineModuleConstants = session.Options.Optimization.EnableModuleConstInlining;
             Id = id;
             Declaration = declaration ?? throw new ArgumentNullException(nameof(declaration));
             _functions = new List<FunctionPlan>(Math.Max(4, declaration.Functions.Count));
@@ -279,6 +319,35 @@ namespace AuroraScript.Compiler.Backend.Plans
         public List<FunctionPlan> Functions => _functions;
         public int GetFunctionIndex(FunctionId function) =>
             _functionIndices.TryGetValue(function, out var index) ? index : -1;
+
+        public void LinkImports(Dictionary<ModuleDeclaration, ModulePlan> modules)
+        {
+            foreach (var import in Declaration.Imports)
+            {
+                if (!import.Include && import.Name != null && import.Module != null &&
+                    TryGetSymbol(import.Name.Value, out var symbol) && ReferenceEquals(Symbols[symbol].Declaration, import) &&
+                    modules.TryGetValue(import.Module, out var imported))
+                    (_importedModules ??= new())[symbol] = imported;
+            }
+        }
+
+        public bool TryGetImportedModule(SymbolId alias, out ModulePlan imported)
+        {
+            imported = null;
+            return _importedModules != null && _importedModules.TryGetValue(alias, out imported);
+        }
+
+        public bool TryGetExportedFunction(string name, out FunctionPlan function)
+        {
+            if (TryGetSymbol(name, out var symbol) && TryGetFunction(Symbols[symbol].Declaration, out var target) &&
+                target.IsModuleFunction && target.Visibility == FunctionVisibility.Exported)
+            {
+                function = target;
+                return true;
+            }
+            function = null;
+            return false;
+        }
 
         public bool HasDefaultParameter(FunctionId function, int parameterIndex)
         {

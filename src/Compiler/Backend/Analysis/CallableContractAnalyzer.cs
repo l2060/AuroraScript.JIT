@@ -1,5 +1,7 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Ast.Statements;
+using AuroraScript.Tokens;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Compiler.Backend.Traversal;
@@ -31,12 +33,25 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     function.Declaration?.Body,
                     function);
             }
+            analyzer.ApplyLocalContracts();
         }
 
         private sealed class Analyzer
         {
             private readonly ModulePlan _module;
             private readonly CompileSession _session;
+            private Dictionary<VariableDeclaration, LocalLambda> _localLambdas;
+
+            private sealed class LocalLambda(FunctionPlan owner, FunctionPlan function)
+            {
+                public readonly FunctionPlan Function = function;
+                public int References, ContractUses;
+                public FunctionTypeDeclaration Contract;
+                public bool AllowsNull, Conflict, Initialized;
+                public List<FunctionCallExpression> Calls;
+                public readonly FunctionPlan Owner = owner;
+            }
+
             public Analyzer(CompileSession session, ModulePlan module)
             {
                 _session = session;
@@ -63,10 +78,18 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 {
                     return;
                 }
-                if (node is FunctionCallExpression call)
+                if (!owner.IsModuleInitializer &&
+                    node is VariableDeclaration { Name: not null, Parent: BlockStatement } variable &&
+                    Unwrap(variable.Initializer) is LambdaExpression literal && _module.TryGetFunction(literal.Function, out var initializer))
                 {
-                    TryApplyCall(call, owner);
+                    // Block statements are visited in execution order. Lexical binding restricts
+                    // subsequent reads to this block and its children.
+                    GetLocalLambda(owner, initializer, variable).Initialized = true;
+                    return;
                 }
+                if (node is FunctionCallExpression call && call.Parent is not NewExpression) TryApplyCall(call, owner);
+                if (node is NameExpression name && TryGetLocalLambda(owner, name, out var local))
+                    local.References++;
                 var visitor = new ChildVisitor(this, owner);
                 AstTraversal.VisitChildren(node, ref visitor);
             }
@@ -81,8 +104,28 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     if (call.Arguments[i] is SpreadExpression)
                         return;
 
-                var target = Unwrap(call.Target) as NameExpression;
-                if (TryGetModuleFunction(target, owner, out var callee))
+                var target = Unwrap(call.Target);
+                if (target is LambdaExpression literal && _module.TryGetFunction(literal.Function, out var immediate))
+                {
+                    if (call.Arguments.Count == immediate.ParameterCount && CanSpecializeLambda(immediate))
+                        BindDirectLambda(owner, call, immediate);
+                    return;
+                }
+                if (target is NameExpression alias && TryGetLocalLambda(owner, alias, out var local))
+                {
+                    // A read before initialization must still observe the value of the local.
+                    if (call.Arguments.Count == local.Function.ParameterCount && local.Initialized)
+                        (local.Calls ??= new()).Add(call);
+                    return;
+                }
+
+                var scope = _module;
+                FunctionPlan callee;
+                if (TryGetModuleFunction(target as NameExpression, owner, out callee) ||
+                    (target is GetPropertyExpression { Object: NameExpression receiver, Property: NameExpression member } &&
+                     !HasLocal(owner, receiver) && _module.TryGetSymbol(receiver.Identifier.Value, out var symbol) &&
+                     _module.TryGetImportedModule(symbol, out scope) && scope.TryGetExportedFunction(member.Identifier.Value, out callee) &&
+                     callee.IsNativeDeclared))
                 {
                     var count = Math.Min(
                         call.Arguments.Count,
@@ -90,14 +133,15 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     for (var i = 0; i < count; i++)
                     {
                         if (TypeReferenceFacts.TryGetFunctionType(
-                                _module.Declaration,
+                                scope.Declaration,
                                 callee.Declaration.Parameters[i].DeclaredType,
                                 out var callable))
                         {
                             ApplyArgument(
                                 call.Arguments[i],
                                 callable,
-                                owner);
+                                owner,
+                                inferredContext: !ReferenceEquals(scope, _module));
                         }
                     }
                     return;
@@ -123,7 +167,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 Expression argumentExpression,
                 FunctionTypeDeclaration callable,
                 FunctionPlan owner,
-                bool objectArgumentsAllowNull = false)
+                bool objectArgumentsAllowNull = false,
+                bool inferredContext = false)
             {
                 var argument = Unwrap(argumentExpression);
                 FunctionPlan function = null;
@@ -134,7 +179,26 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         out function);
                 }
                 else if (argument is NameExpression name)
-                    TryGetModuleFunction(name, owner, out function);
+                {
+                    if (TryGetLocalLambda(owner, name, out var local))
+                    {
+                        if (local.Contract != null &&
+                            (!ReferenceEquals(local.Contract, callable) || local.AllowsNull != objectArgumentsAllowNull))
+                            local.Conflict = true;
+                        local.Contract = callable;
+                        local.AllowsNull = objectArgumentsAllowNull;
+                        local.ContractUses++;
+                        return;
+                    }
+                    if (!inferredContext) TryGetModuleFunction(name, owner, out function);
+                }
+                if (inferredContext) ApplyIfComplete(function, callable, objectArgumentsAllowNull);
+                else ApplyContract(argumentExpression, function, callable, objectArgumentsAllowNull);
+            }
+
+            private void ApplyContract(Expression argumentExpression, FunctionPlan function,
+                FunctionTypeDeclaration callable, bool objectArgumentsAllowNull)
+            {
                 if (function == null || function.HasRestParameter)
                     return;
 
@@ -152,6 +216,86 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     function,
                     callable,
                     objectArgumentsAllowNull);
+            }
+
+            private bool TryGetLocalLambda(FunctionPlan owner, NameExpression name, out LocalLambda local)
+            {
+                local = null;
+                if (owner.IsModuleInitializer || owner.NestedFunctions.Length == 0) return false;
+                var slot = ResolveLocal(owner, name);
+                if (!slot.IsValid || owner.LocalSlots[slot.Value].Declaration is not VariableDeclaration
+                    { Name: not null, Pattern: null, Initializer: { } initializer } variable ||
+                    Unwrap(initializer) is not LambdaExpression lambda ||
+                    !_module.TryGetFunction(lambda.Function, out var function)) return false;
+                foreach (var cell in owner.CapturedLocalSlots)
+                    if (cell.SourceLocal.Equals(slot)) return false;
+                local = GetLocalLambda(owner, function, variable);
+                return true;
+            }
+
+            private LocalLambda GetLocalLambda(FunctionPlan owner, FunctionPlan function, VariableDeclaration variable)
+            {
+                _localLambdas ??= new(ReferenceEqualityComparer.Instance);
+                if (!_localLambdas.TryGetValue(variable, out var local))
+                    _localLambdas.Add(variable, local = new LocalLambda(owner, function));
+                return local;
+            }
+
+            public void ApplyLocalContracts()
+            {
+                if (_localLambdas == null) return;
+                foreach (var local in _localLambdas.Values)
+                {
+                    // Assignments, escaping reads and uses with another contract keep the ordinary closure.
+                    if (!local.Conflict && local.Contract != null && local.References == local.ContractUses)
+                        ApplyIfComplete(local.Function, local.Contract, local.AllowsNull);
+                    else if (local.Calls != null && local.References == local.Calls.Count && CanSpecializeLambda(local.Function))
+                    {
+                        local.Function.LocalInvocationSites = local.Calls;
+                        foreach (var call in local.Calls) BindDirectLambda(local.Owner, call, local.Function);
+                    }
+                }
+            }
+
+            // New static edges are optional optimizations. A partial or incompatible signature
+            // leaves the existing checked callback boundary in charge.
+            private void ApplyIfComplete(FunctionPlan function, FunctionTypeDeclaration callable, bool allowsNull)
+            {
+                if (function != null && !function.HasRestParameter && !function.HasDefaultParameters &&
+                    function.UpvalueSlots.Length == 0 && function.CapturedLocalSlots.Length == 0 && HasCompleteNativeSignature(callable))
+                    Apply(function, callable, allowsNull);
+            }
+
+            private bool CanSpecializeLambda(FunctionPlan lambda)
+            {
+                return _session.Options.Optimization.Level == OptimizeOptions.Release &&
+                    !lambda.HasDefaultParameters && !lambda.HasRestParameter &&
+                    lambda.UpvalueSlots.Length == 0 && lambda.CapturedLocalSlots.Length == 0 &&
+                    lambda.NestedFunctions.Length == 0 &&
+                    lambda.Declaration.Body is BlockStatement { Statements: [ReturnStatement result] } &&
+                    IsScalarExpression(result.Expression, lambda);
+            }
+
+            private static void BindDirectLambda(FunctionPlan owner, FunctionCallExpression call, FunctionPlan lambda)
+            {
+                // This body has no calls, observable closure frame or captured storage.
+                (owner.DirectLambdaCalls ??= new(ReferenceEqualityComparer.Instance))[call] = lambda;
+                lambda.IsDirectCallCandidate = true;
+            }
+
+            private static bool IsScalarExpression(Expression expression, FunctionPlan lambda)
+            {
+                return Unwrap(expression) switch
+                {
+                    LiteralExpression { Token: NumberToken number } => number.Suffix is not (NumericLiteralSuffix.Int64 or NumericLiteralSuffix.UInt64),
+                    LiteralExpression { Token: BooleanToken } => true,
+                    NameExpression name => lambda.ResolveLocal(name.Identifier.Value, 0) is var slot && slot.IsValid &&
+                        lambda.LocalSlots[slot.Value].IsParameter,
+                    BinaryExpression binary => IsScalarExpression(binary.Left, lambda) && IsScalarExpression(binary.Right, lambda),
+                    UnaryExpression unary when unary.Operator == Operator.Negate || unary.Operator == Operator.BitwiseNot ||
+                        unary.Operator == Operator.LogicalNot => IsScalarExpression(unary.Expression, lambda),
+                    _ => false
+                };
             }
 
             // Discover each lambda's contextual facts once, alongside its ABI
@@ -191,21 +335,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return false;
                 }
 
-                ImportDeclaration import = null;
-                for (var i = 0; i < _module.Declaration.Imports.Count; i++)
-                {
-                    var candidate = _module.Declaration.Imports[i];
-                    if (!candidate.Include &&
-                        candidate.Name != null &&
-                        StringComparer.Ordinal.Equals(
-                            candidate.Name.Value,
-                            receiver.Identifier.Value))
-                    {
-                        import = candidate;
-                        break;
-                    }
-                }
-                if (import?.Module == null ||
+                if (!_module.TryGetSymbol(receiver.Identifier.Value, out var symbol) ||
+                    _module.Symbols[symbol].Declaration is not ImportDeclaration { Module: not null } import ||
                     !_session.HostExports.TryGetPackageTypeName(
                         import.Reference,
                         out var ownerName) ||
@@ -320,7 +451,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 {
                     function.CallableType = null;
                     function.CallableTypeModule = null;
-                    function.IsDirectCallCandidate = false;
+                    function.IsDirectCallCandidate = function.IsNativeDeclared;
                     function.HasCallableTypeConflict = true;
                     return;
                 }
@@ -329,6 +460,9 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 {
                     var expected = callable.Parameters[i].DeclaredType;
                     var actual = function.Declaration.Parameters[i].DeclaredType;
+                    // A checked function can serve a wider callable through its ordinary shell.
+                    // Its public native entry must keep the stronger declared parameter.
+                    if (actual != null && expected == null) return;
                     if (actual != null &&
                         expected != null &&
                         !actual.RefersToSameType(expected))
@@ -413,18 +547,15 @@ namespace AuroraScript.Compiler.Backend.Analysis
             private static bool HasLocal(FunctionPlan function, NameExpression name)
             {
                 if (function == null || function.LocalScopes.Length == 0) return false;
-                foreach (var upvalue in function.UpvalueSlots)
-                    if (upvalue.Name == name.Identifier.Value) return true;
+                return ResolveLocal(function, name).IsValid || function.ResolveUpvalue(name.Identifier.Value).IsValid;
+            }
+
+            private static LocalSlotId ResolveLocal(FunctionPlan function, NameExpression name)
+            {
                 var scope = 0;
                 for (AstNode node = name; node != null; node = node.Parent)
                     if (function.LocalScopeByNode.TryGetValue(node, out scope)) break;
-                while (scope >= 0)
-                {
-                    foreach (var local in function.LocalSlots)
-                        if (local.ScopeId == scope && local.Name == name.Identifier.Value) return true;
-                    scope = function.LocalScopes[scope].ParentId;
-                }
-                return false;
+                return function.ResolveLocal(name.Identifier.Value, scope);
             }
 
             private static Expression Unwrap(Expression expression)

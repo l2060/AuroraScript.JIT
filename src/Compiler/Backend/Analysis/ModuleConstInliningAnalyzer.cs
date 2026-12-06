@@ -65,7 +65,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     modulePlan.SetInlineConstant(
                         symbolId,
                         value,
-                        GetNumericHint(session, modulePlan, variable.Initializer));
+                        GetNumericHint(modulePlan, variable.Initializer));
                 }
             }
         }
@@ -109,16 +109,15 @@ namespace AuroraScript.Compiler.Backend.Analysis
         }
 
         private static NumericLiteralSuffix GetNumericHint(
-            CompileSession session,
             ModulePlan modulePlan,
             Expression expression)
         {
             switch (expression)
             {
                 case TypedDocumentExpression tdoc:
-                    return GetNumericHint(session, modulePlan, tdoc.Value);
+                    return GetNumericHint(modulePlan, tdoc.Value);
                 case GroupExpression group:
-                    return GetNumericHint(session, modulePlan, group.Expression);
+                    return GetNumericHint(modulePlan, group.Expression);
                 case LiteralExpression { Token: NumberToken number }:
                     return number.Suffix != NumericLiteralSuffix.None
                         ? number.Suffix
@@ -132,7 +131,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return constant.NumericHint;
                 case GetPropertyExpression property
                     when TryResolvePropertyConstantInfo(
-                        session,
                         modulePlan,
                         property,
                         out var propertyConstant):
@@ -208,7 +206,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         return TryEvaluateName(name, ref value);
                     case GetPropertyExpression property:
                         return TryResolvePropertyConstant(
-                            _session,
                             _modulePlan,
                             property,
                             out value);
@@ -432,13 +429,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
         }
 
         public static bool TryResolvePropertyConstant(
-            CompileSession session,
             ModulePlan modulePlan,
             GetPropertyExpression property,
             out ScriptDatum value)
         {
             if (TryResolvePropertyConstantInfo(
-                session,
                 modulePlan,
                 property,
                 out var constant))
@@ -452,7 +447,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
         }
 
         public static bool TryResolvePropertyConstantInfo(
-            CompileSession session,
             ModulePlan modulePlan,
             GetPropertyExpression property,
             out InlineConstant constant)
@@ -468,7 +462,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
             {
                 var ownerName = owner.Identifier?.Value;
                 if (TryResolveEnumMember(
-                        session,
                         modulePlan,
                         ownerName,
                         member.Identifier.Value,
@@ -479,14 +472,12 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return true;
                 }
 
-                if (TryGetImportedModule(
-                        session,
-                        modulePlan,
-                        ownerName,
-                        out var imported) &&
+                if (!string.IsNullOrEmpty(ownerName) &&
+                    modulePlan.TryGetSymbol(ownerName, out var aliasSymbol) &&
+                    modulePlan.TryGetImportedModule(aliasSymbol, out var imported) &&
                     imported.TryGetSymbol(member.Identifier.Value, out var symbolId))
                 {
-                    var symbol = session.Symbols[symbolId];
+                    var symbol = modulePlan.Symbols[symbolId];
                     return symbol.Module.Equals(imported.Id) &&
                         symbol.Kind == BackendSymbolKind.ModuleProperty &&
                         symbol.HasFlag(BackendSymbolFlags.Const) &&
@@ -501,14 +492,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     Object: NameExpression alias,
                     Property: NameExpression enumeration
                 } &&
-                TryGetImportedModule(
-                    session,
-                    modulePlan,
-                    alias.Identifier?.Value,
-                    out var enumModule))
+                alias.Identifier?.Value is string aliasName &&
+                modulePlan.TryGetSymbol(aliasName, out var enumAlias) &&
+                modulePlan.TryGetImportedModule(enumAlias, out var enumModule))
             {
                 if (TryResolveEnumMember(
-                    session,
                     enumModule,
                     enumeration.Identifier?.Value,
                     member.Identifier.Value,
@@ -524,7 +512,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
         }
 
         private static bool TryResolveEnumMember(
-            CompileSession session,
             ModulePlan modulePlan,
             string enumName,
             string memberName,
@@ -538,7 +525,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 return false;
             }
 
-            var symbol = session.Symbols[symbolId];
+            var symbol = modulePlan.Symbols[symbolId];
             if (!symbol.Module.Equals(modulePlan.Id) ||
                 symbol.Kind != BackendSymbolKind.Enum ||
                 requireExport && !symbol.HasFlag(BackendSymbolFlags.Exported) ||
@@ -559,45 +546,5 @@ namespace AuroraScript.Compiler.Backend.Analysis
             return false;
         }
 
-        private static bool TryGetImportedModule(
-            CompileSession session,
-            ModulePlan modulePlan,
-            string alias,
-            out ModulePlan imported)
-        {
-            imported = null;
-            if (string.IsNullOrEmpty(alias))
-            {
-                return false;
-            }
-
-            ImportDeclaration import = null;
-            for (var i = 0; i < modulePlan.Declaration.Imports.Count; i++)
-            {
-                var candidate = modulePlan.Declaration.Imports[i];
-                if (!candidate.Include &&
-                    StringComparer.Ordinal.Equals(candidate.Name?.Value, alias))
-                {
-                    import = candidate;
-                    break;
-                }
-            }
-            if (import?.Module == null)
-            {
-                return false;
-            }
-
-            for (var i = 0; i < session.Modules.Length; i++)
-            {
-                if (ReferenceEquals(session.Modules[i].Declaration, import.Module))
-                {
-                    imported = session.Modules[i];
-                    return true;
-                }
-            }
-            return false;
-        }
     }
 }
-
-

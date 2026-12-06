@@ -43,11 +43,16 @@ namespace AuroraScript.Runtime.Types
             bool signatureComplete)
         {
             SetNativeEntry(method, defaults, signatureComplete);
-            NativeEntryTakesContext = true;
             NativeTarget = CreateNativeTarget(method);
         }
 
-        private static Delegate CreateNativeTarget(MethodInfo method)
+        internal void SetCachedNativeCallableEntry(Delegate target, ScriptDatum[] defaults, bool signatureComplete)
+        {
+            SetNativeEntry(target.Method, defaults, signatureComplete);
+            NativeTarget = target;
+        }
+
+        internal static Delegate CreateNativeTarget(MethodInfo method)
         {
             if (method == null || !method.IsStatic)
             {

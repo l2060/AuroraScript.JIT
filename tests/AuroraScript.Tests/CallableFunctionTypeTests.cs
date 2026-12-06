@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -14,6 +15,140 @@ namespace AuroraScript.Tests;
 
 public sealed class CallableFunctionTypeTests
 {
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task LocalAndImportedCallbackContractsKeepTheExactNativeDelegate(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("lib.as", """
+            @module(LIB);
+            export type Map(Number value) Number;
+            export native func apply(Map f) Number { return f(4.5); }
+            """);
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            import lib from './lib';
+            type Map(Number value) Number;
+            type WeakInput(x) Number;
+            type OtherMap(Number value) Number;
+            func other(OtherMap f) { return f(2); }
+            native func checked(Number x) Number { return x; }
+            func relay(WeakInput f, value) { return f(value); }
+            export func wider(value) { return relay(checked, value); }
+            func expose(Map f) { return f; }
+            export func shared() { var view = expose(checked); return view(1) + other(checked); }
+            export func make() { var f = x => 1; return expose(f); }
+            export func cross() { return lib.apply(x => 2); }
+            """, mode);
+        using (domain)
+        {
+            ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "cross"));
+            ScriptAssert.Equal(3, TestWorkspace.Execute(domain, "shared"));
+            ScriptAssert.Equal(3.5, TestWorkspace.Execute(domain, "wider", arguments: [ScriptDatum.FromNumber(3.5)]));
+            Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "wider", arguments: [ScriptDatum.FromString("s")]));
+            ClosureFunction MakeTarget()
+            {
+                var view = Assert.IsType<ClosureFunction>(TestWorkspace.Execute(domain, "make").Object);
+                return Assert.IsType<ClosureFunction>(Assert.Single(view.Upvalues).Value.Object);
+            }
+
+            var first = MakeTarget();
+            var second = MakeTarget();
+            Assert.NotSame(first, second);
+            Assert.IsType<Func<ScriptContext, double, double>>(first.NativeTarget);
+            Assert.Same(first.NativeTarget, second.NativeTarget);
+        }
+#if NET9_0_OR_GREATER
+        if (mode == CompilationMode.Persistence)
+        {
+            var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(type => type.GetMethods()).ToArray();
+            var lambdas = methods.Where(method => method.Name.StartsWith("lambda_") && method.Name.EndsWith("$native")).ToList();
+            Assert.Equal(2, lambdas.Count);
+            Assert.All(lambdas, method =>
+            {
+                Assert.Equal(typeof(double), method.ReturnType);
+                Assert.Equal([typeof(ScriptContext), typeof(double)], method.GetParameters().Select(p => p.ParameterType));
+            });
+            var make = methods.Single(method => method.Name.StartsWith("make$typed"));
+            var opcodes = new List<OpCode>();
+            var calls = StringOptimizationTests.GetCalls(make, opcodes.Add);
+            Assert.Contains(OpCodes.Ldsfld, opcodes);
+            Assert.DoesNotContain(OpCodes.Ldftn, opcodes);
+            Assert.DoesNotContain(calls, called => called.Name is "CreateDelegate" or "CreateNativeTarget");
+        }
+#endif
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task ProvenScalarInvocationsEmitDirectCallsAndPreserveWeakUses(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            type Map(Number value) Number;
+            native func apply(Map f) Number { return f(2); }
+            export func immediate(Number x) { return (v => v + 0.5)(x); }
+            export func local(Number x) { var f = v => v + 0.5; return f(x) + f(x); }
+            export func mixed(x) { var f = v => v + 1; return [f(2), f(x)]; }
+            export func escape() { var f = v => v + 1; return [apply(f), f('s')]; }
+            type Text(String value) String;
+            native func text(Text callback) String { return callback('s'); }
+            export func conflict() { var f = v => v + 1; return [apply(f), text(f)]; }
+            export func capturedAlias() {
+                var f = v => v + 1;
+                func swap() { f = v => v + 4; }
+                swap();
+                return f(2);
+            }
+            export func reassigned() { var f = v => v + 1; f = v => v + 2; return f(3); }
+            export func captured() { var x = 1; var f = v => v + x; x = 3; return f(2); }
+            export func before() { return f(2); var f = v => v + 1; }
+            export func order() { var n=0; return ((a,b) => 10*a+b)(++n,++n); }
+            """, mode);
+        using (domain)
+        {
+            ScriptAssert.Equal(4, TestWorkspace.Execute(domain, "immediate", arguments: [ScriptDatum.FromNumber(3.5)]));
+            ScriptAssert.Equal(8, TestWorkspace.Execute(domain, "local", arguments: [ScriptDatum.FromNumber(3.5)]));
+            ScriptAssert.Equal(new object[] { 3, "s1" }, TestWorkspace.Execute(domain, "mixed", arguments: [ScriptDatum.FromString("s")]));
+            ScriptAssert.Equal(new object[] { 3, "s1" }, TestWorkspace.Execute(domain, "escape"));
+            ScriptAssert.Equal(new object[] { 3, "s1" }, TestWorkspace.Execute(domain, "conflict"));
+            ScriptAssert.Equal(6, TestWorkspace.Execute(domain, "capturedAlias"));
+            ScriptAssert.Equal(5, TestWorkspace.Execute(domain, "reassigned"));
+            ScriptAssert.Equal(5, TestWorkspace.Execute(domain, "captured"));
+            Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "before"));
+            ScriptAssert.Equal(12, TestWorkspace.Execute(domain, "order"));
+        }
+#if NET9_0_OR_GREATER
+        if (mode == CompilationMode.Persistence)
+        {
+            var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(type => type.GetMethods()).ToArray();
+            foreach (var name in new[] { "immediate", "local" })
+            {
+                var opcodes = new List<OpCode>();
+                var body = methods.Single(method => method.Name.StartsWith(name + "$typed"));
+                var calls = StringOptimizationTests.GetCalls(body, opcodes.Add);
+                Assert.Equal(name == "local" ? 2 : 1,
+                    calls.Count(call => call.Name.StartsWith("lambda_") && call.Name.EndsWith("$native")));
+                Assert.DoesNotContain(calls, call => call.DeclaringType == typeof(CallOps) || call.Name == nameof(CallFrameOps.GetNativeTarget));
+                Assert.DoesNotContain(calls, call => call.DeclaringType == typeof(ValueOps) && call.Name == nameof(ValueOps.Add));
+                Assert.DoesNotContain(OpCodes.Newobj, opcodes);
+                Assert.DoesNotContain(opcodes, opcode => opcode.FlowControl == FlowControl.Cond_Branch);
+            }
+        }
+#endif
+    }
+
     [Theory]
     [InlineData(CompilationMode.Dynamic)]
     [InlineData(CompilationMode.OnlyRun)]

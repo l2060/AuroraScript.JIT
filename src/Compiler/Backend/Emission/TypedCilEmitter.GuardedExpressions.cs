@@ -162,8 +162,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (TryGetNativeMethodCall(call, receiver, name, out _, out var native)) return native;
             if (TryGetHostExportCall(call, receiver, name, out var host)) return host;
-            var value = GetNativeValueCall(call, receiver, name);
-            return value != null && (!value.TakesContext || HasContextArgument) ? value : null;
+            return GetNativeValueCall(call, receiver, name);
         }
 
         private IReadOnlyList<Expression> GetGuardOperands(Expression expression)

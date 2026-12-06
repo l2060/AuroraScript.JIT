@@ -15,8 +15,7 @@ namespace AuroraScript.Compiler.Backend.Code
     {
         public static HostNativeMethodDescriptor SelectNativeOverload(
             HostNativeMethodDescriptor first, IReadOnlyList<Expression> arguments,
-            Func<Expression, FlowValueType> getType, Func<Expression, Type> getClrType,
-            bool hasContext = true)
+            Func<Expression, FlowValueType> getType, Func<Expression, Type> getClrType)
         {
             foreach (var argument in arguments)
                 if (argument is SpreadExpression) return null;
@@ -26,7 +25,7 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 var kinds = candidate.ParameterKinds;
                 var hasParams = HasParams(kinds);
-                if (candidate.TakesContext && !hasContext || arguments.Count < candidate.RequiredScriptParameterCount ||
+                if (arguments.Count < candidate.RequiredScriptParameterCount ||
                     !hasParams && candidate.UseDynamicForExtraArguments && arguments.Count > kinds.Length) continue;
                 var count = hasParams ? arguments.Count : Math.Min(arguments.Count, kinds.Length);
                 var cost = 0;

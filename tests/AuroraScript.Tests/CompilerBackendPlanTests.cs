@@ -384,6 +384,70 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
+    public void ParameterDemandsPropagateAcrossMultipleRoundsAndMixedUsesPreventCoercion()
+    {
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
+        var module = Parse("""
+            @module(TEST);
+            native func outer(x) Number { return middle(x); }
+            native func middle(x) Number { return inner(x); }
+            native func inner(x) Number { return x - 1; }
+            native func mixed(x) Number { if (x) return inner(x); return 0; }
+            var seed = outer(5);
+            export func run(x) { return [outer(x), mixed(x), seed]; }
+            """, Path.GetTempPath());
+        var session = new BackendCompiler(new DynamicBuilder(options), options).CreateModulePlans([module]);
+        var plan = Assert.Single(session.Modules);
+        var code = TypedModuleCode.Build(plan);
+        foreach (var name in new[] { "outer", "middle", "inner" })
+        {
+            var function = plan.Functions.Single(f => f.Name == name);
+            Assert.Equal(NativeCoercionKind.ArithmeticNumber, Assert.Single(code.GetDirectParameters(function.Id)).Coercion);
+        }
+        var mixed = plan.Functions.Single(f => f.Name == "mixed");
+        Assert.Equal(FlowValueType.Dynamic, Assert.Single(code.GetDirectParameters(mixed.Id)).Type);
+    }
+
+    [Fact]
+    public void InitializerOnlyAndConflictingArgumentEvidenceChooseDifferentNativeSignatures()
+    {
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
+        var module = Parse("""
+            @module(TEST);
+            native func numeric(x) Number { return x >> 1; }
+            native func mixed(x) Number { return x >> 1; }
+            var fromInitializer = numeric(8);
+            var other = mixed('8');
+            export func useNumber() { return mixed(8); }
+            """, Path.GetTempPath());
+        var session = new BackendCompiler(new DynamicBuilder(options), options).CreateModulePlans([module]);
+        var plan = Assert.Single(session.Modules);
+        var code = TypedModuleCode.Build(plan);
+        var numeric = plan.Functions.Single(f => f.Name == "numeric");
+        Assert.True(Assert.Single(code.GetDirectParameters(numeric.Id)).IsInt32Coercion);
+        var mixed = plan.Functions.Single(f => f.Name == "mixed");
+        Assert.Equal(FlowValueType.Dynamic, Assert.Single(code.GetDirectParameters(mixed.Id)).Type);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LambdaParameterEvidenceTracksTheFinalNativeReturn(bool calleeFirst)
+    {
+        const string caller = "export func run(Number x) { var f = v => v; return f(truncate(x)); }";
+        const string callee = "native func truncate(Number n) Number { return n | 0; }";
+        var source = "@module(TEST); " + (calleeFirst ? callee + caller : caller + callee);
+        var options = EngineOptions.Default.WithOptimization(o => o.Level = OptimizeOptions.Release);
+        var module = Parse(source, Path.GetTempPath());
+        var plan = Assert.Single(new BackendCompiler(new DynamicBuilder(options), options).CreateModulePlans([module]).Modules);
+        var code = TypedModuleCode.Build(plan);
+        var lambda = plan.Functions.Single(function => function.IsLambda);
+        var run = plan.Functions.Single(function => function.Name == "run");
+        Assert.Equal(FlowValueType.Int32, Assert.Single(code.GetDirectParameters(lambda.Id)).Type);
+        Assert.Equal(FlowValueType.Int32, code.GetGeneric(run.Id).ReturnType);
+    }
+
+    [Fact]
     public void TypedModuleCodeWidensFractionallyAssignedBitwiseParameter()
     {
         var root = Path.GetTempPath();

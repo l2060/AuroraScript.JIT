@@ -43,7 +43,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
                 view = entry.Method is DynamicMethod dynamic
                     ? (null, _session.ReserveDynamicDelegate(dynamic, FunctionCallConvention.Span, null))
-                    : (_session.Builder.DefineCachedDelegate((MethodBuilder)entry.Method), 0);
+                    : (_session.Builder.DefineCachedDelegate((MethodBuilder)entry.Method, typeof(ScriptFunctionDelegate)), 0);
                 views.Add(callable, view);
 
                 var previous = _il;

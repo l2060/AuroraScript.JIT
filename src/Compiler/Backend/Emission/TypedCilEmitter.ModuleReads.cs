@@ -91,7 +91,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void PrepareModuleReadRegions()
         {
             _hasRepeatedModuleReads = false;
-            if (_function.IsModuleInitializer || !HasContextArgument) return;
+            if (_function.IsModuleInitializer) return;
             _stableModuleBindings ??= ModuleReadRegion.GetStableBindings(
                 _module, _moduleCode.Initializer, _session.CallableReturns);
             if (_stableModuleBindings.Count == 0) return;

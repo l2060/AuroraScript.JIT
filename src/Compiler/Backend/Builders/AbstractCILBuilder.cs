@@ -117,17 +117,31 @@ namespace AuroraScript.Compiler.Backend.Builders
 
         private Dictionary<TypeBuilder, ILGenerator> _delegateInitializers;
 
-        internal FieldInfo DefineCachedDelegate(MethodBuilder method)
+        private readonly Dictionary<MethodBuilder, FieldInfo> _delegateFields = new(ReferenceEqualityComparer.Instance);
+
+        internal FieldInfo DefineCachedDelegate(MethodBuilder method, Type delegateType)
         {
+            if (_delegateFields.TryGetValue(method, out var cached)) return cached;
             var owner = (TypeBuilder)method.DeclaringType;
-            var field = owner.DefineField(method.Name + "$entry", typeof(ScriptFunctionDelegate),
+            var field = owner.DefineField(method.Name + "$entry" + _delegateFields.Count, delegateType,
                 FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.InitOnly);
             _delegateInitializers ??= new();
             if (!_delegateInitializers.TryGetValue(owner, out var il))
                 _delegateInitializers.Add(owner, il = owner.DefineTypeInitializer().GetILGenerator());
-            il.Emit(OpCodes.Ldnull);
-            il.Emit(OpCodes.Ldftn, method);
-            il.Emit(OpCodes.Newobj, typeof(ScriptFunctionDelegate).GetConstructors()[0]);
+            if (delegateType == typeof(Delegate))
+            {
+                il.Emit(OpCodes.Ldtoken, method);
+                il.Emit(OpCodes.Call, typeof(MethodBase).GetMethod(nameof(MethodBase.GetMethodFromHandle), [typeof(RuntimeMethodHandle)]));
+                il.Emit(OpCodes.Castclass, typeof(MethodInfo));
+                il.Emit(OpCodes.Call, typeof(Runtime.Types.ClosureFunction).GetMethod(nameof(Runtime.Types.ClosureFunction.CreateNativeTarget), BindingFlags.NonPublic | BindingFlags.Static));
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Ldftn, method);
+                il.Emit(OpCodes.Newobj, delegateType.GetConstructors()[0]);
+            }
+            _delegateFields.Add(method, field);
             il.Emit(OpCodes.Stsfld, field);
             return field;
         }

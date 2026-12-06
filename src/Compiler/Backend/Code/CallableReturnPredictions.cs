@@ -21,7 +21,6 @@ namespace AuroraScript.Compiler.Backend.Code
         private readonly Dictionary<ModulePlan, TypedFunctionBuilder.FunctionBinding> _initializers = new();
         private readonly Dictionary<ModulePlan, CapturedCellTypes> _capturedCells = new();
         private readonly Dictionary<ModulePlan, TypedModuleCode> _moduleCodes = new();
-        private readonly Dictionary<ModuleDeclaration, ModulePlan> _modules = new(ReferenceEqualityComparer.Instance);
         private readonly TypedFunctionCode.PredictionFacts?[] _predictions;
         private readonly Dictionary<ModulePlan, TypedFunctionCode.PredictionFacts> _initializerPredictions = new();
         private readonly Dictionary<FunctionDeclaration, FunctionPlan> _declarations =
@@ -50,7 +49,6 @@ namespace AuroraScript.Compiler.Backend.Code
             _returns = new CallableReturnPrediction[maxId + 1];
             foreach (var module in modules)
             {
-                _modules[module.Declaration] = module;
                 _initializers[module] = TypedFunctionBuilder.BindModule(module, _bindings);
                 _capturedCells[module] = new CapturedCellTypes(module, _bindings);
                 foreach (var function in module.Functions)
@@ -410,16 +408,10 @@ namespace AuroraScript.Compiler.Backend.Code
                     return null;
                 case GetPropertyExpression { Object: NameExpression ownerName, Property: NameExpression member }
                     when binding.Names.TryGetValue(ownerName, out var ownerBinding) &&
-                        !ownerBinding.IsLocal && !ownerBinding.Upvalue.IsValid:
-                    foreach (var import in binding.Module.Declaration.Imports)
-                    {
-                        if (import.Include || import.Name?.Value != ownerName.Identifier?.Value ||
-                            import.Module == null || !_modules.TryGetValue(import.Module, out var imported)) continue;
-                        foreach (var function in imported.Functions)
-                            if (function.IsModuleFunction && function.Visibility == FunctionVisibility.Exported &&
-                                function.Name == member.Identifier?.Value) return function;
-                    }
-                    return null;
+                        ownerBinding.ModuleSymbol.IsValid &&
+                        binding.Module.TryGetImportedModule(ownerBinding.ModuleSymbol, out var imported) &&
+                        _initializers.ContainsKey(imported):
+                    return imported.TryGetExportedFunction(member.Identifier.Value, out var exported) ? exported : null;
                 default:
                     return null;
             }

@@ -117,10 +117,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return function.DynamicDelegateId;
             }
 
-            return function.DynamicDelegateId = ReserveDynamicDelegate(method, function.CallConvention, function.NativeEntryMethod);
+            return function.DynamicDelegateId = ReserveDynamicDelegate(method, function.CallConvention, function.NativeEntry);
         }
 
-        internal int ReserveDynamicDelegate(DynamicMethod method, FunctionCallConvention convention, MethodInfo nativeEntry)
+        internal int ReserveDynamicDelegate(DynamicMethod method, FunctionCallConvention convention, NativeEntry nativeEntry)
         {
             var id = DynamicMethodRegistry.Reserve();
             AddPendingDynamicDelegate(new PendingDynamicDelegate(id, method, convention, nativeEntry));
@@ -155,20 +155,28 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             var registeredIds = new int[_pendingDynamicDelegateCount];
-            for (var i = 0; i < _pendingDynamicDelegateCount; i++)
+            var count = 0;
+            try
             {
-                var pending = _pendingDynamicDelegates[i];
-                ClosureMaterializer.RegisterDynamicDelegate(
-                    pending.Id,
-                    pending.Method,
-                    pending.Convention, pending.NativeEntry);
-                registeredIds[i] = pending.Id;
+                for (; count < _pendingDynamicDelegateCount; count++)
+                {
+                    var pending = _pendingDynamicDelegates[count];
+                    ClosureMaterializer.RegisterDynamicDelegate(pending.Id, pending.Method, pending.Convention, pending.NativeEntry);
+                    registeredIds[count] = pending.Id;
+                }
+                _registeredDynamicDelegateIds = registeredIds;
             }
-
-            _registeredDynamicDelegateIds = registeredIds;
-            ArrayPool<PendingDynamicDelegate>.Shared.Return(_pendingDynamicDelegates, clearArray: true);
-            _pendingDynamicDelegates = null;
-            _pendingDynamicDelegateCount = 0;
+            catch
+            {
+                for (var i = 0; i < count; i++) DynamicMethodRegistry.Unregister(registeredIds[i]);
+                throw;
+            }
+            finally
+            {
+                ArrayPool<PendingDynamicDelegate>.Shared.Return(_pendingDynamicDelegates, clearArray: true);
+                _pendingDynamicDelegates = null;
+                _pendingDynamicDelegateCount = 0;
+            }
         }
 
         private static int CountFunctions(CompileSession compileSession)
@@ -185,7 +193,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private readonly struct PendingDynamicDelegate
         {
-            public PendingDynamicDelegate(int id, DynamicMethod method, FunctionCallConvention convention, System.Reflection.MethodInfo nativeEntry)
+            public PendingDynamicDelegate(int id, DynamicMethod method, FunctionCallConvention convention, NativeEntry nativeEntry)
             {
                 Id = id;
                 Method = method;
@@ -193,7 +201,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 NativeEntry = nativeEntry;
             }
 
-            public System.Reflection.MethodInfo NativeEntry { get; }
+            public NativeEntry NativeEntry { get; }
             public int Id { get; }
             public DynamicMethod Method { get; }
             public FunctionCallConvention Convention { get; }

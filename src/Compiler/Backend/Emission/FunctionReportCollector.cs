@@ -4,7 +4,6 @@ using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using System;
-using System.Collections.Generic;
 
 namespace AuroraScript.Compiler.Backend.Emission
 {
@@ -13,7 +12,6 @@ namespace AuroraScript.Compiler.Backend.Emission
     {
         private readonly ModulePlan _module;
         private readonly HostExportCatalog _hostExports;
-        private readonly Dictionary<FunctionDeclaration, FunctionPlan> _functions;
         private FunctionEmissionContext _context;
         private TypedFunctionCode _code;
 
@@ -23,12 +21,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             _module = module ?? throw new ArgumentNullException(nameof(module));
             _hostExports = hostExports ?? throw new ArgumentNullException(nameof(hostExports));
-            _functions = new Dictionary<FunctionDeclaration, FunctionPlan>(ReferenceEqualityComparer.Instance);
-            for (var i = 0; i < module.Functions.Count; i++)
-            {
-                var declaration = module.Functions[i].Declaration;
-                if (declaration != null) _functions[declaration] = module.Functions[i];
-            }
         }
 
         public void Collect(FunctionEmissionContext context)
@@ -246,7 +238,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void RecordNestedFunction(FunctionDeclaration declaration)
         {
-            if (declaration != null && _functions.TryGetValue(declaration, out var function))
+            if (declaration != null && _module.TryGetFunction(declaration, out var function))
             {
                 _context.RecordNestedFunction(function.Id);
             }

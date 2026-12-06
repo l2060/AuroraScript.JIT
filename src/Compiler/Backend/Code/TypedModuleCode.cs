@@ -2,7 +2,6 @@ using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Plans;
-using AuroraScript.Compiler.Backend.Traversal;
 using System;
 using System.Collections.Generic;
 
@@ -71,13 +70,6 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             ArgumentNullException.ThrowIfNull(module);
             ArgumentNullException.ThrowIfNull(hostExports);
-            var functions = new Dictionary<FunctionId, FunctionPlan>();
-            for (var i = 0; i < module.Functions.Count; i++)
-            {
-                var function = module.Functions[i];
-                if (function.IsDirectCallCandidate) functions[function.Id] = function;
-            }
-
             var size = module.Functions.Count;
             var generic = new TypedFunctionCode[size];
             var direct = new TypedFunctionCode[size];
@@ -128,7 +120,9 @@ namespace AuroraScript.Compiler.Backend.Code
 
             var converged = false;
             var passLimit = Math.Min(64, Math.Max(6, module.Functions.Count + 2));
-            var evidence = new Dictionary<FunctionId, ParameterEvidence>();
+            var evidence = IndexEvidenceSites(module, bindings, initializerBinding);
+            var previousParameters = new DirectParameterType[size][];
+            var proposals = new DirectParameterType[size][];
             var callers = new List<int>[size];
             var genericDirty = new bool[size + 1];
             var directDirty = new bool[size + 1];
@@ -140,58 +134,48 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     if (!name.DirectFunction.IsValid) continue;
                     var callee = module.GetFunctionIndex(name.DirectFunction);
-                    if (callee < 0) continue;
-                    var dependents = callers[callee] ??= new();
-                    if (dependents.Count == 0 || dependents[^1] != index) dependents.Add(index);
+                    if (callee >= 0) AddCaller(callee, index);
                 }
+                if (binding.Function.DirectLambdaCalls is { } lambdaCalls)
+                    foreach (var lambda in lambdaCalls.Values) AddCaller(lambda.ModuleIndex, index);
             }
+
+            void AddCaller(int callee, int index)
+            {
+                var dependents = callers[callee] ??= new();
+                if (dependents.Count == 0 || dependents[^1] != index) dependents.Add(index);
+            }
+
             for (var pass = 0; pass < passLimit; pass++)
             {
-                // Rebuild from the current call sites, including the previous
-                // direct graph. Superseded observations must not poison later facts.
-                foreach (var item in evidence)
-                {
-                    item.Value.Reset();
-                }
-                CollectParameterEvidence(module, bindings, functions, generic, direct, evidence);
-                if (functions.Count != 0)
-                    CollectParameterEvidence(initializerBinding, initializer, functions, evidence);
-                var parameterDemands = CollectNativeParameterDemands(
-                    module,
-                    generic,
-                    direct,
-                    directParameters);
+                // Read the previous round's parameter contracts even when the callee occurs first.
+                foreach (var observed in evidence) observed?.Refresh(generic, direct, initializer);
+                Array.Copy(directParameters, previousParameters, size);
                 var nextReturns = new Dictionary<FunctionId, FlowValueType>(returns.Count);
                 var changed = false;
 
-                foreach (var function in functions.Values)
+                foreach (var function in module.Functions)
                 {
-                    var parameterTypes = NormalizeParameterTypes(
-                        module,
-                        function,
-                        evidence,
-                        parameterDemands[function.ModuleIndex]);
-                    var oldParameterTypes = directParameters[function.ModuleIndex];
-                    directParameters[function.ModuleIndex] = parameterTypes;
-                    if (!SameTypes(oldParameterTypes, parameterTypes))
-                        InvalidateCallers(function.ModuleIndex, callers, genericDirty, directDirty);
-                    var code = direct[function.ModuleIndex];
-                    if (code == null || directDirty[function.ModuleIndex] || !SameTypes(oldParameterTypes, parameterTypes))
+                    if (!function.IsDirectCallCandidate) continue;
+                    var index = function.ModuleIndex;
+                    var binding = bindings[function.Id.Value];
+                    var proposal = NormalizeParameterTypes(binding, evidence[index], previousParameters, proposals[index]);
+                    var code = direct[index];
+                    if (code == null || directDirty[index] || !ReferenceEquals(proposal, proposals[index]))
                     {
-                        code = AnalyzeDirect(bindings[function.Id.Value], hostExports,
+                        proposals[index] = proposal;
+                        directParameters[index] = proposal;
+                        code = direct[index] = AnalyzeDirect(binding, hostExports,
                             directParameters, returns, universalReturns, upvalueTypes);
-                        if (!SameTypes(parameterTypes, directParameters[function.ModuleIndex]))
-                            InvalidateCallers(function.ModuleIndex, callers, genericDirty, directDirty);
-                        parameterTypes = directParameters[function.ModuleIndex];
+                        if (!SameTypes(previousParameters[index], directParameters[index]))
+                        {
+                            InvalidateCallers(index, callers, genericDirty, directDirty);
+                            changed = true;
+                        }
+                        directDirty[index] = false;
                     }
-                    direct[function.ModuleIndex] = code;
-                    directDirty[function.ModuleIndex] = false;
                     nextReturns[function.Id] = code.ReturnType;
                     if (!returns.TryGetValue(function.Id, out var oldReturn) || oldReturn != code.ReturnType)
-                    {
-                        changed = true;
-                    }
-                    if (!SameTypes(oldParameterTypes, parameterTypes))
                     {
                         changed = true;
                     }
@@ -258,8 +242,20 @@ namespace AuroraScript.Compiler.Backend.Code
 
                 if (!changed && pass > 0)
                 {
-                    converged = true;
-                    break;
+                    // A rebuilt caller can change an argument without changing its own return type.
+                    // Check those last observations against the proposals consumed by this pass.
+                    foreach (var function in module.Functions)
+                    {
+                        var index = function.ModuleIndex;
+                        if (evidence[index]?.Refresh(generic, direct, initializer) != true) continue;
+                        var next = NormalizeParameterTypes(bindings[function.Id.Value], evidence[index], directParameters, proposals[index]);
+                        if (!ReferenceEquals(next, proposals[index])) changed = true;
+                    }
+                    if (!changed)
+                    {
+                        converged = true;
+                        break;
+                    }
                 }
             }
 
@@ -333,21 +329,12 @@ namespace AuroraScript.Compiler.Backend.Code
             IReadOnlyDictionary<FunctionId, FlowValueType> universalReturns,
             IReadOnlyDictionary<FunctionId, FlowValueType[]> upvalueTypes)
         {
-            var demands = CollectNativeParameterDemands(
-                module,
-                generic,
-                direct,
-                directParameters);
-            var noEvidence = new Dictionary<FunctionId, ParameterEvidence>();
             for (var i = 0; i < module.Functions.Count; i++)
             {
                 var function = module.Functions[i];
                 if (!function.IsDirectCallCandidate) continue;
                 var parameterTypes = NormalizeParameterTypes(
-                    module,
-                    function,
-                    noEvidence,
-                    demands[function.ModuleIndex]);
+                    bindings[function.Id.Value], null, directParameters);
                 directParameters[function.ModuleIndex] = parameterTypes;
                 direct[function.ModuleIndex] = AnalyzeDirect(bindings[function.Id.Value], hostExports,
                     directParameters, universalReturns, universalReturns, upvalueTypes);
@@ -393,108 +380,82 @@ namespace AuroraScript.Compiler.Backend.Code
         public DirectParameterType[] GetDirectParameters(FunctionId function) =>
             _module.GetFunctionIndex(function) is var index && index >= 0 ? _directParameters[index] : null;
 
-        private static void CollectParameterEvidence(
-            ModulePlan module,
-            TypedFunctionBuilder.FunctionBinding[] bindings,
-            IReadOnlyDictionary<FunctionId, FunctionPlan> functions,
-            TypedFunctionCode[] generic,
-            TypedFunctionCode[] direct,
-            Dictionary<FunctionId, ParameterEvidence> evidence)
+        private static ParameterEvidence[] IndexEvidenceSites(ModulePlan module,
+            TypedFunctionBuilder.FunctionBinding[] bindings, TypedFunctionBuilder.FunctionBinding initializer)
         {
-            if (functions.Count == 0) return;
-            for (var i = 0; i < module.Functions.Count; i++)
+            var result = new ParameterEvidence[module.Functions.Count];
+            for (var caller = 0; caller <= module.Functions.Count; caller++)
             {
-                var function = module.Functions[i];
-                if (function.Declaration?.Body == null) continue;
-
-                // Generic flow records coercion boundaries visible from dynamic
-                // callers. Direct flow contributes the more precise facts inside
-                // a specialized call graph. Both views are required: selecting
-                // only the direct graph can incorrectly classify a coercion-only
-                // callee as exact and force generic callers through an adapter.
-                var genericCode = generic[function.ModuleIndex];
-                if (genericCode != null)
+                var binding = caller == module.Functions.Count ? initializer : bindings[module.Functions[caller].Id.Value];
+                if (!binding.HasDirectFunctionReference) continue;
+                for (var i = binding.BodyCallStart; i < binding.Calls.Count; i++)
                 {
-                    CollectParameterEvidence(bindings[function.Id.Value], genericCode, functions, evidence);
-                }
-
-                var directCode = direct[function.ModuleIndex];
-                if (directCode != null && !ReferenceEquals(directCode, genericCode))
-                {
-                    CollectParameterEvidence(bindings[function.Id.Value], directCode, functions, evidence);
+                    var call = binding.Calls[i];
+                    if (!binding.TryGetDirectCallee(call, out var id, out _)) continue;
+                    var callee = bindings[id.Value];
+                    if (callee.Parameters?.NeedsEvidence != true) continue;
+                    var observed = result[callee.Function.ModuleIndex] ??= new ParameterEvidence(callee);
+                    observed.AddSite(caller, call);
                 }
             }
+            return result;
         }
 
         private static DirectParameterType[] NormalizeParameterTypes(
-            ModulePlan module,
-            FunctionPlan function,
-            IReadOnlyDictionary<FunctionId, ParameterEvidence> evidence,
-            NativeCoercionKind[] parameterDemands)
+            TypedFunctionBuilder.FunctionBinding binding, ParameterEvidence observed,
+            DirectParameterType[][] previousParameters, DirectParameterType[] previousProposal = null)
         {
-            var parameterCount = 0;
-            for (var i = 0; i < function.LocalSlots.Length; i++)
+            var function = binding.Function;
+            if (function.ParameterCount == 0) return Array.Empty<DirectParameterType>();
+            var parameters = binding.Parameters;
+            var demands = parameters.GetDemands(previousParameters);
+            var result = previousProposal ?? new DirectParameterType[function.ParameterCount];
+            for (var parameterIndex = 0; parameterIndex < result.Length; parameterIndex++)
             {
-                if (function.LocalSlots[i].IsParameter) parameterCount++;
-            }
-            if (parameterCount == 0) return Array.Empty<DirectParameterType>();
-
-            evidence.TryGetValue(function.Id, out var observed);
-            var result = new DirectParameterType[parameterCount];
-            var parameterIndex = 0;
-            for (var i = 0; i < function.LocalSlots.Length; i++)
-            {
-                if (!function.LocalSlots[i].IsParameter) continue;
-                var checkedType = function.LocalSlots[i].Declaration is
-                    ParameterDeclaration parameter
-                        ? TypeReferenceFacts.GetFlowType(
-                            module.Declaration,
-                            parameter.DeclaredType)
-                        : FlowValueType.None;
-                var demand = parameterDemands != null &&
-                    parameterIndex < parameterDemands.Length
-                        ? parameterDemands[parameterIndex]
-                        : NativeCoercionKind.None;
-                if (checkedType != FlowValueType.None)
-                {
-                    result[parameterIndex++] =
-                        function.CallableType == null &&
-                        checkedType == FlowValueType.Number &&
-                        demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift
-                            ? DirectParameterType.FromCoercion(demand)
-                            : new DirectParameterType(checkedType);
-                    continue;
-                }
-                var type = observed != null && parameterIndex < observed.Types.Length
-                    ? observed.Types[parameterIndex]
-                    : FlowValueType.None;
-                // A native declaration exposes its datum shell to unobserved callers.
-                // Call-site samples cannot turn an unannotated parameter into a contract.
-                if (function.IsNativeDeclared && demand == NativeCoercionKind.None)
-                    type = FlowValueType.Dynamic;
-                var sawNonNative = observed != null &&
-                    parameterIndex < observed.SawNonNative.Length &&
-                    observed.SawNonNative[parameterIndex];
-                var exact = new DirectParameterType(type);
-                if ((!FlowValueTypeFacts.IsNativeDirectParameter(exact) || sawNonNative) &&
-                    demand is NativeCoercionKind.ArithmeticNumber or NativeCoercionKind.Boolean)
-                {
-                    result[parameterIndex] = DirectParameterType.FromCoercion(demand);
-                }
-                else if (FlowValueTypeFacts.IsNumberCompatible(type) &&
-                    demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift)
-                {
-                    result[parameterIndex] = DirectParameterType.FromCoercion(demand);
-                }
-                else
-                {
-                    result[parameterIndex] = FlowValueTypeFacts.IsNativeDirectParameter(exact)
-                        ? exact
-                        : new DirectParameterType(FlowValueType.Dynamic);
-                }
-                parameterIndex++;
+                var demand = demands?[parameterIndex] ?? NativeCoercionKind.None;
+                var parameter = NormalizeParameter(function, parameters.DeclaredType(parameterIndex), demand, observed, parameterIndex);
+                if (result[parameterIndex] == parameter) continue;
+                if (ReferenceEquals(result, previousProposal)) result = (DirectParameterType[])previousProposal.Clone();
+                result[parameterIndex] = parameter;
             }
             return result;
+        }
+
+        private static DirectParameterType NormalizeParameter(FunctionPlan function, FlowValueType checkedType,
+            NativeCoercionKind demand, ParameterEvidence observed, int parameterIndex)
+        {
+            if (checkedType != FlowValueType.None)
+            {
+                return function.CallableType == null &&
+                    checkedType == FlowValueType.Number &&
+                    demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift
+                        ? DirectParameterType.FromCoercion(demand)
+                        : new DirectParameterType(checkedType);
+            }
+            if (function.CallableType != null) return new DirectParameterType(FlowValueType.Dynamic);
+            var type = observed != null
+                ? observed.Types[parameterIndex]
+                : FlowValueType.None;
+            // A native declaration exposes its datum shell to unobserved callers.
+            // Call-site samples cannot turn an unannotated parameter into a contract.
+            if (function.IsNativeDeclared && demand == NativeCoercionKind.None)
+                type = FlowValueType.Dynamic;
+            var sawNonNative = observed != null &&
+                observed.SawNonNative[parameterIndex];
+            var exact = new DirectParameterType(type);
+            if ((!FlowValueTypeFacts.IsNativeDirectParameter(exact) || sawNonNative) &&
+                demand is NativeCoercionKind.ArithmeticNumber or NativeCoercionKind.Boolean)
+            {
+                return DirectParameterType.FromCoercion(demand);
+            }
+            if (FlowValueTypeFacts.IsNumberCompatible(type) &&
+                demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift)
+            {
+                return DirectParameterType.FromCoercion(demand);
+            }
+            return FlowValueTypeFacts.IsNativeDirectParameter(exact)
+                ? exact
+                : new DirectParameterType(FlowValueType.Dynamic);
         }
 
         private static DirectParameterType[] ValidateParameterTypes(
@@ -508,10 +469,9 @@ namespace AuroraScript.Compiler.Backend.Code
             }
 
             DirectParameterType[] result = null;
-            var parameterIndex = 0;
-            for (var i = 0; i < function.LocalSlots.Length; i++)
+            for (var parameterIndex = 0; parameterIndex < function.ParameterCount; parameterIndex++)
             {
-                if (!function.LocalSlots[i].IsParameter) continue;
+                var i = function.FirstParameterSlot + parameterIndex;
                 var parameterType = parameterTypes[parameterIndex];
                 if (FlowValueTypeFacts.IsNativeDirectParameter(parameterType) &&
                     code.LocalTypes[i] != FlowValueTypeFacts.GetDirectLocalType(parameterType))
@@ -524,374 +484,26 @@ namespace AuroraScript.Compiler.Backend.Code
                             ? new DirectParameterType(FlowValueType.Number)
                             : new DirectParameterType(FlowValueType.Dynamic);
                 }
-                parameterIndex++;
             }
             return result ?? parameterTypes;
         }
 
-        private static NativeCoercionKind[][] CollectNativeParameterDemands(
-            ModulePlan module,
-            TypedFunctionCode[] generic,
-            TypedFunctionCode[] direct,
-            DirectParameterType[][] directParameters)
-        {
-            var result = new NativeCoercionKind[directParameters.Length][];
-            for (var i = 0; i < module.Functions.Count; i++)
-            {
-                var function = module.Functions[i];
-                if (!function.IsDirectCallCandidate) continue;
-                var code = direct[function.ModuleIndex] ?? generic[function.ModuleIndex];
-                result[function.ModuleIndex] = code == null
-                    ? Array.Empty<NativeCoercionKind>()
-                    : new NativeParameterDemandAnalyzer(
-                        module,
-                        function,
-                        code,
-                        directParameters).Analyze();
-            }
-            return result;
-        }
-
-        private sealed class NativeParameterDemandAnalyzer
-        {
-            private readonly ModulePlan _module;
-            private readonly FunctionPlan _function;
-            private readonly TypedFunctionCode _code;
-            private readonly DirectParameterType[][] _directParameters;
-            private readonly int[] _parameterByLocal;
-            private readonly NativeCoercionKind[] _demands;
-            private readonly bool[] _invalid;
-
-            public NativeParameterDemandAnalyzer(
-                ModulePlan module,
-                FunctionPlan function,
-                TypedFunctionCode code,
-                DirectParameterType[][] directParameters)
-            {
-                _module = module;
-                _function = function;
-                _code = code;
-                _directParameters = directParameters;
-                _parameterByLocal = new int[function.LocalSlots.Length];
-                Array.Fill(_parameterByLocal, -1);
-
-                var parameterCount = 0;
-                for (var i = 0; i < function.LocalSlots.Length; i++)
-                {
-                    if (!function.LocalSlots[i].IsParameter) continue;
-                    _parameterByLocal[i] = parameterCount++;
-                }
-                _demands = new NativeCoercionKind[parameterCount];
-                _invalid = new bool[parameterCount];
-            }
-
-            public NativeCoercionKind[] Analyze()
-            {
-                Visit(_function.Declaration?.Body);
-                for (var i = 0; i < _demands.Length; i++)
-                {
-                    if (_invalid[i]) _demands[i] = NativeCoercionKind.None;
-                }
-                return _demands;
-            }
-
-            private void Visit(AstNode node)
-            {
-                if (node == null || node is FunctionDeclaration or LambdaExpression)
-                {
-                    return;
-                }
-
-                if (node is NameExpression name)
-                {
-                    RecordUse(name);
-                }
-
-                var visitor = new DemandChildVisitor(this);
-                AstTraversal.VisitChildren(node, ref visitor);
-            }
-
-            private void RecordUse(NameExpression name)
-            {
-                if (name.Parent is AssignmentExpression assignment &&
-                    ReferenceEquals(assignment.Left, name))
-                {
-                    return;
-                }
-                var binding = _code.GetName(name);
-                if (!binding.IsLocal ||
-                    (uint)binding.Local.Value >= (uint)_parameterByLocal.Length)
-                {
-                    return;
-                }
-
-                var parameterIndex = _parameterByLocal[binding.Local.Value];
-                if (parameterIndex < 0 || _invalid[parameterIndex])
-                {
-                    return;
-                }
-
-                var demand = GetUseDemand(name);
-                if (demand == NativeCoercionKind.None)
-                {
-                    _invalid[parameterIndex] = true;
-                    return;
-                }
-
-                var current = _demands[parameterIndex];
-                if (current == NativeCoercionKind.None)
-                {
-                    _demands[parameterIndex] = demand;
-                }
-                else if (current is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift &&
-                    demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift)
-                {
-                    _demands[parameterIndex] = NativeCoercionKind.Int32Bitwise;
-                }
-                else if (current != demand)
-                {
-                    _invalid[parameterIndex] = true;
-                }
-            }
-
-            private NativeCoercionKind GetUseDemand(NameExpression name)
-            {
-                AstNode current = name;
-                while (current.Parent is GroupExpression group &&
-                    group.Expressions.Count == 1 &&
-                    ReferenceEquals(group.Expression, current))
-                {
-                    current = group;
-                }
-
-                if (current.Parent is BinaryExpression binary &&
-                    (ReferenceEquals(binary.Left, current) ||
-                        ReferenceEquals(binary.Right, current)))
-                {
-                    if (binary.Operator == Operator.Add ||
-                        binary.Operator == Operator.Subtract ||
-                        binary.Operator == Operator.Multiply ||
-                        binary.Operator == Operator.Divide ||
-                        binary.Operator == Operator.Modulo)
-                    {
-                        var coercion = GetContainingInt32Coercion(binary);
-                        if (coercion != NativeCoercionKind.None)
-                        {
-                            return coercion;
-                        }
-                        return NativeCoercionKind.ArithmeticNumber;
-                    }
-                    if (binary.Operator == Operator.BitwiseAnd ||
-                        binary.Operator == Operator.BitwiseOr ||
-                        binary.Operator == Operator.BitwiseXor)
-                    {
-                        return NativeCoercionKind.Int32Bitwise;
-                    }
-                    if (binary.Operator == Operator.LeftShift ||
-                        binary.Operator == Operator.SignedRightShift ||
-                        binary.Operator == Operator.UnSignedRightShift)
-                    {
-                        return NativeCoercionKind.Int32Shift;
-                    }
-                    return NativeCoercionKind.None;
-                }
-
-                if (current.Parent is UnaryExpression unary &&
-                    ReferenceEquals(unary.Expression, current))
-                {
-                    if (unary.Operator == Operator.BitwiseNot)
-                    {
-                        return NativeCoercionKind.Int32Bitwise;
-                    }
-                    if (unary.Operator == Operator.Negate)
-                    {
-                        return NativeCoercionKind.ArithmeticNumber;
-                    }
-                    return unary.Operator == Operator.LogicalNot
-                        ? NativeCoercionKind.Boolean
-                        : NativeCoercionKind.None;
-                }
-
-                if (current.Parent is IfStatement @if &&
-                    ReferenceEquals(@if.Condition, current))
-                {
-                    return NativeCoercionKind.Boolean;
-                }
-                if (current.Parent is WhileStatement @while &&
-                    ReferenceEquals(@while.Condition, current))
-                {
-                    return NativeCoercionKind.Boolean;
-                }
-                if (current.Parent is ForStatement @for &&
-                    ReferenceEquals(@for.Condition, current))
-                {
-                    return NativeCoercionKind.Boolean;
-                }
-
-                if (current.Parent is FunctionCallExpression call)
-                {
-                    var argumentIndex = -1;
-                    for (var i = 0; i < call.Arguments.Count; i++)
-                    {
-                        if (!ReferenceEquals(call.Arguments[i], current)) continue;
-                        argumentIndex = i;
-                        break;
-                    }
-                    if (argumentIndex < 0 || call.Target is not NameExpression target)
-                    {
-                        return NativeCoercionKind.None;
-                    }
-
-                    var targetFunction = _code.GetName(target).DirectFunction;
-                    var targetIndex = _module.GetFunctionIndex(targetFunction);
-                    if ((uint)targetIndex >= (uint)_directParameters.Length)
-                    {
-                        return NativeCoercionKind.None;
-                    }
-                    var parameters = _directParameters[targetIndex];
-                    if (parameters == null || argumentIndex >= parameters.Length)
-                    {
-                        return NativeCoercionKind.None;
-                    }
-                    var parameter = parameters[argumentIndex];
-                    return parameter.IsCoercion
-                        ? parameter.Coercion
-                        : NativeCoercionKind.None;
-                }
-
-                return NativeCoercionKind.None;
-            }
-
-            private static NativeCoercionKind GetContainingInt32Coercion(
-                Expression expression)
-            {
-                AstNode current = expression;
-                while (current.Parent is GroupExpression group &&
-                    group.Expressions.Count == 1 &&
-                    ReferenceEquals(group.Expression, current))
-                {
-                    current = group;
-                }
-                if (current.Parent is not BinaryExpression binary ||
-                    (!ReferenceEquals(binary.Left, current) &&
-                        !ReferenceEquals(binary.Right, current)))
-                {
-                    return NativeCoercionKind.None;
-                }
-                var op = binary.Operator;
-                if (op == Operator.BitwiseAnd ||
-                    op == Operator.BitwiseOr ||
-                    op == Operator.BitwiseXor)
-                {
-                    return NativeCoercionKind.Int32Bitwise;
-                }
-                return op == Operator.LeftShift ||
-                    op == Operator.SignedRightShift ||
-                    op == Operator.UnSignedRightShift
-                        ? NativeCoercionKind.Int32Shift
-                        : NativeCoercionKind.None;
-            }
-
-            private readonly struct DemandChildVisitor : IAstChildVisitor
-            {
-                private readonly NativeParameterDemandAnalyzer _owner;
-
-                public DemandChildVisitor(NativeParameterDemandAnalyzer owner)
-                {
-                    _owner = owner;
-                }
-
-                public void Visit(AstNode node)
-                {
-                    _owner.Visit(node);
-                }
-            }
-        }
-
-        private static void CollectParameterEvidence(TypedFunctionBuilder.FunctionBinding functionBinding,
-            TypedFunctionCode code, IReadOnlyDictionary<FunctionId, FunctionPlan> functions,
-            Dictionary<FunctionId, ParameterEvidence> evidence)
-        {
-            for (var i = functionBinding.BodyCallStart; i < functionBinding.Calls.Count; i++)
-            {
-                var call = functionBinding.Calls[i];
-                if (call.Target is not NameExpression name) continue;
-                var binding = code.GetName(name);
-                if (binding.DirectFunction.IsValid &&
-                    functions.TryGetValue(binding.DirectFunction, out var target) &&
-                    target.IsDirectCallCandidate)
-                {
-                    AddEvidence(call, target, code, evidence);
-                }
-            }
-
-        }
-
-        private static void AddEvidence(FunctionCallExpression call, FunctionPlan target,
-            TypedFunctionCode code, Dictionary<FunctionId, ParameterEvidence> evidenceByFunction)
-        {
-            if (!evidenceByFunction.TryGetValue(target.Id, out var evidence))
-            {
-                evidence = new ParameterEvidence(target.Declaration.Parameters.Count);
-                evidenceByFunction[target.Id] = evidence;
-            }
-            for (var i = 0; i < evidence.Types.Length; i++)
-            {
-                var argumentType = i < call.Arguments.Count
-                    ? code.GetExpressionType(call.Arguments[i])
-                    : FlowValueType.Null;
-                // Native parameters are optional specializations; incompatible
-                // call sites continue through the generic adapter. Exact evidence
-                // is therefore allowed to replace an earlier dynamic graph pass.
-                // Two different exact native kinds, however, disable specialization
-                // deterministically instead of depending on visitation order.
-                if (FlowValueTypeFacts.IsNativeDirectParameter(
-                    new DirectParameterType(argumentType)))
-                {
-                    if (evidence.NativeConflict[i]) continue;
-                    var current = evidence.Types[i];
-                    if (FlowValueTypeFacts.IsNativeDirectParameter(
-                            new DirectParameterType(current)) &&
-                        current != argumentType)
-                    {
-                        if (FlowValueTypeFacts.IsNumberCompatible(current) &&
-                            FlowValueTypeFacts.IsNumberCompatible(argumentType))
-                        {
-                            evidence.Types[i] = FlowValueTypeFacts.Merge(
-                                current,
-                                argumentType);
-                        }
-                        else
-                        {
-                            evidence.NativeConflict[i] = true;
-                            evidence.Types[i] = FlowValueType.Dynamic;
-                        }
-                    }
-                    else
-                    {
-                        evidence.Types[i] = argumentType;
-                    }
-                }
-                else if (!FlowValueTypeFacts.IsNativeDirectParameter(
-                        new DirectParameterType(evidence.Types[i])) &&
-                    !evidence.NativeConflict[i])
-                {
-                    evidence.SawNonNative[i] = true;
-                    evidence.Types[i] |= argumentType;
-                }
-                else if (!FlowValueTypeFacts.IsNativeDirectParameter(
-                    new DirectParameterType(argumentType)))
-                {
-                    evidence.SawNonNative[i] = true;
-                }
-            }
-        }
-
-
         private sealed class ParameterEvidence
         {
-            public ParameterEvidence(int count)
+            private readonly DirectParameterInference _parameters;
+            private readonly List<CallerSites> _callers = new();
+
+            private sealed class CallerSites(int index)
             {
+                public readonly int Index = index;
+                public readonly List<FunctionCallExpression> Calls = new();
+                public TypedFunctionCode Generic, Direct;
+            }
+
+            public ParameterEvidence(TypedFunctionBuilder.FunctionBinding binding)
+            {
+                _parameters = binding.Parameters;
+                var count = binding.Function.ParameterCount;
                 Types = new FlowValueType[count];
                 NativeConflict = new bool[count];
                 SawNonNative = new bool[count];
@@ -901,11 +513,92 @@ namespace AuroraScript.Compiler.Backend.Code
             public bool[] NativeConflict { get; }
             public bool[] SawNonNative { get; }
 
-            public void Reset()
+            public void AddSite(int caller, FunctionCallExpression call)
             {
+                if (_callers.Count == 0 || _callers[^1].Index != caller)
+                    _callers.Add(new CallerSites(caller));
+                _callers[^1].Calls.Add(call);
+            }
+
+            public bool Refresh(TypedFunctionCode[] generic, TypedFunctionCode[] direct, TypedFunctionCode initializer)
+            {
+                var changed = false;
+                foreach (var caller in _callers)
+                {
+                    var isInitializer = caller.Index == generic.Length;
+                    var genericCode = isInitializer ? initializer : generic[caller.Index];
+                    var directCode = isInitializer ? null : direct[caller.Index];
+                    changed |= !ReferenceEquals(caller.Generic, genericCode) || !ReferenceEquals(caller.Direct, directCode);
+                    caller.Generic = genericCode;
+                    caller.Direct = directCode;
+                }
+                if (!changed) return false;
+
+                // Replace all evidence for this callee, preserving caller and generic/direct order.
                 Array.Clear(Types);
                 Array.Clear(NativeConflict);
                 Array.Clear(SawNonNative);
+                foreach (var caller in _callers)
+                {
+                    foreach (var call in caller.Calls) AddEvidence(call, caller.Generic);
+                    if (caller.Direct != null && !ReferenceEquals(caller.Direct, caller.Generic))
+                        foreach (var call in caller.Calls) AddEvidence(call, caller.Direct);
+                }
+                return true;
+            }
+
+            private void AddEvidence(FunctionCallExpression call, TypedFunctionCode code)
+            {
+                for (var i = 0; i < Types.Length; i++)
+                {
+                    if (_parameters.DeclaredType(i) != FlowValueType.None) continue;
+                    var argumentType = i < call.Arguments.Count
+                        ? code.GetExpressionType(call.Arguments[i])
+                        : FlowValueType.Null;
+                    // Native parameters are optional specializations; incompatible
+                    // call sites continue through the generic adapter. Exact evidence
+                    // is therefore allowed to replace an earlier dynamic graph pass.
+                    // Two different exact native kinds, however, disable specialization
+                    // deterministically instead of depending on visitation order.
+                    if (FlowValueTypeFacts.IsNativeDirectParameter(
+                        new DirectParameterType(argumentType)))
+                    {
+                        if (NativeConflict[i]) continue;
+                        var current = Types[i];
+                        if (FlowValueTypeFacts.IsNativeDirectParameter(
+                                new DirectParameterType(current)) &&
+                            current != argumentType)
+                        {
+                            if (FlowValueTypeFacts.IsNumberCompatible(current) &&
+                                FlowValueTypeFacts.IsNumberCompatible(argumentType))
+                            {
+                                Types[i] = FlowValueTypeFacts.Merge(
+                                    current,
+                                    argumentType);
+                            }
+                            else
+                            {
+                                NativeConflict[i] = true;
+                                Types[i] = FlowValueType.Dynamic;
+                            }
+                        }
+                        else
+                        {
+                            Types[i] = argumentType;
+                        }
+                    }
+                    else if (!FlowValueTypeFacts.IsNativeDirectParameter(
+                            new DirectParameterType(Types[i])) &&
+                        !NativeConflict[i])
+                    {
+                        SawNonNative[i] = true;
+                        Types[i] |= argumentType;
+                    }
+                    else
+                    {
+                        SawNonNative[i] = true;
+                    }
+                }
             }
         }
     }

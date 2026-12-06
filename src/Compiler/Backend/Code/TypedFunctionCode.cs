@@ -282,6 +282,15 @@ namespace AuroraScript.Compiler.Backend.Code
                 FlowValueType.Number;
         }
 
+        // An unannotated lambda also accepts script values on its ordinary entry. Only
+        // specialize numeric calls whose native boundary preserves weak numeric semantics.
+        public static bool CanPassScalarLambdaArgument(DirectParameterType parameter, FlowValueType actual)
+        {
+            return IsNumberCompatible(actual) &&
+                (parameter.IsCoercion || parameter.Type == actual || parameter.Type == FlowValueType.Number) &&
+                CanPassNativeArgument(parameter, actual);
+        }
+
         public static bool CanPassNativeArgument(
             DirectParameterType parameter,
             FlowValueType argumentType)

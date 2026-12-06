@@ -20,7 +20,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var module = _plan.Module ?? throw new InvalidOperationException("CompileBlock module plan is missing.");
             var function = _plan.Function ?? throw new InvalidOperationException("CompileBlock function plan is missing.");
             var typed = new TypedCilEmitter(_session, module);
-            typed.Prepare(forceAllExecutable: true);
+            typed.Prepare();
             MethodInfo entryMethod = null;
             for (var i = 0; i < module.Functions.Count; i++)
             {

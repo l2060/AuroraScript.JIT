@@ -115,7 +115,7 @@ namespace AuroraScript.Compiler.Backend.Binding
 
         private static bool CanBindModuleDirectCall(FunctionPlan function)
         {
-            return (function.IsModuleFunction ||
+            return (function.IsModuleFunction || function.IsLambda ||
                     function.CallableType != null) &&
                 !function.HasRestParameter &&
                 (!function.HasDefaultParameters || function.IsNativeDeclared) &&
@@ -126,7 +126,7 @@ namespace AuroraScript.Compiler.Backend.Binding
         private static void PreserveWideCallFallback(FunctionPlan function)
         {
             if (!function.IsDirectCallCandidate ||
-                GetParameterCount(function) <= 7)
+                function.ParameterCount <= 7)
             {
                 return;
             }
@@ -142,23 +142,9 @@ namespace AuroraScript.Compiler.Backend.Binding
 
         private static bool RequiresClosureObject(FunctionPlan function)
         {
-            return function.CallableType != null ||
+            return function.IsLambda || function.CallableType != null ||
                 function.Visibility != FunctionVisibility.InternalOnly ||
                 !function.IsDirectCallCandidate;
-        }
-
-        private static int GetParameterCount(FunctionPlan function)
-        {
-            var count = 0;
-            for (var i = 0; i < function.LocalSlots.Length; i++)
-            {
-                if (function.LocalSlots[i].IsParameter)
-                {
-                    count++;
-                }
-            }
-
-            return count;
         }
 
         private static List<string>[] CollectFreeNames(ModulePlan modulePlan)
@@ -216,7 +202,8 @@ namespace AuroraScript.Compiler.Backend.Binding
 
                 var parent = _modulePlan.Functions[parentIndex];
                 var childParentScopeId = _modulePlan.Functions[functionIndex].ParentLocalScopeId;
-                if (TryResolveLocal(parent, childParentScopeId, name, out var parentLocal))
+                var parentLocal = parent.ResolveLocal(name, Math.Max(0, childParentScopeId));
+                if (parentLocal.IsValid)
                 {
                     var upvalue = AddUpvalue(functionIndex,
                         name,
@@ -240,39 +227,6 @@ namespace AuroraScript.Compiler.Backend.Binding
                     LocalSlotId.Invalid,
                     parentUpvalue,
                     isInherited: true).Id;
-            }
-
-            private static bool TryResolveLocal(FunctionPlan function, int startScopeId, string name, out LocalSlotId slot)
-            {
-                var scopeId = startScopeId;
-                if (scopeId < 0)
-                {
-                    scopeId = 0;
-                }
-
-                var locals = function.LocalSlots;
-                while (scopeId >= 0)
-                {
-                    for (var i = locals.Length - 1; i >= 0; i--)
-                    {
-                        if (locals[i].ScopeId == scopeId && locals[i].Name == name)
-                        {
-                            slot = locals[i].Id;
-                            return true;
-                        }
-                    }
-
-                    scopeId = GetParentScopeId(function, scopeId);
-                }
-
-                slot = LocalSlotId.Invalid;
-                return false;
-            }
-
-            private static int GetParentScopeId(FunctionPlan function, int scopeId)
-            {
-                var scopes = function.LocalScopes;
-                return (uint)scopeId < (uint)scopes.Length ? scopes[scopeId].ParentId : -1;
             }
 
             private UpvalueSlot AddUpvalue(
@@ -392,7 +346,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                 }
 
                 var value = name.Identifier.Value;
-                if (!IsLocalVisible(value) && _nameSet.Add(value))
+                if (!_function.ResolveLocal(value, CurrentScopeId).IsValid && _nameSet.Add(value))
                 {
                     Names.Add(value);
                 }
@@ -413,26 +367,6 @@ namespace AuroraScript.Compiler.Backend.Binding
                 });
             }
 
-            private bool IsLocalVisible(string name)
-            {
-                var scopeId = CurrentScopeId;
-                var locals = _function.LocalSlots;
-                while (scopeId >= 0)
-                {
-                    for (var i = locals.Length - 1; i >= 0; i--)
-                    {
-                        if (locals[i].ScopeId == scopeId && locals[i].Name == name)
-                        {
-                            return true;
-                        }
-                    }
-
-                    scopeId = GetParentScopeId(scopeId);
-                }
-
-                return false;
-            }
-
             private int CurrentScopeId => _scopeStack.Count == 0 ? 0 : _scopeStack.Peek();
 
             private int GetScopeId(AstNode node, int fallback)
@@ -442,12 +376,6 @@ namespace AuroraScript.Compiler.Backend.Binding
                     _function.LocalScopeByNode.TryGetValue(node, out var scopeId)
                     ? scopeId
                     : fallback;
-            }
-
-            private int GetParentScopeId(int scopeId)
-            {
-                var scopes = _function.LocalScopes;
-                return (uint)scopeId < (uint)scopes.Length ? scopes[scopeId].ParentId : -1;
             }
 
             private void WithNodeScope(AstNode node, Action action)

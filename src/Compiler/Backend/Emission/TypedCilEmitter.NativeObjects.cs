@@ -15,14 +15,6 @@ namespace AuroraScript.Compiler.Backend.Emission
     /// </summary>
     internal sealed partial class TypedCilEmitter
     {
-        /// <summary>
-        /// True when argument zero of the method being emitted is the script context.
-        /// </summary>
-        private bool HasContextArgument =>
-            !_directMode ||
-            _function.IsNativeDeclared ||
-            _function.CallableType != null;
-
         private bool TryGetNativeIndexer(Expression receiver, Expression index, out HostNativeObjectDescriptor owner)
         {
             owner = _code.GetNativeObjectType(receiver);
@@ -187,10 +179,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (owner.TryGetMethod(memberName, out var candidate))
                     method = HostExportArgumentFacts.SelectNativeOverload(
                         candidate, call.Arguments, _code.GetExpressionType,
-                        argument => _code.GetNativeObjectType(argument)?.ClrType, HasContextArgument);
+                        argument => _code.GetNativeObjectType(argument)?.ClrType);
                 _code.SetNativeCall(call, method);
             }
-            return method != null && (!method.TakesContext || HasContextArgument);
+            return method != null;
         }
 
         private bool TryGetNativeGetter(
@@ -200,8 +192,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             out HostNativeMethodDescriptor getter)
         {
             owner = _code.GetNativeObjectType(receiver);
-            if (owner == null || !owner.TryGetGetter(memberName, out getter) ||
-                getter.TakesContext && !HasContextArgument)
+            if (owner == null || !owner.TryGetGetter(memberName, out getter))
             {
                 getter = null;
                 return false;
@@ -217,7 +208,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             owner = _code.GetNativeObjectType(expression.Object);
             if (owner == null || !owner.TryGetSetter(memberName, out setter) ||
-                setter.TakesContext && !HasContextArgument || setter.ParameterKinds.Length != 1 ||
+                setter.ParameterKinds.Length != 1 ||
                 !HostExportArgumentFacts.CanPass(
                     setter.ParameterKinds[0],
                     setter.GetScriptParameterType(0),

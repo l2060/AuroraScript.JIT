@@ -59,9 +59,9 @@ namespace Examples
         })
         .WithOptimization(optimization =>
         {
-            optimization.StackTrace = true;
+            optimization.StackTrace = false;
             optimization.ModuleConstInlining = true;
-            optimization.Level = OptimizeOptions.Debug;
+            optimization.Level = OptimizeOptions.Release;
         });
 
 

@@ -44,10 +44,15 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (function.NativeEntryMethod != null)
             {
                 il.Emit(OpCodes.Dup);
+                var delegateType = function.NativeEntry.CallableDelegateType;
                 if (function.Method is DynamicMethod dynamicMethod)
                 {
                     il.Emit(OpCodes.Ldc_I4, session.GetDynamicDelegateId(function, dynamicMethod));
-                    il.Emit(OpCodes.Call, typeof(DynamicMethodRegistry).GetMethod(nameof(DynamicMethodRegistry.ResolveNativeEntry)));
+                    il.Emit(OpCodes.Call, typeof(DynamicMethodRegistry).GetMethod(delegateType != null ? nameof(DynamicMethodRegistry.ResolveNativeTarget) : nameof(DynamicMethodRegistry.ResolveNativeEntry)));
+                }
+                else if (delegateType != null)
+                {
+                    il.Emit(OpCodes.Ldsfld, session.Builder.DefineCachedDelegate((MethodBuilder)function.NativeEntryMethod, delegateType));
                 }
                 else
                 {
@@ -104,8 +109,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 il.Emit(
                     OpCodes.Call,
                     typeof(ClosureFunction).GetMethod(
-                        function.CallableType != null
-                            ? "SetNativeCallableEntry"
+                        delegateType != null
+                            ? nameof(ClosureFunction.SetCachedNativeCallableEntry)
                             : "SetNativeEntry",
                         BindingFlags.Instance |
                         BindingFlags.NonPublic));
@@ -204,26 +209,18 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return;
             }
 
-            il.Emit(OpCodes.Ldnull);
-            il.Emit(OpCodes.Ldftn, function.Method);
-            il.Emit(OpCodes.Newobj, GetDelegateConstructor(function.CallConvention));
+            il.Emit(OpCodes.Ldsfld, session.Builder.DefineCachedDelegate(
+                (MethodBuilder)function.Method, GetDelegateType(function.CallConvention)));
         }
 
-        public static void RegisterDynamicDelegate(int id, DynamicMethod dynamicMethod, FunctionCallConvention convention, MethodInfo nativeEntry = null)
+        public static void RegisterDynamicDelegate(int id, DynamicMethod dynamicMethod, FunctionCallConvention convention, NativeEntry nativeEntry)
         {
-            var del = convention switch
-            {
-                FunctionCallConvention.Fast0 => (Delegate)(ScriptFunctionDelegate0)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate0)),
-                FunctionCallConvention.Fast1 => (ScriptFunctionDelegate1)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate1)),
-                FunctionCallConvention.Fast2 => (ScriptFunctionDelegate2)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate2)),
-                FunctionCallConvention.Fast3 => (ScriptFunctionDelegate3)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate3)),
-                FunctionCallConvention.Fast4 => (ScriptFunctionDelegate4)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate4)),
-                FunctionCallConvention.Fast5 => (ScriptFunctionDelegate5)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate5)),
-                FunctionCallConvention.Fast6 => (ScriptFunctionDelegate6)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate6)),
-                FunctionCallConvention.Fast7 => (ScriptFunctionDelegate7)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate7)),
-                _ => (ScriptFunctionDelegate)dynamicMethod.CreateDelegate(typeof(ScriptFunctionDelegate))
-            };
-            DynamicMethodRegistry.RegisterReserved(id, del, nativeEntry);
+            var del = dynamicMethod.CreateDelegate(GetDelegateType(convention));
+            var delegateType = nativeEntry?.CallableDelegateType;
+            var nativeTarget = delegateType == null ? null
+                : delegateType == typeof(Delegate) ? ClosureFunction.CreateNativeTarget(nativeEntry.Method)
+                : nativeEntry.Method.CreateDelegate(delegateType);
+            DynamicMethodRegistry.RegisterReserved(id, del, nativeEntry?.Method, nativeTarget);
         }
 
         private static MethodInfo GetResolveDelegateMethod(FunctionCallConvention convention)
@@ -240,11 +237,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 FunctionCallConvention.Fast7 => TypedRuntimeMetadata.ResolveClosureDelegate[8],
                 _ => TypedRuntimeMetadata.ResolveClosureDelegate[0]
             };
-        }
-
-        private static ConstructorInfo GetDelegateConstructor(FunctionCallConvention convention)
-        {
-            return GetDelegateType(convention).GetConstructors()[0];
         }
 
         private static Type GetDelegateType(FunctionCallConvention convention)

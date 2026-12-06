@@ -2,7 +2,7 @@
 
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
-		<TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+		<TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<Nullable>disable</Nullable>
 		<LangVersion>preview</LangVersion>
@@ -26,7 +26,6 @@
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<IncludeSymbols>True</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
-		<ApplicationIcon>icon.ico</ApplicationIcon>
 		<AssemblyTitle>AuroraScript</AssemblyTitle>
 		<GenerateDocumentationFile>True</GenerateDocumentationFile>
 		<PackageProjectUrl>https://github.com/l2060/AuroraScript.JIT.git</PackageProjectUrl>
@@ -103,11 +102,7 @@
 	</PropertyGroup>
 
 	<Target Name="_PackHostingGeneratorAnalyzer" DependsOnTargets="ResolveProjectReferences" Condition="$([MSBuild]::ValueOrDefault('$(TargetFrameworks)', '$(TargetFramework)').StartsWith('$(TargetFramework)'))">
-		<MSBuild
-			Projects="$(MSBuildThisFileDirectory)..\language-tools\AuroraScript.Hosting.Generators\AuroraScript.Hosting.Generators.csproj"
-			Targets="GetTargetPath"
-			Properties="Configuration=$(Configuration);TargetFramework=netstandard2.0"
-			RemoveProperties="PublishTrimmed;TrimMode;PublishSingleFile;SelfContained;PublishSelfContained;RuntimeIdentifier;PublishDir;EnableCompressionInSingleFile">
+		<MSBuild Projects="$(MSBuildThisFileDirectory)..\language-tools\AuroraScript.Hosting.Generators\AuroraScript.Hosting.Generators.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=netstandard2.0" RemoveProperties="PublishTrimmed;TrimMode;PublishSingleFile;SelfContained;PublishSelfContained;RuntimeIdentifier;PublishDir;EnableCompressionInSingleFile">
 			<Output TaskParameter="TargetOutputs" ItemName="_HostingGeneratorDll" />
 		</MSBuild>
 		<ItemGroup>

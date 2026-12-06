@@ -21,6 +21,53 @@ using System.Text;
 
 namespace AuroraScript.Compiler.Backend.Emission
 {
+    internal sealed class NativeEntry(MethodInfo method, DirectParameterType[] parameterTypes,
+        StackValueKind returnKind, Type callableDelegateType)
+    {
+        public Type CallableDelegateType { get; } = callableDelegateType;
+        public MethodInfo Method { get; } = method;
+        public DirectParameterType[] ParameterTypes { get; } = parameterTypes;
+        public StackValueKind ReturnKind { get; } = returnKind;
+    }
+
+    internal enum StackValueKind : byte
+    {
+        Void,
+        Datum,
+        Int32,
+        UInt32,
+        Int64,
+        UInt64,
+        Number,
+        NumberInt64,
+        Boolean,
+        String,
+        Object,
+        // Packed wrappers and buffers each occupy a contiguous range.
+        Int32Array,
+        Int8Array,
+        Float32Array,
+        Float64Array,
+        BooleanArray,
+        UInt8Array,
+        Int16Array,
+        UInt16Array,
+        UInt32Array,
+        Int64Array,
+        UInt64Array,
+        Int32Buffer,
+        Int8Buffer,
+        Float32Buffer,
+        Float64Buffer,
+        BooleanBuffer,
+        UInt8Buffer,
+        Int16Buffer,
+        UInt16Buffer,
+        UInt32Buffer,
+        Int64Buffer,
+        UInt64Buffer
+    }
+
     /// <summary>
     /// Emits typed locals and native primitive CIL. Dynamic values are created only
     /// when an expression crosses a dynamic runtime boundary.
@@ -44,7 +91,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         private readonly ModulePlan _module;
         private readonly PreparedMethod[] _methods;
         private readonly PreparedDirectMethod[] _directMethods;
-        private readonly Dictionary<FunctionDeclaration, FunctionPlan> _functionsByDeclaration;
         private readonly Stack<LoopTarget> _breakLabels = new();
         private readonly Stack<LoopTarget> _continueLabels = new();
         private FunctionPlan _function;
@@ -84,15 +130,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             _module = module ?? throw new ArgumentNullException(nameof(module));
             _methods = new PreparedMethod[module.Functions.Count];
             _directMethods = new PreparedDirectMethod[module.Functions.Count];
-            _functionsByDeclaration = new Dictionary<FunctionDeclaration, FunctionPlan>(ReferenceEqualityComparer.Instance);
-            for (var i = 0; i < module.Functions.Count; i++)
-            {
-                var declaration = module.Functions[i].Declaration;
-                if (declaration != null) _functionsByDeclaration[declaration] = module.Functions[i];
-            }
         }
 
-        public void Prepare(bool forceAllExecutable = false)
+        public void Prepare()
         {
             if (_prepared) return;
             _prepared = true;
@@ -107,7 +147,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _session.CompileSession.HostExports,
                 _session.CallableReturns);
             PrepareDirectMethods();
-            var genericCandidates = BuildGenericCandidates();
             for (var i = 0; i < _module.Functions.Count; i++)
             {
                 var function = _module.Functions[i];
@@ -131,15 +170,14 @@ namespace AuroraScript.Compiler.Backend.Emission
                         nativeName + "$typed",
                         typeof(ScriptDatum),
                         s_spanParameters);
-                    EmitNativeDatumShell(shellIl, native, function);
+                    EmitNativeDatumShell(shellIl, native.Entry, function);
                     function.CallConvention = FunctionCallConvention.Span;
                     function.Method = shell;
                     function.DynamicDelegateId = 0;
                     continue;
                 }
-                if (!genericCandidates[function.ModuleIndex]) continue;
-
                 var code = _moduleCode.GetGeneric(function.Id);
+                if (!TypedSubsetValidator.CanEmit(code, directMode: false)) continue;
 
                 var convention = SelectConvention(function);
                 var name = string.IsNullOrEmpty(function.Name)
@@ -163,38 +201,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitDirectMethods();
         }
 
-        private bool[] BuildGenericCandidates()
-        {
-            var candidates = new bool[_methods.Length];
-            Array.Fill(candidates, true);
-
-            var changed = true;
-            while (changed)
-            {
-                changed = false;
-                for (var i = 0; i < _module.Functions.Count; i++)
-                {
-                    var function = _module.Functions[i];
-                    if (!candidates[function.ModuleIndex]) continue;
-                    var code = _moduleCode.GetGeneric(function.Id);
-                    if (TypedSubsetValidator.CanEmit(
-                        code,
-                        id => HasDirectMethod(id) ||
-                            (_module.GetFunctionIndex(id) is var index && index >= 0 && candidates[index]),
-                        directMode: false))
-                    {
-                        continue;
-                    }
-                    candidates[function.ModuleIndex] = false;
-                    changed = true;
-                }
-            }
-            return candidates;
-        }
-
         private void PrepareDirectMethods()
         {
-            var candidates = new bool[_directMethods.Length];
             for (var i = 0; i < _module.Functions.Count; i++)
             {
                 var function = _module.Functions[i];
@@ -206,153 +214,54 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
 
                 var code = _moduleCode.GetDirect(function.Id);
-                var returnsVoid =
-                    (function.IsNativeDeclared ||
-                        function.CallableType != null) &&
-                    TypeReferenceFacts.IsVoid(function.Declaration.ReturnType);
                 if (code == null ||
                     code.ReturnType == FlowValueType.None ||
-                    FlowValueTypeFacts.ContainsPackedArray(code.ReturnType) ||
-                    (HasContextLocal(function) &&
-                        !function.IsNativeDeclared &&
-                        function.CallableType == null) ||
-                    (!returnsVoid &&
-                        !ReturnsOnAllPaths(function.Declaration.Body as Statement)))
+                    (FlowValueTypeFacts.ContainsPackedArray(code.ReturnType) &&
+                        !(function.IsNativeDeclared && FlowValueTypeFacts.IsPackedArray(code.ReturnType))) ||
+                    (function.BodyFallthrough == Fallthrough.Normal &&
+                        !TypeReferenceFacts.IsVoid(function.Declaration.ReturnType)))
                 {
                     continue;
                 }
 
-                candidates[function.ModuleIndex] = true;
-            }
-
-            // Calls form a graph, so validate against the complete candidate set and
-            // monotonically remove functions whose callees cannot use the native ABI.
-            // This also permits recursion without depending on declaration order.
-            var changed = true;
-            while (changed)
-            {
-                changed = false;
-                for (var i = 0; i < _module.Functions.Count; i++)
-                {
-                    var function = _module.Functions[i];
-                    if (!candidates[function.ModuleIndex]) continue;
-                    var code = _moduleCode.GetDirect(function.Id);
-                    var subsetSupported = TypedSubsetValidator.CanEmit(
-                        code,
-                        id => _module.GetFunctionIndex(id) is var index && index >= 0 && candidates[index],
-                        directMode: true,
-                        allowRuntimeBoundaryInDirectMode:
-                            function.IsNativeDeclared ||
-                            function.CallableType != null);
-                    var signatureSupported =
-                        function.IsNativeDeclared ||
-                        function.CallableType != null ||
-                        NativeDirectCallSignatureValidator.CanEmit(
-                            code,
-                            id => _module.GetFunctionIndex(id) is var index && index >= 0 && candidates[index],
-                            id => _moduleCode.GetDirectParameters(id),
-                            _module.HasDefaultParameter);
-                    if (subsetSupported && signatureSupported)
-                    {
-                        continue;
-                    }
-
-                    candidates[function.ModuleIndex] = false;
-                    changed = true;
-                }
-            }
-
-            for (var i = 0; i < _module.Functions.Count; i++)
-            {
-                var function = _module.Functions[i];
-                if (!candidates[function.ModuleIndex]) continue;
-                var code = _moduleCode.GetDirect(function.Id);
-                var parameterTypes = (DirectParameterType[])_moduleCode.GetDirectParameters(function.Id).Clone();
-                for (var parameterIndex = 0; parameterIndex < parameterTypes.Length; parameterIndex++)
-                    parameterTypes[parameterIndex] = WithNativeObjectParameter(
-                        parameterTypes[parameterIndex], function.Declaration.Parameters[parameterIndex]);
-
-                var hasContext =
-                    function.IsNativeDeclared ||
-                    function.CallableType != null;
-                var nativeParameters = new Type[
-                    parameterTypes.Length +
-                    (hasContext ? 1 : 0)];
-                var nativeParameterOffset = hasContext ? 1 : 0;
-                if (hasContext)
-                {
-                    nativeParameters[0] = typeof(ScriptContext);
-                }
+                System.Diagnostics.Debug.Assert(function.IsNativeDeclared || function.CallableType != null || function.IsLambda);
+                if (!TypedSubsetValidator.CanEmit(code, directMode: true)) continue;
+                var callable = function.CallableType == null ? null : GetCallablePlan(function.CallableType, function.CallableTypeModule);
+                var parameterTypes = callable?.ParameterTypes ?? (DirectParameterType[])_moduleCode.GetDirectParameters(function.Id).Clone();
+                var nativeParameters = new Type[parameterTypes.Length + 1];
+                nativeParameters[0] = typeof(ScriptContext);
                 for (var parameterIndex = 0; parameterIndex < parameterTypes.Length; parameterIndex++)
                 {
-                    nativeParameters[parameterIndex + nativeParameterOffset] =
+                    if (callable == null)
+                        parameterTypes[parameterIndex] = WithNativeObjectParameter(
+                            parameterTypes[parameterIndex], function.Declaration.Parameters[parameterIndex]);
+                    nativeParameters[parameterIndex + 1] =
                         GetNativeParameterType(parameterTypes[parameterIndex]);
                 }
 
                 var name = string.IsNullOrEmpty(function.Name)
                     ? "lambda_" + function.Id.Value
                     : function.Name;
-                var returnsVoid =
-                    (function.IsNativeDeclared ||
-                        function.CallableType != null) &&
-                    TypeReferenceFacts.IsVoid(function.Declaration.ReturnType);
+                var resultType = callable?.ReturnType.Type ?? code.ReturnType;
+                var returnsVoid = TypeReferenceFacts.IsVoid(function.Declaration.ReturnType);
                 TypeReferenceFacts.TryGetNativeObject(
                     _session.CompileSession.HostExports,
                     function.Declaration.ReturnType,
                     out var nativeReturn);
-                var returnType = returnsVoid
-                    ? typeof(void)
-                    : nativeReturn != null
-                        ? nativeReturn.ClrType
-                    : code.ReturnType switch
-                    {
-                        FlowValueType.Int32 => typeof(int),
-                        FlowValueType.UInt32 => typeof(uint),
-                        FlowValueType.Int64 => typeof(long),
-                        FlowValueType.UInt64 => typeof(ulong),
-                        FlowValueType.Boolean => typeof(bool),
-                        FlowValueType.Number => typeof(double),
-                        FlowValueType.String => typeof(string),
-                        _ => typeof(ScriptDatum)
-                    };
+                var returnKind = returnsVoid ? StackValueKind.Void
+                    : FlowValueTypeFacts.IsPackedArray(resultType) ? TypedRuntimeMetadata.PackedArray(resultType).BufferKind
+                    : GetCallableReturnKind(new DirectParameterType(resultType, nativeObject: nativeReturn));
+                var returnType = nativeReturn?.ClrType ?? GetStackClrType(returnKind);
                 var native = _session.Builder.DefineMethod(
                     _module.Source.FullPath,
                     name + "$native",
                     returnType,
                     nativeParameters,
                     aggressiveInlining: true);
-                var method = native.Method;
-                _directMethods[function.ModuleIndex] = new PreparedDirectMethod(
-                    method,
-                    native.IL,
-                    code,
-                    parameterTypes,
-                    hasContext,
-                    nativeReturn,
-                    returnsVoid
-                        ? StackValueKind.Void
-                        : nativeReturn != null
-                            ? StackValueKind.Object
-                        : code.ReturnType == FlowValueType.Int32
-                        ? StackValueKind.Int32
-                        : code.ReturnType == FlowValueType.UInt32
-                            ? StackValueKind.UInt32
-                        : code.ReturnType == FlowValueType.Int64
-                            ? StackValueKind.Int64
-                        : code.ReturnType == FlowValueType.UInt64
-                            ? StackValueKind.UInt64
-                        : code.ReturnType == FlowValueType.Boolean
-                            ? StackValueKind.Boolean
-                        : code.ReturnType == FlowValueType.Number
-                            ? StackValueKind.Number
-                        : code.ReturnType == FlowValueType.String
-                            ? StackValueKind.String
-                            : StackValueKind.Datum);
-                if (function.IsNativeDeclared ||
-                    function.CallableType != null)
-                {
-                    function.NativeEntryMethod = method;
-                }
+                var callableDelegateType = callable == null ? null : callable.DelegateType ?? typeof(Delegate);
+                var entry = new NativeEntry(native.Method, parameterTypes, returnKind, callableDelegateType);
+                _directMethods[function.ModuleIndex] = new PreparedDirectMethod(entry, native.IL, code, nativeReturn);
+                if (function.IsNativeDeclared || callable != null) function.NativeEntry = entry;
             }
         }
 
@@ -365,7 +274,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitNativeDatumShell(
             ILGenerator il,
-            PreparedDirectMethod native,
+            NativeEntry native,
             FunctionPlan function)
         {
             il.Emit(OpCodes.Ldarg_0);
@@ -417,36 +326,10 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             il.Emit(OpCodes.Call, native.Method);
-            switch (native.ReturnKind)
-            {
-                case StackValueKind.Void:
-                    il.Emit(OpCodes.Ldsfld, TypedRuntimeMetadata.DatumNull);
-                    break;
-                case StackValueKind.Int32:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt32);
-                    break;
-                case StackValueKind.UInt32:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt32);
-                    break;
-                case StackValueKind.Int64:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt64);
-                    break;
-                case StackValueKind.UInt64:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt64);
-                    break;
-                case StackValueKind.Number:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumber);
-                    break;
-                case StackValueKind.Boolean:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromBoolean);
-                    break;
-                case StackValueKind.String:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromString);
-                    break;
-                case StackValueKind.Object:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
-                    break;
-            }
+            if (native.ReturnKind == StackValueKind.Void)
+                il.Emit(OpCodes.Ldsfld, TypedRuntimeMetadata.DatumNull);
+            else
+                ConvertToDatum(il, native.ReturnKind);
             il.Emit(OpCodes.Ret);
         }
 
@@ -538,8 +421,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                     direct.IL,
                     FunctionCallConvention.Span,
                     directMode: true,
-                    direct.ParameterTypes,
-                    direct.ReturnKind,
+                    direct.Entry.ParameterTypes,
+                    direct.Entry.ReturnKind,
                     direct.NativeReturn,
                     out _);
                 EndModuleStateTracking(i);
@@ -622,17 +505,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             try
             {
                 var body = function.Declaration.Body as Statement;
-                var supportsRuntimeBoundary =
-                    !directMode ||
-                    function.IsNativeDeclared ||
-                    function.CallableType != null;
-                _handlesFinallyReturn = supportsRuntimeBoundary &&
-                    function.HasReturnInFinally;
-                _hasArgumentBufferCleanup = supportsRuntimeBoundary &&
-                    PooledArgumentCallDetector.Contains(
-                        function.Declaration,
-                        CallUsesArgumentBuffer,
-                        ConstructorUsesArgumentBuffer);
+                _handlesFinallyReturn = function.HasReturnInFinally;
+                _hasArgumentBufferCleanup = PooledArgumentCallDetector.Contains(
+                    function.Declaration, CallUsesArgumentBuffer, ConstructorUsesArgumentBuffer);
                 _argumentBuffers = _hasArgumentBufferCleanup
                     ? new List<(LocalBuilder Arguments, LocalBuilder Count)>()
                     : null;
@@ -644,19 +519,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _returnLabel = _il.DefineLabel();
                     if (returnKind != StackValueKind.Void)
                     {
-                        _returnValue = DeclareLocal(returnKind switch
-                        {
-                            StackValueKind.Int32 => typeof(int),
-                            StackValueKind.UInt32 => typeof(uint),
-                            StackValueKind.Int64 => typeof(long),
-                            StackValueKind.UInt64 => typeof(ulong),
-                            StackValueKind.Number => typeof(double),
-                            StackValueKind.Boolean => typeof(bool),
-                            StackValueKind.String => typeof(string),
-                            StackValueKind.Object when nativeReturn != null =>
-                                nativeReturn.ClrType,
-                            _ => typeof(ScriptDatum)
-                        });
+                        _returnValue = DeclareLocal(nativeReturn?.ClrType ?? GetStackClrType(returnKind));
                     }
                 }
                 if (_handlesFinallyReturn)
@@ -681,14 +544,14 @@ namespace AuroraScript.Compiler.Backend.Emission
                 InitializeContextLocals();
                 if (emitBody != null) emitBody();
                 else EmitStatement(body);
-                if (function.Declaration.ReturnType != null && TypedFunctionBuilder.CanCompleteNormally(body))
+                if (function.Declaration.ReturnType != null && function.BodyFallthrough != Fallthrough.Never)
                     EmitReturnValue(null);
                 else if (returnKind is StackValueKind.Int32 or StackValueKind.UInt32 or
                     StackValueKind.Boolean) _il.Emit(OpCodes.Ldc_I4_0);
                 else if (returnKind is StackValueKind.Int64 or StackValueKind.UInt64)
                     _il.Emit(OpCodes.Ldc_I8, 0L);
                 else if (returnKind == StackValueKind.Number) _il.Emit(OpCodes.Ldc_R8, double.NaN);
-                else if (returnKind == StackValueKind.String) _il.Emit(OpCodes.Ldnull);
+                else if (returnKind == StackValueKind.String || IsPackedStackKind(returnKind)) _il.Emit(OpCodes.Ldnull);
                 else if (returnKind == StackValueKind.Object && nativeReturn != null) _il.Emit(OpCodes.Ldnull);
                 else if (returnKind != StackValueKind.Void) EmitNull();
                 if (_usesReturnEpilogue &&
@@ -1051,18 +914,6 @@ namespace AuroraScript.Compiler.Backend.Emission
             throw new NotSupportedException("Unresolved closure upvalue '" + slot.Name + "'.");
         }
 
-        private static bool HasContextLocal(FunctionPlan function)
-        {
-            for (var i = 0; i < function.LocalSlots.Length; i++)
-            {
-                if (function.LocalSlots[i].Declaration is ContextDeclaration)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         private bool IsUntypedContextObjectLocal(int slotIndex)
         {
             if ((uint)slotIndex >= (uint)_function.LocalSlots.Length)
@@ -1083,11 +934,6 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void InitializeContextLocals()
         {
-            if (!HasContextArgument)
-            {
-                return;
-            }
-
             for (var i = 0; i < _function.LocalSlots.Length; i++)
             {
                 var slot = _function.LocalSlots[i];
@@ -1118,35 +964,30 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void InitializeDirectParameters()
         {
-            var parameterIndex = 0;
-            for (var i = 0; i < _function.LocalSlots.Length; i++)
+            for (var parameterIndex = 0; parameterIndex < _function.ParameterCount; parameterIndex++)
             {
-                var slot = _function.LocalSlots[i];
-                if (!slot.IsParameter) continue;
+                var slot = _function.LocalSlots[_function.FirstParameterSlot + parameterIndex];
                 _il.Emit(
                     OpCodes.Ldarg,
-                    parameterIndex +
-                    (_function.IsNativeDeclared ||
-                        _function.CallableType != null
-                            ? 1
-                            : 0));
+                    parameterIndex + 1);
                 var storageType = _locals[slot.Id.Value].LocalType;
                 var argumentType = GetNativeParameterType(
                     _directParameterTypes[parameterIndex]);
-                var declaredType = slot.Declaration is ParameterDeclaration parameter
-                    ? parameter.DeclaredType
-                    : null;
-                if (argumentType == typeof(ScriptDatum) && declaredType != null)
+                if (argumentType == typeof(ScriptDatum))
                 {
-                    EmitDatumBoundary(declaredType, materializeCallable: false);
-                    if (TypeReferenceFacts.TryGetCustomType(_module.Declaration, declaredType, out _))
-                        _shapeProofs[slot.Id.Value] = _lastShapeProof;
+                    if (slot.Declaration is ParameterDeclaration { DeclaredType: null } && typeof(ScriptObject).IsAssignableFrom(storageType))
+                        _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject)).MakeGenericMethod(storageType));
+                    else
+                        ConvertArgumentToLocalStorage(slot.Id);
                 }
-                if (argumentType == typeof(ScriptDatum) && typeof(ScriptObject).IsAssignableFrom(storageType))
-                    _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject))
-                        .MakeGenericMethod(storageType));
+                else if (_function.CallableType != null && argumentType != storageType)
+                {
+                    var incoming = _directParameterTypes[parameterIndex];
+                    var kind = FlowValueTypeFacts.IsPackedArray(incoming.Type)
+                        ? TypedRuntimeMetadata.PackedArray(incoming.Type).BufferKind : GetCallableReturnKind(incoming);
+                    ConvertBoundaryToLocal(slot.Id, kind);
+                }
                 EmitStoreLocalFromStack(slot.Id);
-                parameterIndex++;
             }
         }
 
@@ -1192,11 +1033,9 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void InitializeParameters(FunctionCallConvention convention)
         {
-            var parameterIndex = 0;
-            for (var i = 0; i < _function.LocalSlots.Length; i++)
+            for (var parameterIndex = 0; parameterIndex < _function.ParameterCount; parameterIndex++)
             {
-                var slot = _function.LocalSlots[i];
-                if (!slot.IsParameter) continue;
+                var slot = _function.LocalSlots[_function.FirstParameterSlot + parameterIndex];
 
                 if (convention == FunctionCallConvention.Span)
                 {
@@ -1215,7 +1054,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToBooleanDatum);
                     _il.Emit(OpCodes.Stloc, _parameterBooleans[slot.Id.Value]);
                 }
-                parameterIndex++;
             }
         }
 
@@ -1284,11 +1122,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                         }
                         if (_finallyDepth != 0)
                         {
-                            if (!_handlesFinallyReturn ||
-                                _methodReturnKind is not (StackValueKind.Datum or
-                                    StackValueKind.Void or StackValueKind.String))
+                            if (!_handlesFinallyReturn)
                             {
-                                throw new NotSupportedException("Return from finally requires the generic typed ABI.");
+                                throw new NotSupportedException("Missing return handler for finally.");
                             }
                             if (_methodReturnKind == StackValueKind.Void)
                             {
@@ -1487,7 +1323,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return;
             }
             ConvertToDatum(kind);
-            if (_methodReturnKind == StackValueKind.String)
+            if (_methodNativeReturn != null)
+                _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject))
+                    .MakeGenericMethod(_methodNativeReturn.ClrType));
+            else if (IsPackedStackKind(_methodReturnKind))
+                _il.Emit(OpCodes.Call, GetPackedToStorageMethod(_code.ReturnType, typeof(ScriptDatum)));
+            else if (_methodReturnKind == StackValueKind.String)
                 _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetStringValue)));
         }
 
@@ -1500,6 +1341,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Break);
             }
 #endif
+        }
+
+        private bool CanOmitLocalClosure(List<FunctionCallExpression> sites)
+        {
+            foreach (var call in sites)
+                if (!TryGetNativeCall(call, out _, out _)) return false;
+            return true;
         }
 
         private void EmitVariable(VariableDeclaration variable)
@@ -1518,6 +1366,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             var slot = _code.GetDeclarationSlot(variable);
             if (!slot.IsValid) throw new InvalidOperationException("Unbound local declaration.");
 
+            if (_function.DirectLambdaCalls != null)
+            {
+                var initializer = variable.Initializer;
+                while (initializer is GroupExpression { Expressions.Count: 1 } group) initializer = group.Expression;
+                if (initializer is LambdaExpression literal && _module.TryGetFunction(literal.Function, out var lambda) &&
+                    lambda.LocalInvocationSites is { } sites && CanOmitLocalClosure(sites)) return;
+            }
             var nativeObject = _code.GetLocalNativeObjectType(slot);
             if (nativeObject != null)
             {
@@ -1677,21 +1532,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
                 current = current.Parent;
             }
-            while (scope >= 0)
-            {
-                for (var i = _function.LocalSlots.Length - 1; i >= 0; i--)
-                {
-                    if (_function.LocalSlots[i].ScopeId == scope &&
-                        StringComparer.Ordinal.Equals(_function.LocalSlots[i].Name, name))
-                    {
-                        return _function.LocalSlots[i].Id;
-                    }
-                }
-                scope = (uint)scope < (uint)_function.LocalScopes.Length
-                    ? _function.LocalScopes[scope].ParentId
-                    : -1;
-            }
-            return LocalSlotId.Invalid;
+            return _function.ResolveLocal(name, scope);
         }
 
         private void EmitIf(IfStatement statement)
@@ -2003,11 +1844,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                         return EmitUnary(unary, materializeVoid);
                     case FunctionCallExpression call:
                         ValidateCallBoundary(call);
-                        if (TryGetImportedNativeCall(call, out var imported))
-                        {
-                            return EmitImportedNativeCall(call, imported, materializeVoid);
-                        }
-                        if (TryGetDirectCall(call, out _)) return EmitDirectCall(call, materializeVoid);
+                        if (TryGetNativeCall(call, out var targetFunction, out var entry))
+                            return EmitDirectCall(call, targetFunction, entry, materializeVoid);
                         if (TryEmitCallableCall(
                                 call,
                                 materializeVoid,
@@ -2242,13 +2080,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _il.Emit(
                         OpCodes.Call,
                         GetPackedToStorageMethod(type, typeof(ScriptDatum)));
-                    return GetPackedStorageStackKind(type);
+                    return TypedRuntimeMetadata.PackedArray(type).BufferKind;
                 }
                 _il.Emit(OpCodes.Ldloc, value);
                 _il.Emit(
                     OpCodes.Call,
                     GetPackedToWrapperMethod(type, typeof(ScriptDatum)));
-                return GetPackedStackKind(type);
+                return TypedRuntimeMetadata.PackedArray(type).WrapperKind;
             }
             throw new NotSupportedException("Unsupported check flow type.");
         }
@@ -3341,7 +3179,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             _il.Emit(OpCodes.Ldloc, target);
-            return GetPackedStackKind(arrayType);
+            return TypedRuntimeMetadata.PackedArray(arrayType).WrapperKind;
         }
 
         private void EmitTypedPackedArrayElementStore(FlowValueType arrayType, Expression value)
@@ -3598,29 +3436,14 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private StackValueKind EmitDirectCall(
-            FunctionCallExpression call,
-            bool materializeVoid = true)
+            FunctionCallExpression call, FunctionPlan function, NativeEntry prepared, bool materializeVoid)
         {
-            if (call.Target is not NameExpression target || HasSpread(call.Arguments))
-            {
-                throw new NotSupportedException("Typed indirect call.");
-            }
-
-            var function = _code.GetName(target).DirectFunction;
-            if (!HasDirectMethod(function))
-            {
-                throw new NotSupportedException("Typed direct call target.");
-            }
-
-            RecordModuleStateCall(function);
-            ref var prepared = ref _directMethods[_module.GetFunctionIndex(function)];
+            if (function.Module.Equals(_module.Id))
+                RecordModuleStateCall(function.Id);
             var parameterCount = prepared.ParameterTypes.Length;
             var argumentCount = call.Arguments.Count;
             var commonCount = Math.Min(parameterCount, argumentCount);
-            if (prepared.HasContext)
-            {
-                _il.Emit(OpCodes.Ldarg_0);
-            }
+            _il.Emit(OpCodes.Ldarg_0);
             for (var i = 0; i < commonCount; i++)
             {
                 EmitDirectArgument(call.Arguments[i], prepared.ParameterTypes[i]);
@@ -3629,8 +3452,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             for (var i = commonCount; i < parameterCount; i++)
             {
                 var defaultValue =
-                    prepared.Code.Function.Declaration.Parameters[i]
-                        .Initializer;
+                    function.Declaration.Parameters[i].Initializer;
                 if (defaultValue == null)
                 {
                     // Missing required script arguments are null. A parameter
@@ -3664,141 +3486,50 @@ namespace AuroraScript.Compiler.Backend.Emission
             return prepared.ReturnKind;
         }
 
-        private bool TryGetImportedNativeCall(
-            FunctionCallExpression call,
-            out FunctionPlan target)
+        // Both local and imported calls must use the ABI chosen for the callee,
+        // including coercions and any narrower machine return type.
+        private bool TryGetNativeCall(FunctionCallExpression call, out FunctionPlan function, out NativeEntry entry)
         {
-            // A native entry receives the caller context, so an entry that works
-            // on its own module state would observe this module instead.
-            if (_function.ImportedNativeCalls.TryGetValue(
-                    call,
-                    out target) &&
-                target.NativeEntryMethod != null &&
-                target.NativeEntryModuleStateResolved &&
-                !target.NativeEntryUsesModuleState)
+            entry = null;
+            if (_function.DirectLambdaCalls?.TryGetValue(call, out function) == true)
             {
-                var parameters = target.Declaration.Parameters;
-                for (var i = 0; i < parameters.Count; i++)
+                // A weak lambda may concatenate strings on its ordinary entry. Only select the
+                // numeric specialization when every actual operand is already proven numeric.
+                entry = _directMethods[function.ModuleIndex].Entry;
+                if (entry == null) return false;
+                for (var i = 0; i < call.Arguments.Count; i++)
                 {
-                    var type = TypeReferenceFacts.GetFlowType(
-                        target.Declaration.Parent as ModuleDeclaration,
-                        parameters[i].DeclaredType);
-                    if (!RequiresNativeArgumentProof(type))
-                    {
-                        continue;
-                    }
-                    if (i >= call.Arguments.Count ||
-                        (i < call.Arguments.Count &&
-                        !FlowValueTypeFacts.CanPassNativeArgument(
-                            new DirectParameterType(type),
-                            _code.GetExpressionType(call.Arguments[i]))))
-                    {
-                        if (i >= call.Arguments.Count &&
-                            parameters[i].Initializer != null)
-                        {
-                            continue;
-                        }
-                        target = null;
-                        return false;
-                    }
+                    var actual = _code.GetExpressionType(call.Arguments[i]);
+                    if (!FlowValueTypeFacts.CanPassScalarLambdaArgument(entry.ParameterTypes[i], actual)) return false;
                 }
                 return true;
             }
-
-            target = null;
-            return false;
-        }
-
-        private StackValueKind EmitImportedNativeCall(
-            FunctionCallExpression call,
-            FunctionPlan target,
-            bool materializeVoid = true)
-        {
-            _il.Emit(OpCodes.Ldarg_0);
-            var parameters = target.Declaration.Parameters;
-            var common = Math.Min(
-                parameters.Count,
-                call.Arguments.Count);
-            for (var i = 0; i < common; i++)
+            if (_function.ImportedNativeCalls.TryGetValue(call, out function))
             {
-                var type = TypeReferenceFacts.GetFlowType(
-                    target.Declaration.Parent as ModuleDeclaration,
-                    parameters[i].DeclaredType);
-                EmitDirectArgument(
-                    call.Arguments[i],
-                    WithNativeObjectParameter(new DirectParameterType(
-                        RequiresNativeArgumentProof(type)
-                            ? type
-                            : FlowValueType.Dynamic), parameters[i]));
+                if (!function.NativeEntryModuleStateResolved || function.NativeEntryUsesModuleState)
+                    return false;
+                entry = function.NativeEntry;
             }
-            for (var i = common; i < parameters.Count; i++)
+            else if (call.Target is NameExpression name && !HasSpread(call.Arguments))
             {
-                var type = TypeReferenceFacts.GetFlowType(
-                    target.Declaration.Parent as ModuleDeclaration,
-                    parameters[i].DeclaredType);
-                if (parameters[i].Initializer == null)
+                var index = _module.GetFunctionIndex(_code.GetName(name).DirectFunction);
+                if (index < 0) return false;
+                function = _module.Functions[index];
+                entry = _directMethods[index].Entry;
+            }
+            if (entry == null) return false;
+            for (var i = 0; i < entry.ParameterTypes.Length; i++)
+            {
+                var parameter = entry.ParameterTypes[i];
+                if (!FlowValueTypeFacts.IsNativeDirectParameter(parameter)) continue;
+                if (i >= call.Arguments.Count)
                 {
-                    EmitNull();
-                    var missing = WithNativeObjectParameter(new DirectParameterType(type), parameters[i]);
-                    if (missing.NativeObject != null) EmitDatumToNativeParameter(_il, missing);
+                    if (function.Declaration.Parameters[i].Initializer == null) return false;
                 }
-                else
-                {
-                    EmitDirectArgument(
-                        parameters[i].Initializer,
-                        WithNativeObjectParameter(new DirectParameterType(
-                            RequiresNativeArgumentProof(type)
-                                ? type
-                                : FlowValueType.Dynamic), parameters[i]));
-                }
+                else if (!FlowValueTypeFacts.CanPassNativeArgument(parameter, _code.GetExpressionType(call.Arguments[i])))
+                    return false;
             }
-            for (var i = parameters.Count;
-                i < call.Arguments.Count;
-                i++)
-            {
-                EmitExpressionDiscarded(call.Arguments[i]);
-            }
-
-            _il.Emit(OpCodes.Call, target.NativeEntryMethod);
-            if (TypeReferenceFacts.IsVoid(target.Declaration.ReturnType))
-            {
-                if (materializeVoid)
-                {
-                    EmitNull();
-                    return StackValueKind.Datum;
-                }
-                return StackValueKind.Void;
-            }
-            if (TypeReferenceFacts.TryGetNativeObject(
-                _session.CompileSession.HostExports,
-                target.Declaration.ReturnType,
-                out _))
-            {
-                return StackValueKind.Object;
-            }
-            var returnType = TypeReferenceFacts.GetFlowType(
-                target.Declaration.Parent as ModuleDeclaration,
-                target.Declaration.ReturnType);
-            return returnType switch
-            {
-                FlowValueType.Int32 => StackValueKind.Int32,
-                FlowValueType.UInt32 => StackValueKind.UInt32,
-                FlowValueType.Int64 => StackValueKind.Int64,
-                FlowValueType.UInt64 => StackValueKind.UInt64,
-                FlowValueType.Number => StackValueKind.Number,
-                FlowValueType.Boolean => StackValueKind.Boolean,
-                FlowValueType.String => StackValueKind.String,
-                _ => StackValueKind.Datum
-            };
-        }
-
-        private static bool RequiresNativeArgumentProof(
-            FlowValueType type)
-        {
-            return FlowValueTypeFacts.IsNumeric(type) ||
-                type == FlowValueType.Boolean ||
-                type == FlowValueType.String ||
-                FlowValueTypeFacts.IsPackedArray(type);
+            return true;
         }
 
         private void EmitDirectArgument(
@@ -3889,47 +3620,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private bool TryGetDirectCall(FunctionCallExpression call, out FunctionId function)
-        {
-            if (call?.Target is NameExpression target && !HasSpread(call.Arguments))
-            {
-                function = _code.GetName(target).DirectFunction;
-                return HasDirectMethod(function) && CanUseNativeDirectSignature(call, function);
-            }
-            function = FunctionId.Invalid;
-            return false;
-        }
-
-        private bool CanUseNativeDirectSignature(FunctionCallExpression call, FunctionId function)
-        {
-            ref var prepared = ref _directMethods[_module.GetFunctionIndex(function)];
-            for (var i = 0; i < prepared.ParameterTypes.Length; i++)
-            {
-                if (FlowValueTypeFacts.IsNativeDirectParameter(prepared.ParameterTypes[i]) &&
-                    (i >= call.Arguments.Count ||
-                        !FlowValueTypeFacts.CanPassNativeArgument(
-                            prepared.ParameterTypes[i],
-                            _code.GetExpressionType(call.Arguments[i]))))
-                {
-                    if (i >= call.Arguments.Count &&
-                        prepared.Code.Function.Declaration.Parameters[i]
-                            .Initializer != null)
-                    {
-                        continue;
-                    }
-                    return false;
-                }
-            }
-            return true;
-        }
-
         private bool CallUsesArgumentBuffer(FunctionCallExpression call)
         {
             var target = call.Target;
             while (target is GroupExpression group) target = group.Expression;
             if (target is GetElementExpression) return HasSpread(call.Arguments) || call.Arguments.Count > 7;
-            if (TryGetImportedNativeCall(call, out _) ||
-                TryGetDirectCall(call, out _))
+            if (TryGetNativeCall(call, out _, out _))
             {
                 return false;
             }
@@ -4146,7 +3842,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             var valueBinding = GetNativeValueCall(call, receiver, name);
-            if (valueBinding != null && (!valueBinding.TakesContext || HasContextArgument))
+            if (valueBinding != null)
             {
                 if (_code.GetExpressionType(call) == FlowValueType.Int32 && _code.IsIntegerNumber(call) &&
                     valueBinding.Method.DeclaringType == typeof(StringValue) && valueBinding.Method.Name == nameof(StringValue.CharCodeAtCore))
@@ -4267,7 +3963,6 @@ namespace AuroraScript.Compiler.Backend.Emission
             return call?.Target is NameExpression name && _code.GetName(name).IsUnshadowedGlobal &&
                 _session.CompileSession.HostExports.TryGetValueFactory(_code.GetName(name).Name, out factory) &&
                 (constructing || ScriptType.IsPrimitiveConversion(factory.Method.DeclaringType)) &&
-                (!factory.TakesContext || HasContextArgument) &&
                 CanBindNativeArguments(call, factory.ParameterKinds, factory.RequiredScriptParameterCount,
                     factory.Method.GetParameters(), factory.TakesContext ? 1 : 0,
                     factory.UseDynamicForExtraArguments);
@@ -4604,7 +4299,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void EmitFunctionDeclaration(FunctionDeclaration declaration)
         {
             if (declaration == null || declaration.Flags == FunctionFlags.Declare) return;
-            if (!_functionsByDeclaration.TryGetValue(declaration, out var function) ||
+            if (!_module.TryGetFunction(declaration, out var function) ||
                 !ClosureMaterializer.CanMaterialize(function, requireName: false))
             {
                 throw new NotSupportedException("Nested function is not materialized.");
@@ -4619,7 +4314,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private StackValueKind EmitLambda(LambdaExpression expression)
         {
             if (expression?.Function == null ||
-                !_functionsByDeclaration.TryGetValue(expression.Function, out var function) ||
+                !_module.TryGetFunction(expression.Function, out var function) ||
                 !ClosureMaterializer.CanMaterialize(function, requireName: false))
             {
                 throw new NotSupportedException("Lambda is not materialized.");
@@ -4784,17 +4479,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 FlowValueType.Number => _code.UsesWideIntegerStorage(slot) ? StackValueKind.NumberInt64 : StackValueKind.Number,
                 FlowValueType.Boolean => StackValueKind.Boolean,
                 FlowValueType.String => StackValueKind.String,
-                FlowValueType.Int32Array => GetPackedLocalStackKind(FlowValueType.Int32Array),
-                FlowValueType.Int8Array => GetPackedLocalStackKind(FlowValueType.Int8Array),
-                FlowValueType.Float32Array => GetPackedLocalStackKind(FlowValueType.Float32Array),
-                FlowValueType.Float64Array => GetPackedLocalStackKind(FlowValueType.Float64Array),
-                FlowValueType.BooleanArray => GetPackedLocalStackKind(FlowValueType.BooleanArray),
-                FlowValueType.UInt8Array => GetPackedLocalStackKind(FlowValueType.UInt8Array),
-                FlowValueType.Int16Array => GetPackedLocalStackKind(FlowValueType.Int16Array),
-                FlowValueType.UInt16Array => GetPackedLocalStackKind(FlowValueType.UInt16Array),
-                FlowValueType.UInt32Array => GetPackedLocalStackKind(FlowValueType.UInt32Array),
-                FlowValueType.Int64Array => GetPackedLocalStackKind(FlowValueType.Int64Array),
-                FlowValueType.UInt64Array => GetPackedLocalStackKind(FlowValueType.UInt64Array),
+                var packed when FlowValueTypeFacts.IsPackedArray(packed) => GetPackedLocalStackKind(packed),
                 _ => StackValueKind.Datum,
             };
         }
@@ -5162,7 +4847,15 @@ namespace AuroraScript.Compiler.Backend.Emission
             // Native strings, ScriptArray/packed wrappers, and direct packed
             // buffers are managed references. Comparing those references with
             // null preserves ScriptDatum equality without boxing both operands.
-            EmitExpression(reference);
+            if (leftType == FlowValueType.Null) EmitKnownNullEffects(binary.Left);
+            var kind = EmitExpression(reference);
+            if (rightType == FlowValueType.Null) EmitKnownNullEffects(binary.Right);
+            if (kind == StackValueKind.Datum)
+            {
+                EmitNull();
+                _il.Emit(OpCodes.Call, GetComparison(binary.Operator));
+                return true;
+            }
             _il.Emit(OpCodes.Ldnull);
             _il.Emit(OpCodes.Ceq);
             if (binary.Operator == Operator.NotEqual)
@@ -6997,9 +6690,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             var kind = EmitExpression(expression);
-            if (kind == GetPackedStackKind(expectedType)) return;
+            if (kind == TypedRuntimeMetadata.PackedArray(expectedType).WrapperKind) return;
 
-            if (kind != StackValueKind.Object && !IsPackedStackKind(kind))
+            if (kind != StackValueKind.Object)
             {
                 ConvertToDatum(kind);
                 _il.Emit(
@@ -7027,19 +6720,26 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Castclass, typeof(ScriptObject));
         }
 
+        private void EmitKnownNullEffects(Expression expression)
+        {
+            if (expression is not LiteralExpression { Token: NullToken })
+                EmitExpressionDiscarded(expression);
+        }
+
         private void EmitPackedArrayStorage(Expression expression, FlowValueType expectedType)
         {
             if (_code.GetExpressionType(expression) == FlowValueType.Null)
             {
+                EmitKnownNullEffects(expression);
                 _il.Emit(OpCodes.Ldnull);
                 return;
             }
             var kind = EmitExpression(expression);
-            if (kind == GetPackedStorageStackKind(expectedType))
+            if (kind == TypedRuntimeMetadata.PackedArray(expectedType).BufferKind)
             {
                 return;
             }
-            if (kind == GetPackedStackKind(expectedType))
+            if (kind == TypedRuntimeMetadata.PackedArray(expectedType).WrapperKind)
             {
                 _il.Emit(
                     OpCodes.Call,
@@ -7077,84 +6777,44 @@ namespace AuroraScript.Compiler.Backend.Emission
                     TypedRuntimeMetadata.PackedArray(expectedType).Items.DeclaringType));
         }
 
-        private void ConvertToDatum(StackValueKind kind)
+        private void ConvertToDatum(StackValueKind kind) => ConvertToDatum(_il, kind);
+
+        private static void ConvertToDatum(ILGenerator il, StackValueKind kind)
         {
             switch (kind)
             {
                 case StackValueKind.Datum:
                     return;
                 case StackValueKind.Int32:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt32);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt32);
                     return;
                 case StackValueKind.UInt32:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt32);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt32);
                     return;
                 case StackValueKind.Int64:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt64);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt64);
                     return;
                 case StackValueKind.UInt64:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt64);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt64);
                     return;
                 case StackValueKind.NumberInt64:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumberInt64);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumberInt64);
                     return;
                 case StackValueKind.Number:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumber);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumber);
                     return;
                 case StackValueKind.Boolean:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromBoolean);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromBoolean);
                     return;
                 case StackValueKind.String:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromString);
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromString);
                     return;
                 case StackValueKind.Object:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
+                case >= StackValueKind.Int32Array and <= StackValueKind.UInt64Array:
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
                     return;
-                case StackValueKind.Int32Array:
-                case StackValueKind.Int8Array:
-                case StackValueKind.Float32Array:
-                case StackValueKind.Float64Array:
-                case StackValueKind.BooleanArray:
-                case StackValueKind.UInt8Array:
-                case StackValueKind.Int16Array:
-                case StackValueKind.UInt16Array:
-                case StackValueKind.UInt32Array:
-                case StackValueKind.Int64Array:
-                case StackValueKind.UInt64Array:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
-                    return;
-                case StackValueKind.Int32Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.Int32Array));
-                    return;
-                case StackValueKind.Int8Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.Int8Array));
-                    return;
-                case StackValueKind.Float32Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.Float32Array));
-                    return;
-                case StackValueKind.Float64Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.Float64Array));
-                    return;
-                case StackValueKind.BooleanBuffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.BooleanArray));
-                    return;
-                case StackValueKind.UInt8Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.UInt8Array));
-                    return;
-                case StackValueKind.Int16Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.Int16Array));
-                    return;
-                case StackValueKind.UInt16Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.UInt16Array));
-                    return;
-                case StackValueKind.UInt32Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.UInt32Array));
-                    return;
-                case StackValueKind.Int64Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.Int64Array));
-                    return;
-                case StackValueKind.UInt64Buffer:
-                    _il.Emit(OpCodes.Call, GetPackedFromStorageMethod(FlowValueType.UInt64Array));
+                case >= StackValueKind.Int32Buffer and <= StackValueKind.UInt64Buffer:
+                    il.Emit(OpCodes.Call, GetPackedFromStorageMethod(TypedRuntimeMetadata.PackedArray(kind).Type));
                     return;
             }
         }
@@ -7638,32 +7298,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitBooleanNot();
                     return;
                 case StackValueKind.Object:
+                case >= StackValueKind.Int32Array and <= StackValueKind.UInt64Array:
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToBooleanObject);
                     return;
-                case StackValueKind.Int32Array:
-                case StackValueKind.Int8Array:
-                case StackValueKind.Float32Array:
-                case StackValueKind.Float64Array:
-                case StackValueKind.BooleanArray:
-                case StackValueKind.UInt8Array:
-                case StackValueKind.Int16Array:
-                case StackValueKind.UInt16Array:
-                case StackValueKind.UInt32Array:
-                case StackValueKind.Int64Array:
-                case StackValueKind.UInt64Array:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToBooleanObject);
-                    return;
-                case StackValueKind.Int32Buffer:
-                case StackValueKind.Int8Buffer:
-                case StackValueKind.Float32Buffer:
-                case StackValueKind.Float64Buffer:
-                case StackValueKind.BooleanBuffer:
-                case StackValueKind.UInt8Buffer:
-                case StackValueKind.Int16Buffer:
-                case StackValueKind.UInt16Buffer:
-                case StackValueKind.UInt32Buffer:
-                case StackValueKind.Int64Buffer:
-                case StackValueKind.UInt64Buffer:
+                case >= StackValueKind.Int32Buffer and <= StackValueKind.UInt64Buffer:
                     _il.Emit(OpCodes.Ldnull);
                     _il.Emit(OpCodes.Ceq);
                     EmitBooleanNot();
@@ -7674,75 +7312,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private static bool IsPackedStackKind(StackValueKind kind)
-        {
-            return kind is StackValueKind.Int32Array or
-                StackValueKind.Int8Array or
-                StackValueKind.Float32Array or
-                StackValueKind.Float64Array or
-                StackValueKind.BooleanArray or
-                StackValueKind.UInt8Array or
-                StackValueKind.Int16Array or
-                StackValueKind.UInt16Array or
-                StackValueKind.UInt32Array or
-                StackValueKind.Int64Array or
-                StackValueKind.UInt64Array or
-                StackValueKind.Int32Buffer or
-                StackValueKind.Int8Buffer or
-                StackValueKind.Float32Buffer or
-                StackValueKind.Float64Buffer or
-                StackValueKind.BooleanBuffer or
-                StackValueKind.UInt8Buffer or
-                StackValueKind.Int16Buffer or
-                StackValueKind.UInt16Buffer or
-                StackValueKind.UInt32Buffer or
-                StackValueKind.Int64Buffer or
-                StackValueKind.UInt64Buffer;
-        }
-
-        private static StackValueKind GetPackedStackKind(FlowValueType type)
-        {
-            return type switch
-            {
-                FlowValueType.Int32Array => StackValueKind.Int32Array,
-                FlowValueType.Int8Array => StackValueKind.Int8Array,
-                FlowValueType.Float32Array => StackValueKind.Float32Array,
-                FlowValueType.Float64Array => StackValueKind.Float64Array,
-                FlowValueType.BooleanArray => StackValueKind.BooleanArray,
-                FlowValueType.UInt8Array => StackValueKind.UInt8Array,
-                FlowValueType.Int16Array => StackValueKind.Int16Array,
-                FlowValueType.UInt16Array => StackValueKind.UInt16Array,
-                FlowValueType.UInt32Array => StackValueKind.UInt32Array,
-                FlowValueType.Int64Array => StackValueKind.Int64Array,
-                FlowValueType.UInt64Array => StackValueKind.UInt64Array,
-                _ => throw new ArgumentOutOfRangeException(nameof(type))
-            };
-        }
-
-        private static StackValueKind GetPackedStorageStackKind(FlowValueType type)
-        {
-            return type switch
-            {
-                FlowValueType.Int32Array => StackValueKind.Int32Buffer,
-                FlowValueType.Int8Array => StackValueKind.Int8Buffer,
-                FlowValueType.Float32Array => StackValueKind.Float32Buffer,
-                FlowValueType.Float64Array => StackValueKind.Float64Buffer,
-                FlowValueType.BooleanArray => StackValueKind.BooleanBuffer,
-                FlowValueType.UInt8Array => StackValueKind.UInt8Buffer,
-                FlowValueType.Int16Array => StackValueKind.Int16Buffer,
-                FlowValueType.UInt16Array => StackValueKind.UInt16Buffer,
-                FlowValueType.UInt32Array => StackValueKind.UInt32Buffer,
-                FlowValueType.Int64Array => StackValueKind.Int64Buffer,
-                FlowValueType.UInt64Array => StackValueKind.UInt64Buffer,
-                _ => throw new ArgumentOutOfRangeException(nameof(type))
-            };
-        }
+        private static bool IsPackedStackKind(StackValueKind kind) =>
+            kind is >= StackValueKind.Int32Array and <= StackValueKind.UInt64Buffer;
 
         private StackValueKind GetPackedLocalStackKind(FlowValueType type)
         {
-            return _directMode
-                ? GetPackedStorageStackKind(type)
-                : GetPackedStackKind(type);
+            var info = TypedRuntimeMetadata.PackedArray(type);
+            return _directMode ? info.BufferKind : info.WrapperKind;
         }
 
         private Type GetPackedLocalClrType(FlowValueType type)
@@ -7777,6 +7353,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             return kind switch
             {
+                StackValueKind.Void => typeof(void),
                 StackValueKind.Datum => typeof(ScriptDatum),
                 StackValueKind.Int32 => typeof(int),
                 StackValueKind.UInt32 => typeof(uint),
@@ -7787,28 +7364,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 StackValueKind.Boolean => typeof(bool),
                 StackValueKind.String => typeof(string),
                 StackValueKind.Object => typeof(ScriptObject),
-                StackValueKind.Int32Array => typeof(ScriptInt32Array),
-                StackValueKind.Int8Array => typeof(ScriptInt8Array),
-                StackValueKind.Float32Array => typeof(ScriptFloat32Array),
-                StackValueKind.Float64Array => typeof(ScriptFloat64Array),
-                StackValueKind.BooleanArray => typeof(ScriptBooleanArray),
-                StackValueKind.UInt8Array => typeof(ScriptUInt8Array),
-                StackValueKind.Int16Array => typeof(ScriptInt16Array),
-                StackValueKind.UInt16Array => typeof(ScriptUInt16Array),
-                StackValueKind.UInt32Array => typeof(ScriptUInt32Array),
-                StackValueKind.Int64Array => typeof(ScriptInt64Array),
-                StackValueKind.UInt64Array => typeof(ScriptUInt64Array),
-                StackValueKind.Int32Buffer => typeof(int[]),
-                StackValueKind.Int8Buffer => typeof(sbyte[]),
-                StackValueKind.Float32Buffer => typeof(float[]),
-                StackValueKind.Float64Buffer => typeof(double[]),
-                StackValueKind.BooleanBuffer => typeof(bool[]),
-                StackValueKind.UInt8Buffer => typeof(byte[]),
-                StackValueKind.Int16Buffer => typeof(short[]),
-                StackValueKind.UInt16Buffer => typeof(ushort[]),
-                StackValueKind.UInt32Buffer => typeof(uint[]),
-                StackValueKind.Int64Buffer => typeof(long[]),
-                StackValueKind.UInt64Buffer => typeof(ulong[]),
+                >= StackValueKind.Int32Array and <= StackValueKind.UInt64Array => TypedRuntimeMetadata.PackedArray(kind).Items.DeclaringType,
+                >= StackValueKind.Int32Buffer and <= StackValueKind.UInt64Buffer => TypedRuntimeMetadata.PackedArray(kind).Items.FieldType,
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
         }
@@ -7973,19 +7530,9 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             return function.IsDirectCallCandidate &&
                 !function.HasDefaultParameters && !function.HasRestParameter &&
-                GetParameterCount(function) <= 7
-                    ? GetFastConvention(GetParameterCount(function))
+                function.ParameterCount <= 7
+                    ? GetFastConvention(function.ParameterCount)
                     : FunctionCallConvention.Span;
-        }
-
-        private static int GetParameterCount(FunctionPlan function)
-        {
-            var count = 0;
-            for (var i = 0; i < function.LocalSlots.Length; i++)
-            {
-                if (function.LocalSlots[i].IsParameter) count++;
-            }
-            return count;
         }
 
         private static Type[] GetParameterTypes(FunctionCallConvention convention)
@@ -8042,7 +7589,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             builder.Append(convention == FunctionCallConvention.Span ? "span" : "fast");
             builder.Append(";arity=");
             builder.Append(convention == FunctionCallConvention.Span
-                ? GetParameterCount(function)
+                ? function.ParameterCount
                 : GetFastArity(convention));
 
             var parameterIndex = 0;
@@ -8153,28 +7700,6 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private static bool ReturnsOnAllPaths(Statement statement)
-        {
-            switch (statement)
-            {
-                case ReturnStatement:
-                case ThrowStatement:
-                    return true;
-                case BlockStatement block:
-                    for (var i = 0; i < block.Statements.Count; i++)
-                    {
-                        if (ReturnsOnAllPaths(block.Statements[i])) return true;
-                    }
-                    return false;
-                case IfStatement @if:
-                    return @if.Else != null &&
-                        ReturnsOnAllPaths(@if.Body) &&
-                        ReturnsOnAllPaths(@if.Else);
-                default:
-                    return false;
-            }
-        }
-
         private static void EmitInt32(int value, ILGenerator il)
         {
             il.Emit(OpCodes.Ldc_I4, value);
@@ -8183,43 +7708,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void EmitInt32(int value)
         {
             EmitInt32(value, _il);
-        }
-
-        private enum StackValueKind : byte
-        {
-            Void,
-            Datum,
-            Int32,
-            UInt32,
-            Int64,
-            UInt64,
-            Number,
-            NumberInt64,
-            Boolean,
-            String,
-            Object,
-            Int32Array,
-            Int8Array,
-            Float32Array,
-            Float64Array,
-            BooleanArray,
-            UInt8Array,
-            Int16Array,
-            UInt16Array,
-            UInt32Array,
-            Int64Array,
-            UInt64Array,
-            Int32Buffer,
-            Int8Buffer,
-            Float32Buffer,
-            Float64Buffer,
-            BooleanBuffer,
-            UInt8Buffer,
-            Int16Buffer,
-            UInt16Buffer,
-            UInt32Buffer,
-            Int64Buffer,
-            UInt64Buffer
         }
 
         private readonly struct LoopTarget
@@ -8317,7 +7805,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     var function = _code.GetName(target).DirectFunction;
                     if (_module.GetFunctionIndex(function) is var index && index >= 0)
                     {
-                        var parameters = _directMethods[_module.GetFunctionIndex(function)].ParameterTypes;
+                        var parameters = _directMethods[index].Entry?.ParameterTypes;
                         if (parameters != null)
                         {
                             var count = Math.Min(call.Arguments.Count, parameters.Length);
@@ -8440,183 +7928,24 @@ namespace AuroraScript.Compiler.Backend.Emission
             public bool IsDefined => Method != null;
         }
 
-        private struct PreparedDirectMethod
+        private struct PreparedDirectMethod(NativeEntry entry, ILGenerator il, TypedFunctionCode code,
+            HostNativeObjectDescriptor nativeReturn)
         {
-            public PreparedDirectMethod(
-                MethodInfo method,
-                ILGenerator il,
-                TypedFunctionCode code,
-                DirectParameterType[] parameterTypes,
-                bool hasContext,
-                HostNativeObjectDescriptor nativeReturn,
-                StackValueKind returnKind)
-            {
-                Method = method;
-                IL = il;
-                Code = code;
-                ParameterTypes = parameterTypes;
-                HasContext = hasContext;
-                NativeReturn = nativeReturn;
-                ReturnKind = returnKind;
-                Emitted = false;
-            }
-
-            public MethodInfo Method;
-            public ILGenerator IL;
-            public TypedFunctionCode Code;
-            public DirectParameterType[] ParameterTypes;
-            public bool HasContext;
-            public HostNativeObjectDescriptor NativeReturn;
-            public StackValueKind ReturnKind;
+            public readonly NativeEntry Entry = entry;
+            public readonly ILGenerator IL = il;
+            public readonly TypedFunctionCode Code = code;
+            public readonly HostNativeObjectDescriptor NativeReturn = nativeReturn;
             public bool Emitted;
-            public bool IsDefined => Method != null;
-        }
-
-        private static class NativeDirectCallSignatureValidator
-        {
-            public static bool CanEmit(
-                TypedFunctionCode code,
-                Func<FunctionId, bool> canDirectCall,
-                Func<FunctionId, DirectParameterType[]> getParameterTypes,
-                Func<FunctionId, int, bool> hasDefaultParameter)
-            {
-                var visitor = new Visitor(
-                    code,
-                    canDirectCall,
-                    getParameterTypes,
-                    hasDefaultParameter);
-                visitor.VisitRoot(code.Function.Declaration?.Body);
-                return visitor.Valid;
-            }
-
-            private struct Visitor : IAstChildVisitor
-            {
-                private readonly TypedFunctionCode _code;
-                private readonly Func<FunctionId, bool> _canDirectCall;
-                private readonly Func<FunctionId, DirectParameterType[]> _getParameterTypes;
-                private readonly Func<FunctionId, int, bool> _hasDefaultParameter;
-
-                public Visitor(
-                    TypedFunctionCode code,
-                    Func<FunctionId, bool> canDirectCall,
-                    Func<FunctionId, DirectParameterType[]> getParameterTypes,
-                    Func<FunctionId, int, bool> hasDefaultParameter)
-                {
-                    _code = code;
-                    _canDirectCall = canDirectCall;
-                    _getParameterTypes = getParameterTypes;
-                    _hasDefaultParameter = hasDefaultParameter;
-                    Valid = true;
-                }
-
-                public bool Valid;
-
-                public void VisitRoot(AstNode node)
-                {
-                    VisitNode(node, isRoot: true);
-                }
-
-                public void Visit(AstNode node)
-                {
-                    VisitNode(node, isRoot: false);
-                }
-
-                private void VisitNode(AstNode node, bool isRoot)
-                {
-                    if (!Valid || node == null)
-                    {
-                        return;
-                    }
-                    if (!isRoot && node is FunctionDeclaration or LambdaExpression)
-                    {
-                        return;
-                    }
-
-                    if (node is BinaryExpression binary &&
-                        (FlowValueTypeFacts.IsPackedArray(_code.GetExpressionType(binary.Left)) ||
-                            FlowValueTypeFacts.IsPackedArray(_code.GetExpressionType(binary.Right))) &&
-                        !IsPackedNullComparison(binary))
-                    {
-                        Valid = false;
-                        return;
-                    }
-                    if (node is UnaryExpression unary &&
-                        unary.Operator != Operator.LogicalNot &&
-                        FlowValueTypeFacts.IsPackedArray(_code.GetExpressionType(unary.Expression)))
-                    {
-                        Valid = false;
-                        return;
-                    }
-
-                    if (node is FunctionCallExpression call)
-                    {
-                        if (call.Parent is NewExpression packedNew &&
-                            FlowValueTypeFacts.IsPackedArray(_code.GetExpressionType(packedNew)))
-                        {
-                            AstTraversal.VisitChildren(node, ref this);
-                            return;
-                        }
-
-                        if (HasSpread(call.Arguments) || call.Target is not NameExpression target)
-                        {
-                            Valid = false;
-                            return;
-                        }
-
-                        var function = _code.GetName(target).DirectFunction;
-                        var parameters = _canDirectCall(function)
-                            ? _getParameterTypes(function)
-                            : null;
-                        if (parameters == null)
-                        {
-                            Valid = false;
-                            return;
-                        }
-
-                        for (var i = 0; i < parameters.Length; i++)
-                        {
-                            if (FlowValueTypeFacts.IsNativeDirectParameter(parameters[i]) &&
-                                (i >= call.Arguments.Count ||
-                                    !FlowValueTypeFacts.CanPassNativeArgument(
-                                        parameters[i],
-                                        _code.GetExpressionType(call.Arguments[i]))))
-                            {
-                                if (i >= call.Arguments.Count &&
-                                    _hasDefaultParameter(function, i))
-                                {
-                                    continue;
-                                }
-                                Valid = false;
-                                return;
-                            }
-                        }
-                    }
-
-                    AstTraversal.VisitChildren(node, ref this);
-                }
-
-                private bool IsPackedNullComparison(BinaryExpression binary)
-                {
-                    if (binary.Operator != Operator.Equal &&
-                        binary.Operator != Operator.NotEqual)
-                    {
-                        return false;
-                    }
-                    return _code.GetExpressionType(binary.Left) == FlowValueType.Null ||
-                        _code.GetExpressionType(binary.Right) == FlowValueType.Null;
-                }
-            }
+            public readonly bool IsDefined => Entry != null;
         }
 
         private static class TypedSubsetValidator
         {
             public static bool CanEmit(
                 TypedFunctionCode code,
-                Func<FunctionId, bool> canDirectCall,
-                bool directMode,
-                bool allowRuntimeBoundaryInDirectMode = false)
+                bool directMode)
             {
-                if (code == null || canDirectCall == null) return false;
+                if (code == null) return false;
                 var function = code.Function;
                 if (function?.Declaration?.Body is not Statement body)
                 {
@@ -8634,24 +7963,18 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     if (!CanEmitExpression(
                         code,
-                        function.Declaration.Parameters[i].Initializer,
-                        canDirectCall,
-                        !directMode || allowRuntimeBoundaryInDirectMode)) return false;
+                        function.Declaration.Parameters[i].Initializer)) return false;
                 }
                 return CanEmitStatement(
                     code,
                     body,
-                    loopDepth: 0,
-                    canDirectCall,
-                    !directMode || allowRuntimeBoundaryInDirectMode);
+                    loopDepth: 0);
             }
 
             private static bool CanEmitStatement(
                 TypedFunctionCode code,
                 Statement statement,
-                int loopDepth,
-                Func<FunctionId, bool> canDirectCall,
-                bool allowRuntimeBoundary)
+                int loopDepth)
             {
                 switch (statement)
                 {
@@ -8660,27 +7983,24 @@ namespace AuroraScript.Compiler.Backend.Emission
                     case BlockStatement block:
                         for (var i = 0; i < block.Functions.Count; i++)
                         {
-                            if (!CanEmitStatement(code, block.Functions[i], loopDepth, canDirectCall, allowRuntimeBoundary)) return false;
+                            if (!CanEmitStatement(code, block.Functions[i], loopDepth)) return false;
                         }
                         for (var i = 0; i < block.Statements.Count; i++)
                         {
-                            if (!CanEmitStatement(code, block.Statements[i], loopDepth, canDirectCall, allowRuntimeBoundary)) return false;
+                            if (!CanEmitStatement(code, block.Statements[i], loopDepth)) return false;
                         }
                         return true;
                     case FunctionDeclaration functionDeclaration:
-                        return allowRuntimeBoundary && functionDeclaration.Flags != FunctionFlags.Declare
-                            ? functionDeclaration.Body != null
-                            : true;
+                        return functionDeclaration.Flags == FunctionFlags.Declare || functionDeclaration.Body != null;
                     case VariableDeclaration variable:
                         if (variable.IsDeclare) return true;
-                        if (!CanEmitExpression(code, variable.Initializer, canDirectCall, allowRuntimeBoundary)) return false;
+                        if (!CanEmitExpression(code, variable.Initializer)) return false;
                         if (variable.Pattern is ObjectDestructuringPattern objectPattern)
                         {
-                            return allowRuntimeBoundary && objectPattern.Properties.Count != 0;
+                            return objectPattern.Properties.Count != 0;
                         }
                         if (variable.Pattern is ArrayDestructuringPattern arrayPattern)
                         {
-                            if (!allowRuntimeBoundary) return false;
                             for (var i = 0; i < arrayPattern.Elements.Count; i++)
                             {
                                 if (arrayPattern.Elements[i] != null &&
@@ -8694,49 +8014,45 @@ namespace AuroraScript.Compiler.Backend.Emission
                         }
                         return variable.Pattern == null && code.GetDeclarationSlot(variable).IsValid;
                     case ExpressionStatement expression:
-                        return CanEmitExpression(code, expression.Expression, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, expression.Expression);
                     case ReturnStatement @return:
-                        return CanEmitExpression(code, @return.Expression, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, @return.Expression);
                     case IfStatement @if:
-                        return CanEmitExpression(code, @if.Condition, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, @if.Body, loopDepth, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, @if.Else, loopDepth, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, @if.Condition) &&
+                            CanEmitStatement(code, @if.Body, loopDepth) &&
+                            CanEmitStatement(code, @if.Else, loopDepth);
                     case WhileStatement @while:
-                        return CanEmitExpression(code, @while.Condition, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, @while.Body, loopDepth + 1, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, @while.Condition) &&
+                            CanEmitStatement(code, @while.Body, loopDepth + 1);
                     case ForStatement @for:
                         var initializerSupported = @for.Initializer == null ||
-                            (@for.Initializer is Statement statementInitializer && CanEmitStatement(code, statementInitializer, loopDepth, canDirectCall, allowRuntimeBoundary)) ||
-                            (@for.Initializer is Expression expressionInitializer && CanEmitExpression(code, expressionInitializer, canDirectCall, allowRuntimeBoundary));
+                            (@for.Initializer is Statement statementInitializer && CanEmitStatement(code, statementInitializer, loopDepth)) ||
+                            (@for.Initializer is Expression expressionInitializer && CanEmitExpression(code, expressionInitializer));
                         return initializerSupported &&
-                            CanEmitExpression(code, @for.Condition, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, @for.Incrementor, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, @for.Body, loopDepth + 1, canDirectCall, allowRuntimeBoundary);
+                            CanEmitExpression(code, @for.Condition) &&
+                            CanEmitExpression(code, @for.Incrementor) &&
+                            CanEmitStatement(code, @for.Body, loopDepth + 1);
                     case ForInStatement forIn:
-                        return allowRuntimeBoundary &&
-                            CanEmitStatement(code, forIn.Initializer, loopDepth, canDirectCall, allowRuntimeBoundary) &&
+                        return CanEmitStatement(code, forIn.Initializer, loopDepth) &&
                             forIn.Iterator?.Left != null &&
-                            CanEmitAssignmentTarget(code, forIn.Iterator.Left, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, forIn.Iterator.Right, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, forIn.Body, loopDepth + 1, canDirectCall, allowRuntimeBoundary);
+                            CanEmitAssignmentTarget(code, forIn.Iterator.Left) &&
+                            CanEmitExpression(code, forIn.Iterator.Right) &&
+                            CanEmitStatement(code, forIn.Body, loopDepth + 1);
                     case TryStatement @try:
-                        return allowRuntimeBoundary &&
-                            CanEmitStatement(code, @try.Body, loopDepth, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, @try.CatchBody, loopDepth, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitStatement(code, @try.FinallyBody, loopDepth, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitStatement(code, @try.Body, loopDepth) &&
+                            CanEmitStatement(code, @try.CatchBody, loopDepth) &&
+                            CanEmitStatement(code, @try.FinallyBody, loopDepth);
                     case ThrowStatement @throw:
-                        return allowRuntimeBoundary &&
-                            CanEmitExpression(code, @throw.Expression, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, @throw.Expression);
                     case DeleteStatement delete:
-                        if (!allowRuntimeBoundary) return false;
                         if (delete.Expression is GetPropertyExpression deleteProperty)
                         {
                             return TryGetStaticPropertyName(deleteProperty.Property, out _) &&
-                                CanEmitExpression(code, deleteProperty.Object, canDirectCall, allowRuntimeBoundary);
+                                CanEmitExpression(code, deleteProperty.Object);
                         }
                         return delete.Expression is GetElementExpression deleteElement &&
-                            CanEmitExpression(code, deleteElement.Object, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, deleteElement.Index, canDirectCall, allowRuntimeBoundary);
+                            CanEmitExpression(code, deleteElement.Object) &&
+                            CanEmitExpression(code, deleteElement.Index);
                     case BreakStatement:
                     case ContinueStatement:
                         return loopDepth > 0;
@@ -8749,9 +8065,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             private static bool CanEmitExpression(
                 TypedFunctionCode code,
-                Expression expression,
-                Func<FunctionId, bool> canDirectCall,
-                bool allowRuntimeBoundary)
+                Expression expression)
             {
                 switch (expression)
                 {
@@ -8760,28 +8074,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                     case CheckExpression check:
                         return CanEmitExpression(
                             code,
-                            check.Value,
-                            canDirectCall,
-                            allowRuntimeBoundary);
+                            check.Value);
                     case TypedDocumentExpression tdoc:
-                        if (string.IsNullOrEmpty(tdoc.TypeName))
-                        {
-                            return CanEmitExpression(code, tdoc.Value, canDirectCall, allowRuntimeBoundary);
-                        }
-                        if (tdoc.TypeName is "StringBuffer" or "Date" or "Regex" or "Path" or "HashMap")
-                        {
-                            return allowRuntimeBoundary &&
-                                CanEmitExpression(code, tdoc.Value, canDirectCall, allowRuntimeBoundary);
-                        }
-                        if (tdoc.TypeName is "Object" or "Array")
-                        {
-                            return allowRuntimeBoundary &&
-                                CanEmitExpression(code, tdoc.Value, canDirectCall, allowRuntimeBoundary);
-                        }
-                        return CanEmitExpression(code, tdoc.Value, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, tdoc.Value);
                     case LiteralExpression literal:
-                        return literal.Token is NullToken or BooleanToken or NumberToken or StringToken ||
-                            (allowRuntimeBoundary && literal.Token is RegexToken);
+                        return literal.Token is NullToken or BooleanToken or NumberToken or StringToken or RegexToken;
                     case NameExpression name:
                         var binding = code.GetName(name);
                         return binding.IsLocal ||
@@ -8789,73 +8086,37 @@ namespace AuroraScript.Compiler.Backend.Emission
                                 binding.Constant.Kind == ValueKind.Boolean ||
                                 binding.Constant.Kind == ValueKind.Number ||
                                 binding.Constant.Kind == ValueKind.String)) ||
-                            (allowRuntimeBoundary && !string.IsNullOrEmpty(binding.Name));
+                            !string.IsNullOrEmpty(binding.Name);
                     case BinaryExpression binary:
                         return GetDynamicBinaryOrComparisonSupported(binary.Operator) &&
-                            CanEmitExpression(code, binary.Left, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, binary.Right, canDirectCall, allowRuntimeBoundary);
+                            CanEmitExpression(code, binary.Left) &&
+                            CanEmitExpression(code, binary.Right);
                     case AssignmentExpression assignment:
                         return assignment.Left is NameExpression target &&
                             (code.GetName(target).IsLocal ||
-                                (allowRuntimeBoundary && !string.IsNullOrEmpty(code.GetName(target).Name))) &&
-                            CanEmitExpression(code, assignment.Right, canDirectCall, allowRuntimeBoundary);
+                                !string.IsNullOrEmpty(code.GetName(target).Name)) &&
+                            CanEmitExpression(code, assignment.Right);
                     case CompoundExpression compound:
-                        return CanEmitAssignmentTarget(code, compound.Left, canDirectCall, allowRuntimeBoundary) &&
+                        return CanEmitAssignmentTarget(code, compound.Left) &&
                             GetDynamicBinaryOrComparisonSupported(compound.Operator.SimplerOperator) &&
-                            CanEmitExpression(code, compound.Right, canDirectCall, allowRuntimeBoundary);
+                            CanEmitExpression(code, compound.Right);
                     case UnaryExpression unary:
                         if (unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement ||
                             unary.Operator == Operator.PreDecrement || unary.Operator == Operator.PostDecrement)
                         {
-                            if (unary.Expression is NameExpression mutation &&
-                                code.GetName(mutation).IsLocal &&
-                                FlowValueTypeFacts.IsNumeric(code.GetLocalType(code.GetName(mutation).Local)))
-                            {
-                                return true;
-                            }
-                            if (unary.Expression is GetElementExpression elementMutation)
-                            {
-                                var receiverType = code.GetExpressionType(elementMutation.Object);
-                                var nativeMutation = FlowValueTypeFacts.IsPackedArray(receiverType);
-                                if (nativeMutation &&
-                                    FlowValueTypeFacts.IsNumeric(code.GetExpressionType(elementMutation.Index)))
-                                {
-                                    return CanEmitExpression(
-                                            code,
-                                            elementMutation.Object,
-                                            canDirectCall,
-                                            allowRuntimeBoundary) &&
-                                        CanEmitExpression(
-                                            code,
-                                            elementMutation.Index,
-                                            canDirectCall,
-                                            allowRuntimeBoundary);
-                                }
-                            }
-                            return allowRuntimeBoundary &&
-                                CanEmitAssignmentTarget(code, unary.Expression, canDirectCall, allowRuntimeBoundary);
+                            return CanEmitAssignmentTarget(code, unary.Expression);
                         }
                         return (unary.Operator == Operator.Negate || unary.Operator == Operator.LogicalNot ||
                             unary.Operator == Operator.BitwiseNot || unary.Operator == Operator.TypeOf) &&
-                            CanEmitExpression(code, unary.Expression, canDirectCall, allowRuntimeBoundary);
+                            CanEmitExpression(code, unary.Expression);
                     case FunctionCallExpression call:
-
-
-                        var hasSpread = HasSpread(call.Arguments);
-                        var isDirect = !hasSpread &&
-                            call.Target is NameExpression callTarget &&
-                            canDirectCall(code.GetName(callTarget).DirectFunction);
-                        if (!isDirect && (!allowRuntimeBoundary ||
-                            !CanEmitExpression(code, call.Target, canDirectCall, allowRuntimeBoundary)))
-                        {
-                            return false;
-                        }
+                        if (!CanEmitExpression(code, call.Target)) return false;
                         for (var i = 0; i < call.Arguments.Count; i++)
                         {
                             var argument = call.Arguments[i] is SpreadExpression callSpread
                                 ? callSpread.Expression
                                 : call.Arguments[i];
-                            if (!CanEmitExpression(code, argument, canDirectCall, allowRuntimeBoundary)) return false;
+                            if (!CanEmitExpression(code, argument)) return false;
                         }
                         return true;
                     case NewExpression @new:
@@ -8866,83 +8127,63 @@ namespace AuroraScript.Compiler.Backend.Emission
                             return @new.Expression.Arguments.Count == 0 ||
                                 CanEmitExpression(
                                     code,
-                                    @new.Expression.Arguments[0],
-                                    canDirectCall,
-                                    allowRuntimeBoundary);
+                                    @new.Expression.Arguments[0]);
                         }
 
-                        return allowRuntimeBoundary &&
-                            CanEmitExpression(code, @new.Expression, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, @new.Expression);
                     case LambdaExpression lambda:
-                        return allowRuntimeBoundary && lambda.Function?.Body != null;
+                        return lambda.Function?.Body != null;
                     case GetPropertyExpression property:
                         if (code.Function.CompileTimeProperties.ContainsKey(property))
                         {
                             return true;
                         }
-                        var propertySupported = TryGetStaticPropertyName(property.Property, out var propertyName) &&
-                            CanEmitExpression(code, property.Object, canDirectCall, allowRuntimeBoundary);
-                        return propertySupported &&
-                            (allowRuntimeBoundary ||
-                                IsContextFreeNativeProperty(code, property) ||
-                                ((FlowValueTypeFacts.IsPackedArray(code.GetExpressionType(property.Object))) &&
-                                    StringComparer.Ordinal.Equals(propertyName, "length")));
+                        return TryGetStaticPropertyName(property.Property, out _) &&
+                            CanEmitExpression(code, property.Object);
                     case SetPropertyExpression property:
-                        return allowRuntimeBoundary &&
-                            TryGetStaticPropertyName(property.Property, out _) &&
-                            CanEmitExpression(code, property.Object, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, property.Value, canDirectCall, allowRuntimeBoundary);
+                        return TryGetStaticPropertyName(property.Property, out _) &&
+                            CanEmitExpression(code, property.Object) &&
+                            CanEmitExpression(code, property.Value);
                     case GetElementExpression element:
-                        var nativeGet = (FlowValueTypeFacts.IsPackedArray(code.GetExpressionType(element.Object))) &&
-                            FlowValueTypeFacts.IsNumeric(code.GetExpressionType(element.Index));
-                        return (allowRuntimeBoundary || nativeGet) &&
-                            CanEmitExpression(code, element.Object, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, element.Index, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, element.Object) &&
+                            CanEmitExpression(code, element.Index);
                     case SetElementExpression element:
-                        var nativeSet = (FlowValueTypeFacts.IsPackedArray(code.GetExpressionType(element.Object))) &&
-                            FlowValueTypeFacts.IsNumeric(code.GetExpressionType(element.Index));
-                        return (allowRuntimeBoundary || nativeSet) &&
-                            CanEmitExpression(code, element.Object, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, element.Index, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, element.Value, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, element.Object) &&
+                            CanEmitExpression(code, element.Index) &&
+                            CanEmitExpression(code, element.Value);
                     case ArrayLiteralExpression array:
-                        if (!allowRuntimeBoundary) return false;
                         for (var i = 0; i < array.Elements.Count; i++)
                         {
                             var item = array.Elements[i] is SpreadExpression spread ? spread.Expression : array.Elements[i];
-                            if (!CanEmitExpression(code, item, canDirectCall, allowRuntimeBoundary)) return false;
+                            if (!CanEmitExpression(code, item)) return false;
                         }
                         return true;
                     case MapExpression map:
-                        if (!allowRuntimeBoundary) return false;
                         for (var i = 0; i < map.Entries.Count; i++)
                         {
                             var entry = map.Entries[i];
                             if (entry is SpreadExpression spread)
                             {
-                                if (!CanEmitExpression(code, spread.Expression, canDirectCall, allowRuntimeBoundary)) return false;
+                                if (!CanEmitExpression(code, spread.Expression)) return false;
                             }
                             else if ((entry is not MapKeyValueExpression { Key: not null } && entry is not NameExpression) ||
-                                !CanEmitExpression(code, GetMapEntryValue(entry), canDirectCall, allowRuntimeBoundary))
+                                !CanEmitExpression(code, GetMapEntryValue(entry)))
                             {
                                 return false;
                             }
                         }
                         return true;
                     case IncludedExpression included:
-                        return allowRuntimeBoundary &&
-                            CanEmitExpression(code, included.Left, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, included.Right, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, included.Left) &&
+                            CanEmitExpression(code, included.Right);
                     case InExpression @in:
-                        return allowRuntimeBoundary &&
-                            CanEmitExpression(code, @in.Left, canDirectCall, allowRuntimeBoundary) &&
-                            CanEmitExpression(code, @in.Right, canDirectCall, allowRuntimeBoundary);
+                        return CanEmitExpression(code, @in.Left) &&
+                            CanEmitExpression(code, @in.Right);
                     case TemplateStringExpression template:
-                        if (!allowRuntimeBoundary) return false;
                         for (var i = 0; i < template.Parts.Count; i++)
                         {
                             if (!template.Parts[i].IsLiteral &&
-                                !CanEmitExpression(code, template.Parts[i].Expression, canDirectCall, allowRuntimeBoundary))
+                                !CanEmitExpression(code, template.Parts[i].Expression))
                             {
                                 return false;
                             }
@@ -8951,7 +8192,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     case GroupExpression group:
                         for (var i = 0; i < group.Expressions.Count; i++)
                         {
-                            if (!CanEmitExpression(code, group.Expressions[i], canDirectCall, allowRuntimeBoundary)) return false;
+                            if (!CanEmitExpression(code, group.Expressions[i])) return false;
                         }
                         return true;
                     default:
@@ -8961,29 +8202,23 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             private static bool CanEmitAssignmentTarget(
                 TypedFunctionCode code,
-                Expression target,
-                Func<FunctionId, bool> canDirectCall,
-                bool allowRuntimeBoundary)
+                Expression target)
             {
                 if (target is NameExpression name)
                 {
                     var binding = code.GetName(name);
                     return binding.IsLocal ||
-                        (allowRuntimeBoundary && !string.IsNullOrEmpty(binding.Name));
+                        !string.IsNullOrEmpty(binding.Name);
                 }
                 if (target is GetPropertyExpression property)
                 {
-                    return allowRuntimeBoundary &&
-                        TryGetStaticPropertyName(property.Property, out _) &&
-                        CanEmitExpression(code, property.Object, canDirectCall, allowRuntimeBoundary);
+                    return TryGetStaticPropertyName(property.Property, out _) &&
+                        CanEmitExpression(code, property.Object);
                 }
                 if (target is GetElementExpression element)
                 {
-                    var nativeTarget = (FlowValueTypeFacts.IsPackedArray(code.GetExpressionType(element.Object))) &&
-                        FlowValueTypeFacts.IsNumeric(code.GetExpressionType(element.Index));
-                    return (allowRuntimeBoundary || nativeTarget) &&
-                        CanEmitExpression(code, element.Object, canDirectCall, allowRuntimeBoundary) &&
-                        CanEmitExpression(code, element.Index, canDirectCall, allowRuntimeBoundary);
+                    return CanEmitExpression(code, element.Object) &&
+                        CanEmitExpression(code, element.Index);
                 }
                 return false;
             }
@@ -9000,19 +8235,5 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private static bool IsContextFreeNativeProperty(
-            TypedFunctionCode code,
-            GetPropertyExpression property)
-        {
-            var type = code.GetExpressionType(property);
-            return type is FlowValueType.Number or
-                FlowValueType.Int32 or
-                FlowValueType.UInt32 or
-                FlowValueType.Int64 or
-                FlowValueType.UInt64 or
-                FlowValueType.Boolean or
-                FlowValueType.String ||
-                code.GetStructuralType(property) != null;
-        }
     }
 }

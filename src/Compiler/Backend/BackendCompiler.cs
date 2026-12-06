@@ -52,11 +52,11 @@ namespace AuroraScript.Compiler.Backend
                 cancellationToken.ThrowIfCancellationRequested();
                 var moduleId = new ModuleId(i);
                 var module = modules[i] ?? throw new ArgumentException("Module collection cannot contain null.", nameof(modules));
-                var modulePlan = new ModulePlan(moduleId, module);
+                var modulePlan = new ModulePlan(session, moduleId, module);
                 plans[i] = modulePlan;
                 PredefineModule(session, modulePlan, _globalDeclarations);
             }
-            session.Modules = plans;
+            session.SetModules(plans);
             AnalyzeModuleConstants(session, plans, cancellationToken);
             RegisterNestedFunctions(session, plans, cancellationToken);
             AnalyzeModules(session, plans, cancellationToken);
@@ -69,9 +69,9 @@ namespace AuroraScript.Compiler.Backend
 
             var blockPlan = new CompileBlockPlan(body, parameters, sourceName);
             var session = CreateCompileBlockSession(cancellationToken);
-            var modulePlan = new ModulePlan(new ModuleId(0), CreateCompileBlockModule(body, blockPlan.Parameters, blockPlan.SourceName, imports));
+            var modulePlan = new ModulePlan(session, new ModuleId(0), CreateCompileBlockModule(body, blockPlan.Parameters, blockPlan.SourceName, imports));
             PredefineCompileBlockModule(session, modulePlan);
-            session.Modules = [modulePlan];
+            session.SetModules([modulePlan]);
 
             RegisterNestedFunctions(session, [modulePlan], cancellationToken);
             FunctionBinder.BindFunctionBodies(session, modulePlan);
@@ -137,14 +137,14 @@ namespace AuroraScript.Compiler.Backend
             for (var i = 0; i < modules.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var modulePlan = new ModulePlan(new ModuleId(i), modules[i]);
+                var modulePlan = new ModulePlan(session, new ModuleId(i), modules[i]);
                 plans[i] = modulePlan;
                 PredefineModule(session, modulePlan, _globalDeclarations);
             }
 
             mainModulePlan = plans[^1];
             AddExistingModuleSymbols(session, mainModulePlan, existingMainModuleSymbols);
-            session.Modules = plans;
+            session.SetModules(plans);
             AnalyzeModuleConstants(session, plans, cancellationToken);
 
             RegisterNestedFunctions(session, plans, cancellationToken);

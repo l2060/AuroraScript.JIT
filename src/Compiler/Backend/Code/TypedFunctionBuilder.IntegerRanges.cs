@@ -66,10 +66,7 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 if (condition.Operator != (truth ? Operator.LessThan : Operator.GreaterThanOrEqual) ||
                     !TryGetIndexOffset(condition.Left, out var index, out var offset)) return;
-                var length = UnwrapGroups(condition.Right);
-                if (length is NameExpression name && _names.TryGetValue(name, out var binding) &&
-                    binding.IsLocal && !IsCaptured(binding.Local) && !FunctionWritesLocal(binding.Local))
-                    length = (_function.LocalSlots[binding.Local.Value].Declaration as VariableDeclaration)?.Initializer;
+                var length = ResolveLengthBound(condition.Right);
                 if (length is GetPropertyExpression property && IsStaticProperty(property.Property, "length") &&
                     TryGetStableString(property.Object, out var receiver))
                     _stringIndexBounds.Add((index, IndexVersion(index), receiver, offset));
@@ -95,20 +92,19 @@ namespace AuroraScript.Compiler.Backend.Code
                 ForStatement loop = null;
                 foreach (var definition in _localDefinitions[slot])
                 {
-                    if (ReferenceEquals(definition, declaration.Initializer)) continue;
-                    AstNode parent = definition;
+                    if (ReferenceEquals(definition.Value, declaration.Initializer)) continue;
+                    AstNode parent = definition.Value;
                     while (parent != null && parent is not (ForStatement or WhileStatement or ForInStatement)) parent = parent.Parent;
                     if (parent is not ForStatement found || loop != null && !ReferenceEquals(loop, found)) return false;
                     loop = found;
                 }
                 if (loop == null || declaration.Parent is not BlockStatement block || !ReferenceEquals(loop.Parent, block) ||
                     StatementIndex(block, declaration) >= StatementIndex(block, loop) ||
-                    !TryGetSafeInt32Induction(loop, out var induction) || induction.Value == slot ||
+                    !TryGetSafeInt32Induction(loop, out var induction, out _) || induction.Value == slot ||
                     loop.Initializer is not VariableDeclaration iterator ||
                     !_expressionIntegerRanges.TryGetValue(iterator.Initializer, out var start) ||
                     !_expressionIntegerRanges.TryGetValue(((BinaryExpression)loop.Condition).Right, out var end) ||
                     WritesLocal(loop.Initializer, new LocalSlotId(slot)) ||
-                    WritesLocal(loop.Condition, induction) ||
                     WritesLocal(loop.Condition, new LocalSlotId(slot))) return false;
                 // Require an unconditional positive step; body increments may
                 // shorten the loop, but cannot increase this iteration bound.
@@ -138,7 +134,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 // equality with the limit cannot be skipped by an overshoot.
                 foreach (var definition in _localDefinitions[slot])
                 {
-                    if (definition is not CompoundExpression compound) continue;
+                    if (definition.Value is not CompoundExpression compound) continue;
                     if (compound.Operator.SimplerOperator != Operator.Add ||
                         !TryEvaluateInt32Constant(compound.Right, out var delta) || delta <= 0 || step != 0 && step != delta ||
                         compound.Parent is not ExpressionStatement statement || statement.Parent is not BlockStatement block)
@@ -158,8 +154,8 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
                 if (step == 0) return false;
                 foreach (var definition in _localDefinitions[slot])
-                    if (definition is not CompoundExpression &&
-                        (!TryEvaluateInt32Constant(definition, out var value) || value < 0 || value >= limit || (limit - value) % step != 0))
+                    if (definition.Value is not CompoundExpression &&
+                        (!TryEvaluateInt32Constant(definition.Value, out var value) || value < 0 || value >= limit || (limit - value) % step != 0))
                         return false;
                 max = limit;
                 return true;

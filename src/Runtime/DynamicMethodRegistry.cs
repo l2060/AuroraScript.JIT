@@ -12,20 +12,22 @@ namespace AuroraScript.Runtime
     internal static class DynamicMethodRegistry
     {
         private static int _nextId = 0;
-        private static readonly ConcurrentDictionary<int, (Delegate Target, MethodInfo NativeEntry)> _registry = new();
+        private static readonly ConcurrentDictionary<int, (Delegate Target, MethodInfo NativeEntry, Delegate NativeTarget)> _registry = new();
 
         internal static int Count => _registry.Count;
 
         public static MethodInfo ResolveNativeEntry(int id) => _registry[id].NativeEntry;
+
+        public static Delegate ResolveNativeTarget(int id) => _registry[id].NativeTarget;
 
         public static int Reserve()
         {
             return Interlocked.Increment(ref _nextId);
         }
 
-        public static void RegisterReserved(int id, Delegate del, MethodInfo nativeEntry = null)
+        public static void RegisterReserved(int id, Delegate del, MethodInfo nativeEntry = null, Delegate nativeTarget = null)
         {
-            _registry[id] = (del, nativeEntry);
+            _registry[id] = (del, nativeEntry, nativeTarget);
         }
 
         /// <summary>

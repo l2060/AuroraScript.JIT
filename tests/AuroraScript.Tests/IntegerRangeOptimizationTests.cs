@@ -18,6 +18,67 @@ public sealed class IntegerRangeOptimizationTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
+    public async Task InductionAccountsForBodyWritesAndTheFinalIncrement(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            export native func skip(int32 start) int32 {
+                var i = start;
+                for (; i <= 12; i += 2) {
+                    if (i < 4) { i++; continue; }
+                    i += 2;
+                }
+                return i;
+            }
+            export func overshoot(String text, int32 limit = text.length) Number {
+                var i = 2147483646;
+                for (; i < limit; i++) {
+                    if (i < 0) break;
+                    i++;
+                }
+                return i;
+            }
+            export func writeInCondition() {
+                var i = 2147483646;
+                var iterations = 0;
+                for (; i < (i = 2147483647); i++) {
+                    if (++iterations == 2) break;
+                }
+                return iterations;
+            }
+            """, mode);
+        using var scope = domain;
+        foreach (var start in new[] { -1, 0, 4, 12, 13 })
+        {
+            var expected = start;
+            for (; expected <= 12; expected += 2)
+            {
+                if (expected < 4) { expected++; continue; }
+                expected += 2;
+            }
+            ScriptAssert.Equal(expected, TestWorkspace.Execute(domain, "skip", arguments: [ScriptDatum.FromNumber(start)]));
+        }
+        ScriptAssert.Equal(2147483648D, TestWorkspace.Execute(domain, "overshoot",
+            arguments: [ScriptDatum.FromString(""), ScriptDatum.FromNumber(int.MaxValue)]));
+        ScriptAssert.Equal(1, TestWorkspace.Execute(domain, "writeInCondition"));
+#if NET9_0_OR_GREATER
+        if (mode == CompilationMode.Persistence)
+        {
+            var method = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(type => type.GetMethods()).Single(method => method.Name == "skip$native");
+            Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, local => local.LocalType == typeof(double));
+            StringOptimizationTests.GetCalls(method, opcode => Assert.NotEqual(OpCodes.Conv_R8, opcode));
+        }
+#endif
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
     public async Task NumericStorageDoesNotIntroduceRoundingBranchesForUnboundedCounters(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();

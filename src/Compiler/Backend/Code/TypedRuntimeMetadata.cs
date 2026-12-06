@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Interop;
 using AuroraScript.Runtime.Types;
@@ -6,6 +7,7 @@ using AuroraScript.Runtime.Serialization;
 using AuroraScript.Core;
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 
@@ -212,40 +214,50 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo ScriptObjectClearProperties = InstanceMethod(typeof(ScriptObject), nameof(ScriptObject.ClearProperties));
 
         public static readonly MethodInfo ValidatePackedArrayLength = Method(typeof(ScriptPackedArray), nameof(ScriptPackedArray.ValidateLength), typeof(double));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) Int32Array = ArrayMetadata(typeof(ScriptInt32Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) Int8Array = ArrayMetadata(typeof(ScriptInt8Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) Float32Array = ArrayMetadata(typeof(ScriptFloat32Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) Float64Array = ArrayMetadata(typeof(ScriptFloat64Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) BooleanArray = ArrayMetadata(typeof(ScriptBooleanArray));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) UInt8Array = ArrayMetadata(typeof(ScriptUInt8Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) Int16Array = ArrayMetadata(typeof(ScriptInt16Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) UInt16Array = ArrayMetadata(typeof(ScriptUInt16Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) UInt32Array = ArrayMetadata(typeof(ScriptUInt32Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) Int64Array = ArrayMetadata(typeof(ScriptInt64Array));
-        private static readonly (FieldInfo Items, ConstructorInfo Constructor) UInt64Array = ArrayMetadata(typeof(ScriptUInt64Array));
         public static readonly ConstructorInfo ScriptDateTicksConstructor = Constructor(typeof(ScriptDate), typeof(long));
         public static readonly ConstructorInfo ScriptHashMapConstructor = Constructor(typeof(ScriptHashMap), typeof(int));
         public static readonly MethodInfo ScriptHashMapPut = InstanceMethod(typeof(ScriptHashMap), nameof(ScriptHashMap.Put), typeof(ScriptDatum), typeof(ScriptDatum));
 
-        public static (FieldInfo Items, ConstructorInfo Constructor) PackedArray(FlowValueType type) =>
-            type switch
-            {
-                FlowValueType.Int32Array => Int32Array,
-                FlowValueType.Int8Array => Int8Array,
-                FlowValueType.Float32Array => Float32Array,
-                FlowValueType.Float64Array => Float64Array,
-                FlowValueType.BooleanArray => BooleanArray,
-                FlowValueType.UInt8Array => UInt8Array,
-                FlowValueType.Int16Array => Int16Array,
-                FlowValueType.UInt16Array => UInt16Array,
-                FlowValueType.UInt32Array => UInt32Array,
-                FlowValueType.Int64Array => Int64Array,
-                FlowValueType.UInt64Array => UInt64Array,
-                _ => throw new ArgumentOutOfRangeException(nameof(type))
-            };
+        internal sealed class PackedArrayInfo(FlowValueType type, string name, Type wrapper,
+            StackValueKind wrapperKind, StackValueKind bufferKind)
+        {
+            public readonly FlowValueType Type = type;
+            public readonly string Name = name;
+            public readonly StackValueKind WrapperKind = wrapperKind, BufferKind = bufferKind;
+            public readonly FieldInfo Items = Field(wrapper, "_items");
+            public readonly ConstructorInfo Constructor = TypedRuntimeMetadata.Constructor(wrapper, typeof(int));
+        }
 
-        private static (FieldInfo Items, ConstructorInfo Constructor) ArrayMetadata(Type wrapper) =>
-            (Field(wrapper, "_items"), Constructor(wrapper, typeof(int)));
+        public static PackedArrayInfo PackedArray(FlowValueType type) => PackedArrays.ByType[type];
+        public static PackedArrayInfo PackedArray(StackValueKind kind) => PackedArrays.ByStack[(int)kind];
+
+        private static class PackedArrays
+        {
+            internal static readonly Dictionary<FlowValueType, PackedArrayInfo> ByType = new(11);
+            internal static readonly PackedArrayInfo[] ByStack = new PackedArrayInfo[(int)StackValueKind.UInt64Buffer + 1];
+
+            static PackedArrays()
+            {
+                Add(FlowValueType.Int32Array, "Int32", typeof(ScriptInt32Array), StackValueKind.Int32Array, StackValueKind.Int32Buffer);
+                Add(FlowValueType.Int8Array, "Int8", typeof(ScriptInt8Array), StackValueKind.Int8Array, StackValueKind.Int8Buffer);
+                Add(FlowValueType.Float32Array, "Float32", typeof(ScriptFloat32Array), StackValueKind.Float32Array, StackValueKind.Float32Buffer);
+                Add(FlowValueType.Float64Array, "Float64", typeof(ScriptFloat64Array), StackValueKind.Float64Array, StackValueKind.Float64Buffer);
+                Add(FlowValueType.BooleanArray, "Boolean", typeof(ScriptBooleanArray), StackValueKind.BooleanArray, StackValueKind.BooleanBuffer);
+                Add(FlowValueType.UInt8Array, "UInt8", typeof(ScriptUInt8Array), StackValueKind.UInt8Array, StackValueKind.UInt8Buffer);
+                Add(FlowValueType.Int16Array, "Int16", typeof(ScriptInt16Array), StackValueKind.Int16Array, StackValueKind.Int16Buffer);
+                Add(FlowValueType.UInt16Array, "UInt16", typeof(ScriptUInt16Array), StackValueKind.UInt16Array, StackValueKind.UInt16Buffer);
+                Add(FlowValueType.UInt32Array, "UInt32", typeof(ScriptUInt32Array), StackValueKind.UInt32Array, StackValueKind.UInt32Buffer);
+                Add(FlowValueType.Int64Array, "Int64", typeof(ScriptInt64Array), StackValueKind.Int64Array, StackValueKind.Int64Buffer);
+                Add(FlowValueType.UInt64Array, "UInt64", typeof(ScriptUInt64Array), StackValueKind.UInt64Array, StackValueKind.UInt64Buffer);
+            }
+
+            private static void Add(FlowValueType type, string name, Type wrapper, StackValueKind wrapperKind, StackValueKind bufferKind)
+            {
+                var info = new PackedArrayInfo(type, name, wrapper, wrapperKind, bufferKind);
+                ByType.Add(type, info);
+                ByStack[(int)wrapperKind] = ByStack[(int)bufferKind] = info;
+            }
+        }
 
         internal enum PackedBoundaryConversion
         {
@@ -260,21 +272,7 @@ namespace AuroraScript.Compiler.Backend.Code
             PackedBoundaryConversion conversion) =>
             PackedBoundaryCache.Methods.GetOrAdd((type, parameterType, conversion), static key =>
             {
-                var name = key.Type switch
-                {
-                    FlowValueType.Int32Array => "Int32",
-                    FlowValueType.Int8Array => "Int8",
-                    FlowValueType.Float32Array => "Float32",
-                    FlowValueType.Float64Array => "Float64",
-                    FlowValueType.BooleanArray => "Boolean",
-                    FlowValueType.UInt8Array => "UInt8",
-                    FlowValueType.Int16Array => "Int16",
-                    FlowValueType.UInt16Array => "UInt16",
-                    FlowValueType.UInt32Array => "UInt32",
-                    FlowValueType.Int64Array => "Int64",
-                    FlowValueType.UInt64Array => "UInt64",
-                    _ => throw new ArgumentOutOfRangeException(nameof(type))
-                };
+                var name = PackedArray(key.Type).Name;
                 var methodName = key.Conversion switch
                 {
                     PackedBoundaryConversion.ToStorage => "To" + name + "Storage",
