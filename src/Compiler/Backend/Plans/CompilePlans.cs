@@ -232,7 +232,7 @@ namespace AuroraScript.Compiler.Backend.Plans
         public List<FunctionCallExpression> LocalInvocationSites { get; set; }
         public Dictionary<FunctionCallExpression, FunctionPlan> DirectLambdaCalls { get; set; }
         public bool HasDefaultParameters { get; set; }
-        public bool HasRestParameter => Declaration.Parameters.Count != 0 && Declaration.Parameters[^1].IsSpreadOperator;
+        public bool HasRestParameter => Declaration.Signature.HasRest;
         public bool IsReassigned { get; set; }
         public Fallthrough BodyFallthrough { get; set; }
         public bool HasProtectedRegion { get; set; }

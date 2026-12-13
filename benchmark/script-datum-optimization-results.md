@@ -1,5 +1,9 @@
 # ScriptDatum numeric optimization
 
+> Historical measurements for the earlier encoded Number representation.
+> The current 16-byte Datum uses shared scalar tags and stores raw numeric bits.
+> See the [runtime comparison](README.md#datum-runtime-comparison) to measure current builds.
+
 ## Scope
 
 The 16-byte representation, public signatures, NaN normalization, signed-zero

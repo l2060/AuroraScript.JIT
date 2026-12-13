@@ -194,7 +194,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryToNumber(in ScriptDatum d, out double value)
         {
-            if (d.reference == null && d.payload > TruePayload)
+            if (d.IsDouble)
             {
                 value = d.Number;
                 return true;
@@ -237,7 +237,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryToInteger(in ScriptDatum d, out long value)
         {
-            if (d.reference == null && d.payload > TruePayload)
+            if (d.IsDouble)
             {
                 value = (long)d.Number;
                 return true;

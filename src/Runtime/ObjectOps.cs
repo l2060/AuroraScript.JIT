@@ -73,13 +73,27 @@ namespace AuroraScript.Runtime
             return value;
         }
 
+        // Compare and access the same key even when converting it invokes user code.
+        // Numeric indices must retain their native indexer semantics.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context) =>
-            receiver.Reference is ScriptModule module
-                ? module.GetPropertyDatum(context, ScriptDatum.ToString(index)) : GetElement(receiver, index);
+        public static ScriptDatum NormalizeFieldIndex(ScriptDatum index, out string name)
+        {
+            if (index.Kind is ValueKind.Int64 or ValueKind.UInt64 ||
+                index.Kind == ValueKind.Number && double.IsFinite(index.Number))
+            {
+                name = null;
+                return index;
+            }
+            name = ScriptDatum.ToString(index);
+            return index.Kind is ValueKind.String or ValueKind.Boolean ? index : ScriptDatum.FromString(name);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetElement(ScriptDatum receiver, ScriptDatum index)
+        public static ScriptDatum GetElement(ScriptDatum receiver, ScriptDatum index) =>
+            GetElementContext(receiver, index, null);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum GetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context)
         {
             if (receiver.Reference is IAuroraNativeIndexer indexed &&
                 ScriptDatum.TryToInteger(in index, out var numericIndex))
@@ -94,19 +108,20 @@ namespace AuroraScript.Runtime
             }
 
             var instance = ScriptDatum.ToObject(receiver);
-            return instance.GetPropertyDatum(null, ScriptDatum.ToString(index));
+            return instance.GetPropertyDatum(context, ScriptDatum.ToString(index));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementNumber(ScriptDatum receiver, double index)
         {
-            if (receiver.Reference is IAuroraNativeIndexer indexed)
-            {
-                return indexed[(int)index];
-            }
+            if (receiver.Reference is ScriptArray array) return array[(int)index];
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
                 return packedArray.GetElementDatum((int)index);
+            }
+            if (receiver.Reference is IAuroraNativeIndexer indexed)
+            {
+                return indexed[(int)index];
             }
             return GetNumericProperty(receiver, index);
         }
@@ -118,22 +133,28 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementIndex(ScriptDatum receiver, int index)
         {
-            if (receiver.Reference is IAuroraNativeIndexer indexed)
-            {
-                return indexed[index];
-            }
+            if (receiver.Reference is ScriptArray array) return array[index];
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
                 return packedArray.GetElementDatum(index);
+            }
+            if (receiver.Reference is IAuroraNativeIndexer indexed)
+            {
+                return indexed[index];
             }
             return GetNumericProperty(receiver, index);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum SetElement(ScriptDatum receiver, ScriptDatum index, ScriptDatum value)
+        public static ScriptDatum SetElement(ScriptDatum receiver, ScriptDatum index, ScriptDatum value) =>
+            SetElementContext(receiver, index, null, value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum SetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context, ScriptDatum value)
         {
             if (receiver.Reference is IAuroraNativeIndexer indexed && ScriptDatum.TryToInteger(in index, out var numericIndex))
             {
+                ((ScriptObject)indexed).EnsureWritable();
                 indexed[(int)numericIndex] = value;
             }
             else if (receiver.Reference is ScriptPackedArray packedArray &&
@@ -143,7 +164,7 @@ namespace AuroraScript.Runtime
             }
             else
             {
-                ScriptDatum.ToObject(receiver).SetPropertyDatum(null, ScriptDatum.ToString(index), value);
+                ScriptDatum.ToObject(receiver).SetPropertyDatum(context, ScriptDatum.ToString(index), value);
             }
             return value;
         }
@@ -151,14 +172,21 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum SetElementNumber(ScriptDatum receiver, double index, ScriptDatum value)
         {
-            if (receiver.Reference is IAuroraNativeIndexer indexed)
+            // ScriptArray checks writability itself. Host indexers still need the boundary check.
+            if (receiver.Reference is ScriptArray array)
             {
-                indexed[(int)index] = value;
+                array.SetElement((int)index, in value);
                 return value;
             }
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
                 packedArray.SetElementDatum((int)index, value);
+                return value;
+            }
+            if (receiver.Reference is IAuroraNativeIndexer indexed)
+            {
+                ((ScriptObject)indexed).EnsureWritable();
+                indexed[(int)index] = value;
                 return value;
             }
             return SetNumericProperty(receiver, index, value);
@@ -171,14 +199,20 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum SetElementIndex(ScriptDatum receiver, int index, ScriptDatum value)
         {
-            if (receiver.Reference is IAuroraNativeIndexer indexed)
+            if (receiver.Reference is ScriptArray array)
             {
-                indexed[index] = value;
+                array.SetElement(index, in value);
                 return value;
             }
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
                 packedArray.SetElementDatum(index, value);
+                return value;
+            }
+            if (receiver.Reference is IAuroraNativeIndexer indexed)
+            {
+                ((ScriptObject)indexed).EnsureWritable();
+                indexed[index] = value;
                 return value;
             }
             return SetNumericProperty(receiver, index, value);

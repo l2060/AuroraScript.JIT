@@ -1,92 +1,73 @@
 using AuroraScript.LanguageServices.Features.Hover;
 using AuroraScript.LanguageServices.Text;
 using System;
-using System.Collections.Generic;
-using System.Text;
-using System.Text.RegularExpressions;
 
 namespace AuroraScript.LanguageServices.Internal;
 
 internal static class AnnotationDocumentation
 {
-    private static readonly Regex AnnotationPattern = new(
-        @"(?<![$_\p{L}\p{Nd}])@(?<name>module)\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     public static bool TryGetHover(string sourceText, TextPosition position, string? locale, out HoverResult hover)
     {
         hover = null!;
         var offset = TextPositionMapper.ToOffset(sourceText, position);
-        foreach (Match match in AnnotationPattern.Matches(sourceText))
-        {
-            var name = match.Groups["name"];
-            var start = match.Index;
-            var end = match.Index + match.Length;
-            if (offset < start || offset > end)
-            {
-                continue;
-            }
+        if (offset >= 0 && offset < sourceText.Length && sourceText[offset] == '@')
+            position = new TextPosition(position.Line, position.Character + 1);
+        if (!LightweightBuiltinHoverQuery.TryGetIdentifierAtPosition(sourceText, position, out var token))
+            return false;
 
-            hover = new HoverResult(Format(name.Value, locale), RangeFromOffsets(sourceText, start, end));
-            return true;
+        var start = token.Start;
+        var keyword = token.Value;
+        if (start > 0 && sourceText[start - 1] == '@')
+        {
+            start--;
+            keyword = "@" + keyword;
         }
 
-        return false;
-    }
+        var previous = start - 1;
+        while (previous >= 0 && char.IsWhiteSpace(sourceText[previous])) previous--;
+        if (previous >= 0 && sourceText[previous] == '.') return false;
 
-    private static string Format(string name, string? locale)
-    {
-        var builder = new StringBuilder();
-        builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append("\n@module(NAME);\n```");
-        AppendNotes(builder, locale,
-            "Declares the optional explicit lookup name used by host module APIs and global.getModule. It must be the first effective statement; omitting it leaves the module anonymous without affecting path-based imports.",
-            "声明供宿主模块 API 和 global.getModule 使用的可选显式查询名称。它必须是第一个有效语句；省略时模块保持匿名，但不影响基于路径的导入。");
-        return builder.ToString();
-    }
-
-    private static void AppendNotes(StringBuilder builder, string? locale, string en, string zh)
-    {
-        builder.Append("\n\n");
-        builder.Append(IsChinese(locale) ? zh : en);
-    }
-
-    private static bool IsChinese(string? locale)
-    {
-        return !string.IsNullOrWhiteSpace(locale) &&
-            locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static TextRange RangeFromOffsets(string sourceText, int start, int end)
-    {
-        return new TextRange(string.Empty, PositionAtOffset(sourceText, start), PositionAtOffset(sourceText, end));
-    }
-
-    private static TextPosition PositionAtOffset(string sourceText, int offset)
-    {
-        var line = 0;
-        var character = 0;
-        for (var i = 0; i < offset && i < sourceText.Length; i++)
+        (string Code, string English, string Chinese) tip = keyword switch
         {
-            if (sourceText[i] == '\r')
-            {
-                if (i + 1 < offset && i + 1 < sourceText.Length && sourceText[i + 1] == '\n')
-                {
-                    i++;
-                }
-                line++;
-                character = 0;
-            }
-            else if (sourceText[i] == '\n')
-            {
-                line++;
-                character = 0;
-            }
-            else
-            {
-                character++;
-            }
+            "@module" => ("@module(NAME);",
+                "Optional explicit lookup name for host module APIs and global.getModule. Place it first. Path imports also work without it.",
+                "声明供宿主模块 API 和 global.getModule 使用的可选显式查询名称。放在第一个有效语句，省略时仍可按路径导入。"),
+            "@global" or "declare" => ("@global();\ndeclare type Stats { static func mean(Number a, Number b) Number; }",
+                "Keep host declarations in a separate file. Generate them with options.Compiler.GenerateNativeDeclarations(). Register the actual host types separately.",
+                "将宿主声明放在单独文件中。可用 options.Compiler.GenerateNativeDeclarations() 导出，宿主仍需注册实际类型。"),
+            "var" => ("var Number rate = 1.5;\nvar item = source();",
+                "A typed binding checks every write. Use it for mutable module settings. An untyped var can change type.",
+                "可变模块配置适合显式标注类型，每次写入都会检查。未标注的 var 可以改变类型。"),
+            "const" => ("const Array cases = [];\ncases.push(1);",
+                "The binding stays fixed. The array contents can change. Use typed iteration when reading dynamic elements.",
+                "绑定固定，数组内容仍可修改。读取动态元素时可在循环变量上标注类型。"),
+            "type" => ("type Transform(Number x) Number;\ntype Job { Number input; func complete() void; }",
+                "Use a function signature for callbacks and an object contract for fields and methods. Check nullable receivers before use.",
+                "用函数签名约束回调，用对象类型描述字段和方法。访问可空对象前先判空。"),
+            "native" => ("native func scale(Number x, Number factor) Number { return x * factor; }",
+                "Use typed helpers for repeated computations. For batches, reuse caller-owned packed arrays and check output capacity before writing.",
+                "为反复执行的计算声明参数和返回类型。批量计算可复用调用方的紧凑数组，写入前检查容量。"),
+            "as" => ("const n = raw as Number;",
+                "Checks this value once. It does not parse strings or constrain later writes to raw.",
+                "仅检查本次表达式的值，不解析字符串，也不约束 raw 以后的写入。"),
+            _ => default
+        };
+        if (tip.Code == null) return false;
+        var masked = LightweightDeclarations.MaskCommentsAndStrings(sourceText);
+        if (masked[start] == ' ') return false;
+
+        // Contextual keywords can also be local names, e.g. var type = Array.
+        if (keyword is "type" or "native" or "declare")
+        {
+            var next = token.End;
+            while (next < masked.Length && char.IsWhiteSpace(masked[next])) next++;
+            if (next < masked.Length && !LightweightBuiltinHoverQuery.IsIdentifierStart(masked[next]))
+                return false;
         }
 
-        return new TextPosition(line, character);
+        var notes = locale?.StartsWith("zh", StringComparison.OrdinalIgnoreCase) == true ? tip.Chinese : tip.English;
+        var markdown = $"```{BuiltinTypeFormatter.MarkdownLanguageId}\n{tip.Code}\n```\n\n{notes}";
+        hover = new HoverResult(markdown, LightweightBuiltinHoverQuery.RangeFromOffsets(sourceText, start, token.End));
+        return true;
     }
 }

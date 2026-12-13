@@ -92,6 +92,9 @@ namespace AuroraScript.Runtime.Serialization
                 modifiers: null);
             if (create != null && typeof(INativeTypedDocument).IsAssignableFrom(create.ReturnType))
             {
+                if (!create.ReturnType.IsValueType)
+                    return create.CreateDelegate<Func<INativeTypedDocument>>();
+
                 return Expression.Lambda<Func<INativeTypedDocument>>(
                     Expression.Convert(Expression.Call(create), typeof(INativeTypedDocument))).Compile();
             }

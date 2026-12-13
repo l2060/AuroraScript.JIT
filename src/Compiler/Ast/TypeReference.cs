@@ -7,6 +7,13 @@ namespace AuroraScript.Compiler.Ast
     /// </summary>
     internal sealed class TypeReference
     {
+        internal static TypeReference ForCallable(string owner, FunctionTypeDeclaration signature)
+        {
+            var name = signature.Name;
+            var key = new Tokens.IdentifierToken { Value = owner + "." + name.Value, Range = name.Range };
+            return new TypeReference(key) { Declaration = signature };
+        }
+
         internal TypeReference(Token token)
             : this(null, token)
         {

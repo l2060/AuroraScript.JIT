@@ -33,20 +33,54 @@ public sealed class ScriptDatumTests
     }
 
     [Fact]
-    public void CompactNumberEncodingPreservesReservedBitPatterns()
+    public void RawPayloadAloneCannotDetermineTheKind()
     {
-        var positiveZero = ScriptDatum.FromNumber(0d);
-        var negativeZero = ScriptDatum.FromNumber(BitConverter.UInt64BitsToDouble(0x8000_0000_0000_0000UL));
-        var firstSubnormal = ScriptDatum.FromNumber(BitConverter.UInt64BitsToDouble(1));
-        var secondSubnormal = ScriptDatum.FromNumber(BitConverter.UInt64BitsToDouble(2));
-        var nan = ScriptDatum.FromNumber(BitConverter.UInt64BitsToDouble(0x7ff8_1234_5678_9abcUL));
+        // All entries use zero for the 64-bit payload.
+        ScriptDatum[] zeros = [default, ScriptDatum.False, ScriptDatum.FromNumber(0),
+            ScriptDatum.FromInt64(0), ScriptDatum.FromUInt64(0)];
+        ValueKind[] kinds = [ValueKind.Null, ValueKind.Boolean, ValueKind.Number, ValueKind.Int64, ValueKind.UInt64];
+        for (var i = 0; i < zeros.Length; i++)
+        {
+            Assert.Equal(kinds[i], zeros[i].Kind);
+            Assert.True(ScriptDatum.IsFalse(zeros[i]));
+            for (var j = 0; j < i; j++)
+                Assert.False(zeros[i].SameBits(zeros[j]));
+        }
+    }
 
-        Assert.Equal(ValueKind.Number, positiveZero.Kind);
-        Assert.Equal(0UL, BitConverter.DoubleToUInt64Bits(positiveZero.Number));
-        Assert.Equal(0x8000_0000_0000_0000UL, BitConverter.DoubleToUInt64Bits(negativeZero.Number));
-        Assert.Equal(1UL, BitConverter.DoubleToUInt64Bits(firstSubnormal.Number));
-        Assert.Equal(2UL, BitConverter.DoubleToUInt64Bits(secondSubnormal.Number));
-        Assert.True(double.IsNaN(nan.Number));
+    [Fact]
+    public void ReusingTheSameSlotNeverConfusesTagsWithNumericBits()
+    {
+        Assert.Equal(ValueKind.Number, ScriptDatum.NaN.Kind);
+        Assert.True(double.IsNaN(ScriptDatum.NaN.Number));
+        Assert.Equal(ValueKind.Boolean, ScriptDatum.True.Kind);
+        Assert.Equal(ValueKind.Boolean, ScriptDatum.False.Kind);
+        var slot = ScriptDatum.FromArray(new ScriptArray());
+        foreach (ulong bits in new ulong[] { 0, 1, 2, (1UL << 53) + 1, long.MaxValue, 1UL << 63, ulong.MaxValue })
+        {
+            ScriptDatum.WriteAsUInt64(ref slot, bits);
+            Assert.Equal(ValueKind.UInt64, slot.Kind);
+            Assert.Equal(bits, slot.UInt64);
+            Assert.Null(slot.Object);
+            Assert.True(slot.SameBits(ScriptDatum.FromUInt64(bits)));
+            Assert.Equal(bits != 0, ScriptDatum.IsTrue(slot));
+            var signed = unchecked((long)bits);
+            ScriptDatum.WriteAsInt64(ref slot, signed);
+            Assert.Equal(ValueKind.Int64, slot.Kind);
+            Assert.Equal(signed, slot.Int64);
+            Assert.True(slot.SameBits(ScriptDatum.FromInt64(signed)));
+            Assert.True(ScriptDatum.TryToInteger(in slot, out var integer));
+            Assert.Equal(signed, integer);
+            slot.Number = 0;
+            Assert.Equal(ValueKind.Number, slot.Kind);
+            Assert.False(slot.SameBits(default));
+            slot.Boolean = false;
+            Assert.True(slot.SameBits(ScriptDatum.False));
+            slot.Boolean = true;
+            Assert.True(slot.SameBits(ScriptDatum.True));
+            ScriptDatum.MarkAsNull(ref slot);
+            Assert.True(slot.SameBits(default));
+        }
     }
 
     [Fact]

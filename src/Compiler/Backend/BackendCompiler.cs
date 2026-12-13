@@ -335,48 +335,12 @@ namespace AuroraScript.Compiler.Backend
                         ? BackendSymbolKind.Function
                         : BackendSymbolKind.ModuleProperty,
                     flags,
-                    CreateAmbientDeclarationNode(declaration));
+                    declaration.Symbol);
                 modulePlan.MarkDeclaredOnly(declaration.Name);
                 count++;
             }
 
             return count;
-        }
-
-        private static AstNode CreateAmbientDeclarationNode(GlobalDeclarationInfo declaration)
-        {
-            if (declaration.Kind == GlobalDeclarationKind.Type)
-            {
-                var ambient = new AmbientDeclaration(
-                    AmbientDeclarationKind.Type,
-                    CreateIdentifier(declaration.Name, declaration.NameRange),
-                    Array.Empty<AmbientMemberDeclaration>());
-                ambient.Range = declaration.DeclarationRange;
-                return ambient;
-            }
-
-            if (declaration.Kind == GlobalDeclarationKind.Function)
-            {
-                var function = new FunctionDeclaration(
-                    MemberAccess.Internal,
-                    CreateIdentifier(declaration.Name, declaration.NameRange),
-                    Array.Empty<ParameterDeclaration>(),
-                    null,
-                    FunctionFlags.Declare);
-                function.Range = declaration.DeclarationRange;
-                return function;
-            }
-
-            var variable = new VariableDeclaration(
-                MemberAccess.Internal,
-                declaration.Kind == GlobalDeclarationKind.Const,
-                CreateIdentifier(declaration.Name, declaration.NameRange),
-                null)
-            {
-                IsDeclare = true,
-                Range = declaration.DeclarationRange
-            };
-            return variable;
         }
 
         private static ModuleDeclaration CreateCompileBlockModule(BlockStatement body, IReadOnlyList<string> parameters, string sourceName, ModuleDeclaration imports = null)

@@ -8,6 +8,7 @@ using AuroraScript.Runtime.Types;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Compiler.Backend
 {
@@ -18,6 +19,7 @@ namespace AuroraScript.Compiler.Backend
     {
         private readonly Dictionary<ExportKey, HostExportDescriptor> _exports;
         private readonly Dictionary<ExportKey, FieldInfo> _constants;
+        private Dictionary<ExportKey, AuroraGeneratedExportAttribute> _dynamicSignatures;
 
         private readonly Dictionary<string, string> _packageTypeNames;
         private Dictionary<ClosureFunction, HostExportDescriptor> _loadedNativeExports;
@@ -30,6 +32,40 @@ namespace AuroraScript.Compiler.Backend
             return descriptor;
         }
 
+        // Cache only the exported descriptors. Loaded closures and CLR method lookups
+        // belong to one compilation and must never be retained by an options snapshot.
+        private static readonly HostExportCatalog Builtins = new();
+        private static readonly ConditionalWeakTable<EngineOptions, Lazy<HostExportCatalog>> Catalogs = new();
+
+        internal static HostExportCatalog ForCompilation(EngineOptions options)
+        {
+            var metadata = options.Compiler.NativeTypes.Count == 0 && options.Packages.Count == 0
+                ? Builtins
+                : Catalogs.GetValue(options, static key => new Lazy<HostExportCatalog>(
+                    () => new HostExportCatalog(key.Compiler.NativeTypes, key.Packages))).Value;
+            return new HostExportCatalog(metadata, options.Runtime);
+        }
+
+        private HostExportCatalog()
+        {
+            _exports = new();
+            _constants = new();
+            _nativeObjects = new(StringComparer.Ordinal);
+            _nativeObjectsByClrType = new();
+            _packageTypeNames = new(ScriptPath.Comparer);
+            AddAssembly(typeof(AuroraEngine).Assembly);
+        }
+
+        private HostExportCatalog(HostExportCatalog metadata, RuntimeOptions runtimeOptions)
+        {
+            _exports = metadata._exports;
+            _constants = metadata._constants;
+            _dynamicSignatures = metadata._dynamicSignatures;
+            _nativeObjects = metadata._nativeObjects;
+            _nativeObjectsByClrType = metadata._nativeObjectsByClrType;
+            _packageTypeNames = metadata._packageTypeNames;
+            ClrTypes = new ClrTypeCatalog(runtimeOptions);
+        }
 
         public HostExportCatalog(IReadOnlyList<Type> nativeTypes)
             : this(nativeTypes, Array.Empty<NativePackageDefinition>(), RuntimeOptions.Default)
@@ -40,42 +76,44 @@ namespace AuroraScript.Compiler.Backend
             IReadOnlyList<Type> nativeTypes,
             IReadOnlyList<NativePackageDefinition> packages,
             RuntimeOptions runtimeOptions = null)
+            : this(Builtins, runtimeOptions ?? RuntimeOptions.Default)
         {
             ArgumentNullException.ThrowIfNull(nativeTypes);
             ArgumentNullException.ThrowIfNull(packages);
-            ClrTypes = new ClrTypeCatalog(runtimeOptions ?? RuntimeOptions.Default);
-            _exports = new Dictionary<ExportKey, HostExportDescriptor>();
-            _constants = new Dictionary<ExportKey, FieldInfo>();
-            _nativeObjects = new Dictionary<string, HostNativeObjectDescriptor>(StringComparer.Ordinal);
-            _nativeObjectsByClrType = new Dictionary<Type, HostNativeObjectDescriptor>();
-            _packageTypeNames = new Dictionary<string, string>(ScriptPath.Comparer);
-            AddAssembly(typeof(AuroraEngine).Assembly);
-            for (var i = 0; i < nativeTypes.Count; i++)
+            if (nativeTypes.Count == 0 && packages.Count == 0) return;
+
+            Dictionary<Assembly, HashSet<Type>> assemblies = null;
+            void Select(Type type)
             {
-                var nativeType = nativeTypes[i] ??
-                    throw new ArgumentException(
-                        "Native types cannot contain null.",
-                        nameof(nativeTypes));
-                if (nativeType.Assembly != typeof(AuroraEngine).Assembly)
+                if (type.Assembly == typeof(AuroraEngine).Assembly) return;
+                assemblies ??= new();
+                if (!assemblies.TryGetValue(type.Assembly, out var selected))
+                    assemblies.Add(type.Assembly, selected = new());
+                selected.Add(type);
+            }
+
+            foreach (var type in nativeTypes)
+                Select(type ?? throw new ArgumentException("Native types cannot contain null.", nameof(nativeTypes)));
+
+            if (packages.Count != 0)
+            {
+                _packageTypeNames = new(ScriptPath.Comparer);
+                foreach (var package in packages)
                 {
-                    AddAssembly(nativeType.Assembly, nativeType);
+                    if (package == null)
+                        throw new ArgumentException("Native packages cannot contain null.", nameof(packages));
+                    Select(package.NativeType);
+                    _packageTypeNames[package.Reference.FullPath] = package.TypeName;
+                    _packageTypeNames[package.ModulePath] = package.TypeName;
                 }
             }
 
-            for (var i = 0; i < packages.Count; i++)
-            {
-                var package = packages[i] ??
-                    throw new ArgumentException(
-                        "Native packages cannot contain null.",
-                        nameof(packages));
-                if (package.NativeType.Assembly != typeof(AuroraEngine).Assembly)
-                {
-                    AddAssembly(package.NativeType.Assembly, package.NativeType);
-                }
-
-                _packageTypeNames[package.Reference.FullPath] = package.TypeName;
-                _packageTypeNames[package.ModulePath] = package.TypeName;
-            }
+            if (assemblies == null) return;
+            _exports = new(Builtins._exports);
+            _constants = new(Builtins._constants);
+            _nativeObjects = new(Builtins._nativeObjects, StringComparer.Ordinal);
+            _nativeObjectsByClrType = new(Builtins._nativeObjectsByClrType);
+            foreach (var entry in assemblies) AddAssembly(entry.Key, entry.Value);
         }
 
         internal ClrTypeCatalog ClrTypes { get; }
@@ -85,9 +123,10 @@ namespace AuroraScript.Compiler.Backend
             string memberName,
             out HostExportDescriptor descriptor)
         {
-            return _exports.TryGetValue(
-                new ExportKey(globalName, memberName),
-                out descriptor);
+            if (_exports.TryGetValue(new ExportKey(globalName, memberName), out descriptor) &&
+                IsSelectedOwner(globalName, descriptor.Method.DeclaringType)) return true;
+            descriptor = null;
+            return false;
         }
 
         public bool TryGetConstant(
@@ -95,9 +134,19 @@ namespace AuroraScript.Compiler.Backend
             string memberName,
             out FieldInfo field)
         {
-            return _constants.TryGetValue(
-                new ExportKey(globalName, memberName),
-                out field);
+            if (_constants.TryGetValue(new ExportKey(globalName, memberName), out field) &&
+                IsSelectedOwner(globalName, field.DeclaringType)) return true;
+            field = null;
+            return false;
+        }
+
+        // The engine assembly also contains optional package implementations.
+        // Its presence in the shared index does not make the package a global.
+        private bool IsSelectedOwner(string name, Type declaringType)
+        {
+            return _nativeObjects.TryGetValue(name, out var owner)
+                ? owner.DeclaringType == declaringType
+                : _packageTypeNames.ContainsValue(name);
         }
 
         public bool TryGetPackageTypeName(ScriptSourceReference reference, out string typeName)
@@ -124,6 +173,7 @@ namespace AuroraScript.Compiler.Backend
 
             if (binding.IsUnshadowedGlobal)
             {
+                if (binding.Name == null || !_nativeObjects.ContainsKey(binding.Name)) return false;
                 ownerName = binding.Name;
                 return true;
             }
@@ -149,12 +199,12 @@ namespace AuroraScript.Compiler.Backend
             return false;
         }
 
-        private void AddAssembly(Assembly assembly, Type selectedType = null)
+        private void AddAssembly(Assembly assembly, HashSet<Type> selectedTypes = null)
         {
-            AddNativeObjects(assembly, selectedType);
+            AddNativeObjects(assembly, selectedTypes);
             foreach (var attribute in assembly.GetCustomAttributes<AuroraGeneratedConstantAttribute>())
             {
-                if (selectedType != null && attribute.DeclaringType != selectedType)
+                if (selectedTypes != null && !selectedTypes.Contains(attribute.DeclaringType))
                 {
                     continue;
                 }
@@ -185,8 +235,16 @@ namespace AuroraScript.Compiler.Backend
                 .GetCustomAttributes<AuroraGeneratedExportAttribute>();
             foreach (var attribute in attributes)
             {
-                if (selectedType != null && attribute.DeclaringType != selectedType)
+                if (selectedTypes != null && !selectedTypes.Contains(attribute.DeclaringType))
                 {
+                    continue;
+                }
+
+                if (attribute.DeclarationOnly)
+                {
+                    // Only application types can be exported as an @global file.
+                    if (selectedTypes != null)
+                        (_dynamicSignatures ??= new()).TryAdd(new ExportKey(attribute.GlobalName, attribute.MemberName), attribute);
                     continue;
                 }
 
@@ -245,6 +303,7 @@ namespace AuroraScript.Compiler.Backend
                 }
             }
 
+            if (selectedTypes != null) return; // Primitive factories are engine-owned.
             foreach (var owner in _nativeObjects.Values)
             {
                 if (owner.FactoryMemberName != null && (!owner.IsValueReceiver ||
@@ -368,6 +427,7 @@ namespace AuroraScript.Compiler.Backend
     internal sealed class HostExportDescriptor
     {
         private readonly ParameterInfo[] _parameters;
+        internal ParameterInfo[] Parameters => _parameters;
         public HostExportDescriptor(
             MethodInfo method,
             AuroraExportValueKind returnKind,

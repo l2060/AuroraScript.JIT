@@ -43,7 +43,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var entry = _session.Builder.DefineMethod(_module.Source.FullPath, name + "$store",
                     typeof(ScriptDatum), [typeof(ScriptContext), typeof(ScriptDatum)]);
                 var previous = _il;
-                var proof = _lastShapeProof;
                 _il = entry.IL;
                 try
                 {
@@ -51,7 +50,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitDatumBoundary(type);
                     _il.Emit(OpCodes.Ret);
                 }
-                finally { _il = previous; _lastShapeProof = proof; }
+                finally { _il = previous; }
                 EmitInt32(0);
                 ClosureMaterializer.EmitDelegate(_session, _il, entry.Method, FunctionCallConvention.Fast1);
             }

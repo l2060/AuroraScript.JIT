@@ -32,9 +32,8 @@ namespace AuroraScript.Compiler
             var sourcePath = ScriptPath.NormalizeFullPath(source.FullPath);
             var moduleSyntaxTrees = await BuildSyntaxTreeAsync(source, cancellationToken).ConfigureAwait(false);
             var globalDeclarations = await BuildGlobalDeclarationIndexAsync(cancellationToken).ConfigureAwait(false);
-            GlobalDeclarationScanner.BindAmbientFunctionTypes(moduleSyntaxTrees, globalDeclarations);
             LinkModules(moduleSyntaxTrees);
-            ValidateLinkedTypeReferences(moduleSyntaxTrees);
+            ValidateLinkedTypeReferences(moduleSyntaxTrees, globalDeclarations);
 
             var mainModule = moduleSyntaxTrees.First(
                 module => ScriptPath.Comparer.Equals(module.Source.FullPath, sourcePath));
@@ -123,12 +122,12 @@ namespace AuroraScript.Compiler
         }
 
         private void ValidateLinkedTypeReferences(
-            IReadOnlyList<ModuleDeclaration> modules)
+            IReadOnlyList<ModuleDeclaration> modules, GlobalDeclarationIndex globalDeclarations)
         {
             LinkedTypeReferenceValidator.Validate(
                 modules,
-                Options.Compiler.NativeTypes,
-                Options.Runtime);
+                Options,
+                globalDeclarations);
         }
 
         private void ValidateExplicitModuleNames(IReadOnlyList<ModuleDeclaration> modules)

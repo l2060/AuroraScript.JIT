@@ -10,13 +10,13 @@ import mem from 'seed';
 
 context bag;
 
-var __testCases = [];
+var Array __testCases = [];
 mem.go();
 
 
 
 func defineTest(name, run) {
-	(__testCases as Array).push({ name: name, run: run });
+	__testCases.push({ name: name, run: run });
 }
 
 // console.log(STR);

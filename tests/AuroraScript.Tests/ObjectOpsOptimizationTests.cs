@@ -9,6 +9,52 @@ namespace AuroraScript.Tests;
 
 public sealed class ObjectOpsOptimizationTests
 {
+    [Fact]
+    public void ArrayNumericIndicesPreserveValuesAndCheckFrozenWrites()
+    {
+        var array = new ScriptArray(1);
+        var receiver = ScriptDatum.FromArray(array);
+        var exact = ScriptDatum.FromUInt64(ulong.MaxValue);
+        var other = ScriptDatum.FromString("other");
+
+        Assert.True(ObjectOps.SetElementNumber(receiver, 7.9, exact).SameBits(exact));
+        Assert.Equal(8, array.Length);
+        Assert.True(ObjectOps.GetElementIndex(receiver, -1).SameBits(exact));
+        Assert.Equal(ValueKind.Null, array.GetElement(-1).Kind);
+        ScriptDatum result = default;
+        array.GetElement(-1, ref result);
+        Assert.True(result.SameBits(exact));
+        array.GetElement(int.MinValue, ref result);
+        Assert.Equal(ValueKind.Null, result.Kind);
+        Assert.Equal(ValueKind.Null, ObjectOps.GetElementNumber(receiver, 6.5).Kind);
+        Assert.True(ObjectOps.SetElementIndex(receiver, -8, other).SameBits(other));
+        Assert.True(ObjectOps.GetElementNumber(receiver, -8.5).SameBits(other));
+        Assert.True(ObjectOps.SetElementIndex(receiver, -9, exact).SameBits(exact));
+        Assert.True(array[0].SameBits(other));
+
+        array.Frozen();
+        Assert.Throws<AuroraRuntimeException>(() => ObjectOps.SetElementIndex(receiver, 0, exact));
+        Assert.Throws<AuroraRuntimeException>(() => ObjectOps.SetElementNumber(receiver, 8, other));
+        Assert.True(array[0].SameBits(other));
+        Assert.Equal(8, array.Length);
+    }
+
+    [Fact]
+    public void ImpossibleArrayIndexLeavesLengthAndContentsIntact()
+    {
+        var array = new ScriptArray(1);
+        var original = ScriptDatum.FromInt64(long.MinValue);
+        array[0] = original;
+        foreach (var index in new[] { Array.MaxLength, int.MaxValue })
+        {
+            Assert.Throws<AuroraRuntimeException>(() => array[index] = default);
+            Assert.Equal(1, array.Length);
+            Assert.True(array[0].SameBits(original));
+        }
+        array[1] = original;
+        Assert.True(array[1].SameBits(original));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

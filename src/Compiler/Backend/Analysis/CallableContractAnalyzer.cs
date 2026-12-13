@@ -1,4 +1,5 @@
 using AuroraScript.Compiler.Ast;
+using AuroraScript.Runtime.Types;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Tokens;
@@ -34,6 +35,43 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     function);
             }
             analyzer.ApplyLocalContracts();
+        }
+
+        // A compatible value may still need its checked entry. Inferred edges
+        // have no diagnostic site and simply decline native specialization.
+        internal static bool ValidateCompatibility(
+            Expression argument,
+            FunctionPlan function,
+            FunctionTypeDeclaration callable)
+        {
+            if (!callable.IsStrong) return false;
+            var actual = function.Declaration.Signature;
+            var expected = callable.Signature;
+            var arity = actual.Arity;
+            if (!ClosureFunction.AcceptsCount(arity, expected.Parameters.Count, out var fixedCount))
+            {
+                if (argument == null) return false;
+                var count = arity < 0 ? $"at least {fixedCount}" : fixedCount.ToString();
+                throw new AuroraCompilationException(AuroraCompilationStage.Emission, argument,
+                    $"Function value is incompatible with function type '{callable.Name.Value}': expected {expected.Parameters.Count} parameters but found {count}.");
+            }
+
+            var specialize = arity >= 0 && callable.CanSupplyContext;
+            for (var i = 0; i <= fixedCount; i++)
+            {
+                var source = actual.GetSlot(i);
+                var target = expected.GetSlot(i);
+                // Only a lambda can acquire missing annotations. A dynamic
+                // destination must never erase checks on the implementation.
+                if (source == null) { specialize &= function.IsLambda; continue; }
+                if (target == null) { specialize = false; continue; }
+                if (source.RefersToSameType(target)) continue;
+                if (argument == null) return false;
+                var slot = i == 0 ? "return type" : $"parameter {i}";
+                throw new AuroraCompilationException(AuroraCompilationStage.Emission, argument,
+                    $"Function value {slot} is incompatible with function type '{callable.Name.Value}': expected '{target.DisplayName}' but found '{source.DisplayName}'.");
+            }
+            return specialize;
         }
 
         private sealed class Analyzer
@@ -197,23 +235,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
             private void ApplyContract(Expression argumentExpression, FunctionPlan function,
                 FunctionTypeDeclaration callable, bool objectArgumentsAllowNull)
             {
-                if (function == null || function.HasRestParameter)
-                    return;
-
-                if (function.IsLambda)
+                if (function == null) return;
+                if (function.IsLambda && !function.HasRestParameter)
                     RecordParameterPredictions(function, callable);
-                if (!ValidateCompatibility(
-                        argumentExpression,
-                        function,
-                        callable) ||
-                    !HasCompleteNativeSignature(callable))
-                {
-                    return;
-                }
-                Apply(
-                    function,
-                    callable,
-                    objectArgumentsAllowNull);
+                if (ValidateCompatibility(argumentExpression, function, callable))
+                    Apply(function, callable, objectArgumentsAllowNull);
             }
 
             private bool TryGetLocalLambda(FunctionPlan owner, NameExpression name, out LocalLambda local)
@@ -260,7 +286,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
             private void ApplyIfComplete(FunctionPlan function, FunctionTypeDeclaration callable, bool allowsNull)
             {
                 if (function != null && !function.HasRestParameter && !function.HasDefaultParameters &&
-                    function.UpvalueSlots.Length == 0 && function.CapturedLocalSlots.Length == 0 && HasCompleteNativeSignature(callable))
+                    function.UpvalueSlots.Length == 0 && function.CapturedLocalSlots.Length == 0 &&
+                    callable.CanSupplyContext && ValidateCompatibility(null, function, callable))
                     Apply(function, callable, allowsNull);
             }
 
@@ -307,10 +334,9 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 for (var i = 0; i < count; i++)
                 {
                     var declared = callable.Parameters[i].DeclaredType;
-                    var flow = TypeReferenceFacts.GetFlowType(module, declared, _session.HostExports);
+                    var flow = TypeReferenceFacts.GetFlowType(module, declared, _session.HostExports, out var native);
                     if (flow == FlowValueType.None)
                         continue;
-                    TypeReferenceFacts.TryGetNativeObject(_session.HostExports, declared, out var native);
                     _module.RecordContextualParameter(function.Id, i, new ContextualParameterType(flow, native));
                 }
             }
@@ -388,58 +414,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 return argument != null;
             }
 
-            private bool ValidateCompatibility(
-                Expression argument,
-                FunctionPlan function,
-                FunctionTypeDeclaration callable)
-            {
-                if (!callable.IsStrong)
-                {
-                    return true;
-                }
-                if (function.Declaration.Parameters.Count !=
-                    callable.Parameters.Count)
-                {
-                    throw new AuroraCompilationException(AuroraCompilationStage.Emission,
-                        argument,
-                        $"Function value is incompatible with function type '{callable.Name.Value}': expected {callable.Parameters.Count} parameters but found {function.Declaration.Parameters.Count}.");
-                }
-                for (var i = 0; i < callable.Parameters.Count; i++)
-                {
-                    var expected =
-                        callable.Parameters[i].DeclaredType;
-                    var actual =
-                        function.Declaration.Parameters[i].DeclaredType;
-                    if (actual != null &&
-                        expected != null &&
-                        !actual.RefersToSameType(expected))
-                    {
-                        throw new AuroraCompilationException(AuroraCompilationStage.Emission,
-                            argument,
-                            $"Function value parameter {i + 1} is incompatible with function type '{callable.Name.Value}': expected '{expected.DisplayName}' but found '{actual.DisplayName}'.");
-                        }
-                }
-                if (function.Declaration.ReturnType != null &&
-                    callable.ReturnType != null &&
-                    !function.Declaration.ReturnType.RefersToSameType(callable.ReturnType))
-                {
-                    throw new AuroraCompilationException(AuroraCompilationStage.Emission,
-                        argument,
-                        $"Function value return type is incompatible with function type '{callable.Name.Value}': expected '{callable.ReturnType.DisplayName}' but found '{function.Declaration.ReturnType.DisplayName}'.");
-                }
-                return true;
-            }
-
             private void Apply(
                 FunctionPlan function,
                 FunctionTypeDeclaration callable,
                 bool objectArgumentsAllowNull)
             {
-                if (function.Declaration.Parameters.Count !=
-                    callable.Parameters.Count)
-                {
-                    return;
-                }
                 if (function.HasCallableTypeConflict)
                 {
                     return;
@@ -454,92 +433,28 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return;
                 }
 
-                for (var i = 0; i < callable.Parameters.Count; i++)
-                {
-                    var expected = callable.Parameters[i].DeclaredType;
-                    var actual = function.Declaration.Parameters[i].DeclaredType;
-                    // A checked function can serve a wider callable through its ordinary shell.
-                    // Its public native entry must keep the stronger declared parameter.
-                    if (actual != null && expected == null) return;
-                    if (actual != null &&
-                        expected != null &&
-                        !actual.RefersToSameType(expected))
-                    {
-                        return;
-                    }
-                }
-                if (function.Declaration.ReturnType != null &&
-                    !function.Declaration.ReturnType.RefersToSameType(callable.ReturnType))
-                {
-                    return;
-                }
-                if (!function.IsLambda)
-                {
-                    for (var i = 0;
-                        i < function.Declaration.Parameters.Count;
-                        i++)
-                    {
-                        if (function.Declaration.Parameters[i]
-                                .DeclaredType == null)
-                        {
-                            return;
-                        }
-                    }
-                    if (function.Declaration.ReturnType == null)
-                    {
-                        return;
-                    }
-                }
-                for (var i = 0; i < callable.Parameters.Count; i++)
-                {
-                    if (function.IsLambda)
-                    {
-                        var expected =
-                            callable.Parameters[i].DeclaredType;
-                        if (function.Declaration.Parameters[i].DeclaredType == null &&
-                            expected != null)
-                        {
-                            function.Declaration.Parameters[i].DeclaredType =
-                                objectArgumentsAllowNull
-                                    ? new TypeReference(
-                                        expected.Qualifier,
-                                        expected.Token)
-                                    {
-                                        Declaration = expected.Declaration,
-                                        AllowsNull = true
-                                    }
-                                    : expected;
-                        }
-                    }
-                }
                 if (function.IsLambda)
                 {
-                    function.Declaration.ApplyContextualReturnType(
-                        callable.ReturnType);
+                    for (var i = 0; i < callable.Parameters.Count; i++)
+                    {
+                        var parameter = function.Declaration.Parameters[i];
+                        var expected = callable.Parameters[i].DeclaredType;
+                        if (parameter.DeclaredType != null || expected == null) continue;
+                        parameter.DeclaredType = objectArgumentsAllowNull
+                            ? new TypeReference(expected.Qualifier, expected.Token)
+                            {
+                                Declaration = expected.Declaration,
+                                AllowsNull = true
+                            }
+                            : expected;
+                    }
+                    function.Declaration.ApplyContextualReturnType(callable.ReturnType);
                 }
                 function.CallableType = callable;
                 function.CallableTypeModule =
                     callable.Parent as ModuleDeclaration ??
                     _module.Declaration;
                 function.IsDirectCallCandidate = true;
-            }
-
-            private static bool HasCompleteNativeSignature(
-                FunctionTypeDeclaration callable)
-            {
-                if (callable.ReturnType == null)
-                {
-                    return false;
-                }
-                for (var i = 0; i < callable.Parameters.Count; i++)
-                {
-                    if (callable.Parameters[i].Initializer != null ||
-                        callable.Parameters[i].IsSpreadOperator)
-                    {
-                        return false;
-                    }
-                }
-                return true;
             }
 
             private static bool HasLocal(FunctionPlan function, NameExpression name)

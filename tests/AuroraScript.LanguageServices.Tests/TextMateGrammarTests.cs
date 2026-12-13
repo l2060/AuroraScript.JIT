@@ -100,6 +100,36 @@ public sealed class TextMateGrammarTests
     }
 
     [Theory]
+    [InlineData("var Number rate = 1.5;", "Number", "rate")]
+    [InlineData("export const int32 limit = 1;", "int32", "limit")]
+    [InlineData("var geo.Point origin = null;", "Point", "origin")]
+    [InlineData("const Array cases;", "Array", "cases")]
+    [InlineData("for (var Number item in values)", "Number", "item")]
+    public void TypedVariablesColorTypeAndBindingSeparately(string source, string type, string name)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(GetGrammarPath()));
+        var repository = document.RootElement.GetProperty("repository");
+        var rule = FindPattern(repository.GetProperty("declarations"), "meta.declaration.typed-variable.aurora")!.Value;
+        var match = Regex.Match(source, rule.GetProperty("match").GetString()!);
+        Assert.True(match.Success);
+        Assert.Equal(type, match.Groups[5].Value);
+        Assert.Equal(name, match.Groups[6].Value);
+        Assert.Equal("support.type.aurora", rule.GetProperty("captures").GetProperty("5").GetProperty("name").GetString());
+        Assert.Equal("variable.other.aurora", rule.GetProperty("captures").GetProperty("6").GetProperty("name").GetString());
+    }
+
+    [Theory]
+    [InlineData("var Number = 1;")]
+    [InlineData("const { a, b } = pair;")]
+    [InlineData("for (var item in values)")]
+    public void UntypedBindingsDoNotConsumeTypeTokens(string source)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(GetGrammarPath()));
+        AssertPatternDoesNotMatch(document.RootElement.GetProperty("repository"),
+            "declarations", "meta.declaration.typed-variable.aurora", source);
+    }
+
+    [Theory]
     [InlineData("Vec2 vec { x 1000 }", "Vec2", "vec")]
     [InlineData("Int64 i64 9007199254740993", "Int64", "i64")]
     [InlineData("UInt64 ui64 9807199254740993", "UInt64", "ui64")]

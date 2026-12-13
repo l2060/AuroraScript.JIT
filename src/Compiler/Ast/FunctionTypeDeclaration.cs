@@ -5,6 +5,30 @@ using System.Collections.Generic;
 
 namespace AuroraScript.Compiler.Ast
 {
+    // Shared source signature. Read it from a function after contextual inference
+    // so a lambda's return type is never cached before it has been determined.
+    internal readonly struct CallableSignature(IReadOnlyList<ParameterDeclaration> parameters, TypeReference returnType)
+    {
+        public IReadOnlyList<ParameterDeclaration> Parameters { get; } = parameters;
+        public TypeReference ReturnType { get; } = returnType;
+        public bool HasRest => Parameters.Count != 0 && Parameters[^1].IsSpreadOperator;
+        public int Arity => HasRest ? ~(Parameters.Count - 1) : Parameters.Count;
+
+        public bool IsStrong
+        {
+            get
+            {
+                if (ReturnType != null) return true;
+                for (var i = 0; i < Parameters.Count; i++)
+                    if (Parameters[i].DeclaredType != null) return true;
+                return false;
+            }
+        }
+
+        // The return type occupies slot zero in the emitted signature.
+        public TypeReference GetSlot(int index) => index == 0 ? ReturnType : Parameters[index - 1].DeclaredType;
+    }
+
     /// <summary>
     /// Declares a compile-time callable contract. Function types do not create
     /// runtime values; <c>func</c> declarations remain the only function bodies.
@@ -20,43 +44,33 @@ namespace AuroraScript.Compiler.Ast
         {
             Access = access;
             Name = name ?? throw new ArgumentNullException(nameof(name));
-            Parameters = parameters ?? Array.Empty<ParameterDeclaration>();
-            ReturnType = returnType;
+            Signature = new(parameters ?? Array.Empty<ParameterDeclaration>(), returnType);
             IsDeclare = isDeclare;
-            for (var i = 0; i < Parameters.Count; i++)
-            {
-                Parameters[i].Parent = this;
-            }
+            IsStrong = Signature.IsStrong;
+            for (var i = 0; i < Parameters.Count; i++) Parameters[i].Parent = this;
+        }
+
+        // A global function also has a value signature. Its parameter nodes still
+        // belong to the original declaration and are validated there.
+        internal FunctionTypeDeclaration(FunctionDeclaration function)
+        {
+            Name = function.Name;
+            Signature = function.Signature;
+            IsDeclare = true;
+            IsStrong = Signature.IsStrong;
+            Parent = function.Parent;
+            Range = function.Range;
         }
 
         public MemberAccess Access { get; }
-
         public Token Name { get; }
-
-        public IReadOnlyList<ParameterDeclaration> Parameters { get; }
-
-        /// <summary>
-        /// A callable is weak only when both its parameters and return are untyped.
-        /// </summary>
-        public TypeReference ReturnType { get; }
-
+        public CallableSignature Signature { get; }
+        public IReadOnlyList<ParameterDeclaration> Parameters => Signature.Parameters;
+        public TypeReference ReturnType => Signature.ReturnType;
         public bool IsDeclare { get; }
-
-        public bool IsStrong =>
-            ReturnType != null ||
-            HasTypedParameter();
-
-        private bool HasTypedParameter()
-        {
-            for (var i = 0; i < Parameters.Count; i++)
-            {
-                if (Parameters[i].DeclaredType != null)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
+        public bool IsStrong { get; }
+        // The parser excludes defaults and rest parameters on strong contracts.
+        public bool CanSupplyContext => ReturnType != null;
 
         public override void Accept(IAstVisitor visitor)
         {

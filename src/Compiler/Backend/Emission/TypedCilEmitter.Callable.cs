@@ -3,7 +3,6 @@ using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Runtime;
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 
@@ -11,8 +10,6 @@ namespace AuroraScript.Compiler.Backend.Emission
 {
     internal sealed partial class TypedCilEmitter
     {
-        private Dictionary<FunctionTypeDeclaration, CallablePlan> _callablePlans;
-
         private bool TryEmitCallableCall(
             FunctionCallExpression call,
             bool materializeVoid,
@@ -32,7 +29,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     ValidateBoundary(call.Arguments[i], callable.Parameters[i].DeclaredType);
             }
 
-            if (target is NameExpression && CanUseCallableThunk(call, plan))
+            if (CanUseCallableThunk(call, plan))
             {
                 returnKind = EmitCallableThunkCall(call, plan, materializeVoid);
             }
@@ -52,14 +49,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             FunctionTypeDeclaration callable,
             ModuleDeclaration callableModule)
         {
-            _callablePlans ??= new(ReferenceEqualityComparer.Instance);
-            if (_callablePlans.TryGetValue(callable, out var plan))
-                return plan;
+            var plan = _session.GetCallable(callable);
+            if (plan.ParameterTypes != null) return plan;
 
             var returnFlow = TypeReferenceFacts.GetFlowType(
-                callableModule, callable.ReturnType, _session.CompileSession.HostExports);
-            TypeReferenceFacts.TryGetNativeObject(
-                _session.CompileSession.HostExports, callable.ReturnType, out var nativeReturn);
+                callableModule, callable.ReturnType, _session.CompileSession.HostExports, out var nativeReturn);
             var returnType = new DirectParameterType(returnFlow, nativeObject: nativeReturn);
             var returnsVoid = TypeReferenceFacts.IsVoid(callable.ReturnType);
             var canUseThunk = callable.Parameters.Count < TypedRuntimeMetadata.Invoke.Length &&
@@ -70,11 +64,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 var parameter = callable.Parameters[i];
                 var declared = parameter.DeclaredType;
-                var flow = declared == null ? FlowValueType.Dynamic :
-                    TypeReferenceFacts.GetFlowType(
-                        callableModule, declared, _session.CompileSession.HostExports);
-                TypeReferenceFacts.TryGetNativeObject(
-                    _session.CompileSession.HostExports, declared, out var native);
+                var flow = TypeReferenceFacts.GetFlowType(
+                    callableModule, declared, _session.CompileSession.HostExports, out var native);
+                if (declared == null) flow = FlowValueType.Dynamic;
                 var type = new DirectParameterType(flow, nativeObject: native);
                 parameterTypes[i] = type;
                 canUseThunk &= parameter.Initializer == null && !parameter.IsSpreadOperator &&
@@ -90,8 +82,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     delegateSignature[i + 1] = GetNativeParameterType(parameterTypes[i]);
                 delegateSignature[^1] = returnsVoid ? typeof(void) : GetNativeParameterType(returnType);
             }
-            plan = new CallablePlan(callable, parameterTypes, delegateSignature, returnType);
-            _callablePlans.Add(callable, plan);
+            plan.SetNativeSignature(parameterTypes, delegateSignature, returnType);
             return plan;
         }
 
@@ -134,42 +125,48 @@ namespace AuroraScript.Compiler.Backend.Emission
                 il.Emit(OpCodes.Ldsfld, TypedRuntimeMetadata.DatumNull);
                 return StackValueKind.Datum;
             }
-            var previous = _il;
-            _il = il;
-            try { EmitDatumBoundary(callable.ReturnType, callable.Parent as ModuleDeclaration); }
-            finally { _il = previous; }
+            return EmitCheckedNativeValue(il, callable.ReturnType, returnType,
+                callable.Parent as ModuleDeclaration, keepPackedDatum: true);
+        }
+    }
 
-            // Packed storage is not a script value; keep the checked datum when
-            // no native object representation is available.
-            if (returnType.NativeObject == null && FlowValueTypeFacts.IsPackedArray(returnType.Type))
-                return StackValueKind.Datum;
-            EmitDatumToNativeParameter(il, returnType);
-            return GetCallableReturnKind(returnType);
+    // One plan per declaration in this compilation. Checking a value does not
+    // require a delegate, and a direct call need not materialize a checked view.
+    internal sealed class CallablePlan
+    {
+        public CallablePlan(FunctionTypeDeclaration callable, int id)
+        {
+            Callable = callable;
+            Id = id;
+            var signature = callable.Signature;
+            for (var i = 0; i <= signature.Parameters.Count; i++)
+            {
+                if (signature.GetSlot(i)?.Declaration is not TypeDeclaration) continue;
+                HasStructuralChecks = true;
+                break;
+            }
         }
 
-        private sealed class CallablePlan
-        {
-            public CallablePlan(
-                FunctionTypeDeclaration callable,
-                DirectParameterType[] parameterTypes,
-                Type[] delegateSignature,
-                DirectParameterType returnType)
-            {
-                Callable = callable;
-                ParameterTypes = parameterTypes;
-                DelegateSignature = delegateSignature;
-                DelegateType = delegateSignature == null ? null :
-                    System.Linq.Expressions.Expression.GetDelegateType(delegateSignature);
-                ReturnType = returnType;
-            }
+        public FunctionTypeDeclaration Callable { get; }
+        public int Id { get; }
+        public bool HasStructuralChecks { get; }
+        public bool ReturnsVoid => TypeReferenceFacts.IsVoid(Callable.ReturnType);
 
-            public FunctionTypeDeclaration Callable { get; }
-            public DirectParameterType[] ParameterTypes { get; }
-            public Type[] DelegateSignature { get; }
-            public Type DelegateType { get; }
-            public bool ReturnsVoid => TypeReferenceFacts.IsVoid(Callable.ReturnType);
-            public DirectParameterType ReturnType { get; }
-            public MethodInfo Thunk { get; set; }
+        private string _types;
+        public string Types => _types ??= ClosureMaterializer.SignatureTypes(Callable.Signature, out _);
+        public (FieldInfo Field, int DelegateId) View { get; set; }
+        public DirectParameterType[] ParameterTypes { get; private set; }
+        public DirectParameterType ReturnType { get; private set; }
+        public Type[] DelegateSignature { get; private set; }
+        public Type DelegateType { get; private set; }
+        public MethodInfo Thunk { get; set; }
+
+        public void SetNativeSignature(DirectParameterType[] parameters, Type[] signature, DirectParameterType result)
+        {
+            ParameterTypes = parameters;
+            ReturnType = result;
+            DelegateSignature = signature;
+            DelegateType = signature == null ? null : System.Linq.Expressions.Expression.GetDelegateType(signature);
         }
     }
 }

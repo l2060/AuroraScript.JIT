@@ -1,5 +1,6 @@
 using AuroraScript;
 using AuroraScript.Core;
+using AuroraScript.LanguageServices.Internal;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Interop;
 using AuroraScript.Runtime.Types;
@@ -77,6 +78,8 @@ internal sealed class AuroraMcpServer
                 "initialize" => Response(id, InitializeResult(parameters)),
                 "notifications/initialized" => null,
                 "ping" => Response(id, new JsonObject()),
+                "prompts/list" => Response(id, ListPrompts()),
+                "prompts/get" => Response(id, GetDesignPrompt(parameters)),
                 "resources/list" => Response(id, ListResources()),
                 "resources/read" => Response(id, ReadResource(parameters)),
                 "tools/list" => Response(id, ListTools()),
@@ -104,13 +107,68 @@ internal sealed class AuroraMcpServer
             ["serverInfo"] = new JsonObject
             {
                 ["name"] = "AuroraScript.Mcp",
-                ["version"] = "4.0.0"
+                ["version"] = "4.0.1"
             },
+            ["instructions"] = "For AuroraScript design, start with aurora_get_document(id=typed-patterns) or the aurora_design_script prompt. Confirm host capabilities and module vs block before writing code. Use aurora_check_script or aurora_check_file for compilation and aurora_validate_best_practices for additional advice.",
             ["capabilities"] = new JsonObject
             {
+                ["prompts"] = new JsonObject(),
                 ["resources"] = new JsonObject(),
                 ["tools"] = new JsonObject()
             }
+        };
+    }
+
+    private const string DesignPrompt = "aurora_design_script";
+
+    private static JsonObject ListPrompts() => new()
+    {
+        ["prompts"] = new JsonArray(new JsonObject
+        {
+            ["name"] = DesignPrompt,
+            ["description"] = "Design and validate an AuroraScript module or function body with a tested example.",
+            ["arguments"] = new JsonArray(
+                new JsonObject { ["name"] = "task", ["description"] = "Goal, inputs, outputs and host constraints", ["required"] = true },
+                new JsonObject { ["name"] = "pattern", ["description"] = "jobs for callbacks (default) or packed for numeric buffers" })
+        })
+    };
+
+    private JsonObject GetDesignPrompt(JsonObject? parameters)
+    {
+        if (parameters?["name"]?.GetValue<string>() != DesignPrompt)
+            throw new ArgumentException("Unknown AuroraScript prompt.");
+        var arguments = parameters["arguments"] as JsonObject ?? new JsonObject();
+        var task = ReadRequiredString(arguments, "task");
+        var example = arguments["pattern"]?.GetValue<string>() switch
+        {
+            null or "jobs" => "valid/typed-jobs.as",
+            "packed" => "valid/packed-scale.as",
+            _ => throw new ArgumentException("Choose jobs or packed for pattern.")
+        };
+        var guide = _resources["aurora://docs/typed-patterns"].ReadText();
+        var source = GetExample(new JsonObject { ["path"] = example }).ReadText();
+        var text = $"""
+            Write AuroraScript for the following request. State any host assumptions.
+            Give a brief design, runnable code, and the checks performed. Keep only
+            the patterns the task needs. Use the user's language for explanations.
+
+            {guide}
+
+            Example from {example}
+            ```as
+            {source}
+            ```
+
+            User request
+            {task}
+            """;
+        return new JsonObject
+        {
+            ["messages"] = new JsonArray(new JsonObject
+            {
+                ["role"] = "user",
+                ["content"] = new JsonObject { ["type"] = "text", ["text"] = text }
+            })
         };
     }
 
@@ -162,7 +220,7 @@ internal sealed class AuroraMcpServer
             {
                 Tool(
                     "aurora_get_document",
-                    "Read an AuroraScript language-pack document by id.",
+                    "Read an AuroraScript language-pack document. Start with typed-patterns for code design and runnable examples.",
                     new JsonObject
                     {
                         ["type"] = "object",
@@ -175,7 +233,9 @@ internal sealed class AuroraMcpServer
                                 ["enum"] = new JsonArray(
                                     "ai",
                                     "script-best-practices",
+                                    "typed-patterns",
                                     "language",
+                                    "language-design",
                                     "performance",
                                     "compiler-runtime-map",
                                     "host-integration",
@@ -480,10 +540,12 @@ internal sealed class AuroraMcpServer
         var alias = id.ToLowerInvariant() switch
         {
             "ai" => "docs/aurora-script-ai.md",
+            "typed-patterns" => "docs/typed-patterns.md",
             "script-best-practices" => "docs/script-authoring-best-practices.md",
             "authoring" => "docs/script-authoring-best-practices.md",
             "best-practices" => "docs/script-authoring-best-practices.md",
             "language" => "docs/language-reference.md",
+            "language-design" => "docs/language-design.md",
             "performance" => "docs/performance-best-practices.md",
             "compiler-runtime-map" => "docs/compiler-runtime-map.md",
             "host-integration" => "docs/host-integration.md",
@@ -925,6 +987,8 @@ internal sealed class AuroraMcpServer
     {
         var source = arguments["source"]?.GetValue<string>() ?? string.Empty;
         var mode = arguments["mode"]?.GetValue<string>() ?? "module";
+        // Preserve offsets while excluding comments and string literals.
+        source = LightweightDeclarations.MaskCommentsAndStrings(source);
         var warnings = new JsonArray();
 
         AddPatternWarnings(
@@ -932,7 +996,7 @@ internal sealed class AuroraMcpServer
             source,
             @"for\s*\([^;]*;[^;]*<[^;]*\.[A-Za-z_][A-Za-z0-9_]*\s*;[^)]*\)",
             "loop.dynamic-bound",
-            "Cache dynamic loop bounds such as items.length in a local variable before the loop.");
+            "Cache the loop bound only if it stays stable. Keep the live read when a callback or the loop can change it.");
         AddPatternWarnings(
             warnings,
             source,
@@ -942,7 +1006,7 @@ internal sealed class AuroraMcpServer
         AddPatternWarnings(
             warnings,
             source,
-            @"\bvar\s+[A-Za-z_$\u4e00-\u9fbb][\w$\u4e00-\u9fbb]*\s*=.*?,\s*[A-Za-z_$\u4e00-\u9fbb]",
+            @"\b(?:var|const)\s+(?:[\w$.]+\s+)?[\w$]+\s*=[^;,({\[]*,\s*[\w$]+\s*(?==|;)",
             "declaration.multi-binding",
             "Declare one name per var or const statement.");
 
@@ -958,6 +1022,7 @@ internal sealed class AuroraMcpServer
 
         return new JsonObject
         {
+            ["guide"] = "aurora://docs/typed-patterns",
             ["valid"] = warnings.Count == 0,
             ["warnings"] = warnings
         };
@@ -1455,9 +1520,11 @@ internal sealed class AuroraMcpServer
     {
         return relativePath switch
         {
+            "docs/typed-patterns.md" => "aurora://docs/typed-patterns",
             "docs/aurora-script-ai.md" => "aurora://docs/ai",
             "docs/script-authoring-best-practices.md" => "aurora://docs/script-best-practices",
             "docs/language-reference.md" => "aurora://docs/language",
+            "docs/language-design.md" => "aurora://docs/language-design",
             "docs/performance-best-practices.md" => "aurora://docs/performance",
             "docs/compiler-runtime-map.md" => "aurora://docs/compiler-runtime-map",
             "docs/host-integration.md" => "aurora://docs/host-integration",
@@ -1476,9 +1543,11 @@ internal sealed class AuroraMcpServer
         {
             "README.md" => "AuroraScript language pack README",
             "llms.txt" => "AuroraScript LLM entrypoint",
+            "docs/typed-patterns.md" => "AuroraScript typed module patterns",
             "docs/aurora-script-ai.md" => "AuroraScript AI reference",
             "docs/script-authoring-best-practices.md" => "AuroraScript script authoring best practices",
             "docs/language-reference.md" => "AuroraScript language reference",
+            "docs/language-design.md" => "AuroraScript language design principles",
             "docs/performance-best-practices.md" => "AuroraScript performance best practices",
             "docs/compiler-runtime-map.md" => "AuroraScript compiler runtime map",
             "docs/host-integration.md" => "AuroraScript host integration guide",
@@ -1500,9 +1569,11 @@ internal sealed class AuroraMcpServer
     {
         return relativePath switch
         {
+            "docs/typed-patterns.md" => "Choose dynamic boundaries, checked callbacks and native buffers. Includes a validation workflow and two runnable examples.",
             "docs/aurora-script-ai.md" => "Primary AI reference for syntax, semantics, runtime APIs, and pitfalls.",
             "docs/script-authoring-best-practices.md" => "Recommended defaults for AI-generated AuroraScript modules, blocks, imports, data shapes, and validation.",
             "docs/language-reference.md" => "Human-readable language reference.",
+            "docs/language-design.md" => "Dynamic and typed bindings, assertion boundaries and optimization rules (Chinese).",
             "docs/performance-best-practices.md" => "Performance guidance for compiler and runtime usage.",
             "docs/compiler-runtime-map.md" => "Source map for maintainers and AI agents.",
             "docs/host-integration.md" => "Host-side .NET API guide, including resolver, execution, CLR interop, native host exports, and advanced source loading patterns.",

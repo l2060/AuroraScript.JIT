@@ -109,7 +109,7 @@
     "VariableDeclaration": {
       "allOf": [
         { "$ref": "#/$defs/NodeBase" },
-        { "type": "object", "properties": { "kind": { "const": "VariableDeclaration" }, "name": { "type": ["string", "null"] }, "isConst": { "type": "boolean" }, "initializer": { "$ref": "#/$defs/Expression" } } }
+        { "type": "object", "properties": { "kind": { "const": "VariableDeclaration" }, "name": { "type": ["string", "null"] }, "isConst": { "type": "boolean" }, "declaredType": { "type": ["string", "null"] }, "initializer": { "$ref": "#/$defs/Expression" } } }
       ]
     },
     "EnumDeclaration": { "$ref": "#/$defs/NodeBase" },

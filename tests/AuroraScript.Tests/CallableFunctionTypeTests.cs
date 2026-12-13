@@ -802,6 +802,60 @@ public sealed class CallableFunctionTypeTests
     }
 
 #if NET9_0_OR_GREATER
+    [Fact]
+    public async Task LocalCopiesAndMethodFieldsShareTheNativeCallPath()
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            type F(Number x) Number;
+            type Job { func work(Number x) Number; }
+            native func plus(Number x) Number { return x + 1; }
+            func use(F f) Number { var F copy = f; return copy(2); }
+            func runJob(Job job) Number { return job.work(3) + job['work'](4); }
+            export func run() { return use(plus) + runJob({work: plus}); }
+            """, CompilationMode.Persistence);
+        using (domain)
+            ScriptAssert.Equal(12, TestWorkspace.Execute(domain, "run"));
+        var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+            .GetTypes().SelectMany(t => t.GetMethods()).ToArray();
+        var thunk = Assert.Single(methods, method => method.Name.Contains("$callable", StringComparison.Ordinal));
+        var copy = Assert.Single(methods, method => method.Name.StartsWith("use$typed", StringComparison.Ordinal));
+        var calls = StringOptimizationTests.GetCalls(copy);
+        Assert.DoesNotContain(calls, call => call.Name == nameof(CallFrameOps.BindCallable));
+        Assert.Single(calls, call => call.Name == nameof(TypeCheckOps.CheckCallableSignature));
+        Assert.Single(calls, call => call.Name == thunk.Name);
+        var job = Assert.Single(methods, method => method.Name.StartsWith("runJob$typed", StringComparison.Ordinal));
+        Assert.Equal(2, StringOptimizationTests.GetCalls(job).Count(call => call.Name == thunk.Name));
+    }
+
+    [Fact]
+    public async Task CompatibleModulesShareThunksWhileDifferentReturnsStaySeparate()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("other.as", """
+            @module(OTHER);
+            export type Supply() Number;
+            export func read(Supply f) Number { return f(); }
+            """);
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            import other from 'other';
+            type Local() Number;
+            type Text() String;
+            func local(Local f) Number { return f(); }
+            func text(Text f) String { return f(); }
+            func imported(other.Supply f) Number { return f(); }
+            export func run() { return [local(()=>1), other.read(()=>2), imported(()=>3), text(()=>'ok')]; }
+            """, CompilationMode.Persistence);
+        using (domain)
+            ScriptAssert.Equal(new object[] { 1, 2, 3, "ok" }, TestWorkspace.Execute(domain, "run"));
+        var thunks = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+            .GetTypes().SelectMany(t => t.GetMethods()).Where(m => m.Name.Contains("$callable", StringComparison.Ordinal)).ToArray();
+        Assert.Single(thunks, method => method.ReturnType == typeof(double));
+        Assert.Single(thunks, method => method.ReturnType == typeof(string));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(10)]

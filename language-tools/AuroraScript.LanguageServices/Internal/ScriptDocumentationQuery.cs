@@ -103,11 +103,16 @@ internal static class ScriptDocumentationQuery
     private static bool TryGetStatementHover(
         string sourceName,
         string sourceText,
-        Compiler.Ast.Statements.Statement statement,
+        Compiler.Ast.Statements.Statement? statement,
         TextPosition position,
         out HoverResult hover)
     {
         hover = null!;
+        if (statement == null || (statement.Range.StartLine > 0 && !Contains(TextRange.FromSourceSpan(statement.Range), position)))
+        {
+            return false;
+        }
+
         switch (statement)
         {
             case FunctionDeclaration function:
@@ -122,7 +127,7 @@ internal static class ScriptDocumentationQuery
                     sourceName,
                     sourceText,
                     variable.Name.Value,
-                    variable.IsConst ? "const" : "var",
+                    VariableDeclarationPrefix(variable),
                     variable.Name.Range.StartLine,
                     TextRange.FromSourceSpan(variable.Name.Range),
                     out hover);
@@ -140,6 +145,21 @@ internal static class ScriptDocumentationQuery
                     enumDeclaration.Identifier.Range.StartLine,
                     TextRange.FromSourceSpan(enumDeclaration.Identifier.Range),
                     out hover);
+            case ForInStatement loop:
+                return TryGetStatementHover(sourceName, sourceText, loop.Initializer, position, out hover) ||
+                    TryGetStatementHover(sourceName, sourceText, loop.Body, position, out hover);
+            case ForStatement loop:
+                return TryGetStatementHover(sourceName, sourceText, loop.Initializer as Statement, position, out hover) ||
+                    TryGetStatementHover(sourceName, sourceText, loop.Body, position, out hover);
+            case IfStatement branch:
+                return TryGetStatementHover(sourceName, sourceText, branch.Body, position, out hover) ||
+                    TryGetStatementHover(sourceName, sourceText, branch.Else, position, out hover);
+            case WhileStatement loop:
+                return TryGetStatementHover(sourceName, sourceText, loop.Body, position, out hover);
+            case TryStatement guarded:
+                return TryGetStatementHover(sourceName, sourceText, guarded.Body, position, out hover) ||
+                    TryGetStatementHover(sourceName, sourceText, guarded.CatchBody, position, out hover) ||
+                    TryGetStatementHover(sourceName, sourceText, guarded.FinallyBody, position, out hover);
             case Compiler.Ast.Statements.BlockStatement block:
                 for (var i = 0; i < block.Functions.Count; i++)
                 {
@@ -173,7 +193,7 @@ internal static class ScriptDocumentationQuery
         if (function.Name == null ||
             !Contains(TextRange.FromSourceSpan(function.Name.Range), position))
         {
-            return false;
+            return TryGetStatementHover(sourceName, sourceText, function.Body, position, out hover);
         }
 
         return TryBuildFunctionHover(sourceName, sourceText, function, TextRange.FromSourceSpan(function.Name.Range), out hover);
@@ -201,12 +221,11 @@ internal static class ScriptDocumentationQuery
             builder.Append("native ");
         }
 
-        AppendFunctionSignature(
+        CallableDisplay.Append(
             builder,
             "func",
             function.Name.Value,
-            function.Parameters,
-            function.ReturnType);
+            function.Signature);
         builder.Append("\n```");
         AppendComments(builder, comments);
         hover = new HoverResult(builder.ToString(), hoverRange);
@@ -231,19 +250,18 @@ internal static class ScriptDocumentationQuery
             builder.Append("declare ");
         }
 
-        AppendFunctionSignature(
+        CallableDisplay.Append(
             builder,
             "type",
             functionType.Name.Value,
-            functionType.Parameters,
-            functionType.ReturnType);
+            functionType.Signature);
         builder.Append(";\n```");
         AppendComments(builder, comments);
         hover = new HoverResult(builder.ToString(), hoverRange);
         return true;
     }
 
-    private static bool TryFindFunction(ModuleDeclaration module, TextRange definitionRange, out FunctionDeclaration function)
+    internal static bool TryFindFunction(ModuleDeclaration module, TextRange definitionRange, out FunctionDeclaration function)
     {
         function = null!;
         for (var i = 0; i < module.Functions.Count; i++)
@@ -329,6 +347,16 @@ internal static class ScriptDocumentationQuery
             case SetPropertyExpression setProperty:
                 return TryFindMemberDeclaration(setProperty.Object, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(setProperty.Value, sourceName, sourceText, definitionRange, hoverRange, out hover);
+            case VariableDeclaration variable when variable.Name != null &&
+                SameRange(TextRange.FromSourceSpan(variable.Name.Range), definitionRange):
+                return TryBuildDeclarationHover(
+                    definitionRange.FileName,
+                    sourceText,
+                    variable.Name.Value,
+                    VariableDeclarationPrefix(variable),
+                    variable.Name.Range.StartLine,
+                    hoverRange,
+                    out hover);
             case VariableDeclaration variable:
                 return TryFindMemberDeclaration(variable.Initializer, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case FunctionDeclaration function:
@@ -446,12 +474,11 @@ internal static class ScriptDocumentationQuery
         builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n');
         if (value is LambdaExpression lambda)
         {
-            AppendFunctionSignature(
+            CallableDisplay.Append(
                 builder,
                 "func",
                 name,
-                lambda.Function.Parameters,
-                lambda.Function.ReturnType);
+                lambda.Function.Signature);
         }
         else
         {
@@ -494,43 +521,6 @@ internal static class ScriptDocumentationQuery
                 return false;
             default:
                 return false;
-        }
-    }
-
-    private static void AppendFunctionSignature(
-        StringBuilder builder,
-        string keyword,
-        string name,
-        IReadOnlyList<ParameterDeclaration> parameters,
-        TypeReference returnType)
-    {
-        builder.Append(keyword).Append(' ').Append(name).Append('(');
-        for (var i = 0; i < parameters.Count; i++)
-        {
-            if (i > 0)
-            {
-                builder.Append(", ");
-            }
-
-            if (parameters[i].DeclaredType != null)
-            {
-                builder
-                    .Append(parameters[i].DeclaredType.DisplayName)
-                    .Append(' ');
-            }
-
-            if (parameters[i].IsSpreadOperator)
-            {
-                builder.Append("...");
-            }
-
-            builder.Append(parameters[i].Name.Value);
-        }
-
-        builder.Append(')');
-        if (returnType != null)
-        {
-            builder.Append(' ').Append(returnType.DisplayName);
         }
     }
 
@@ -591,16 +581,6 @@ internal static class ScriptDocumentationQuery
         hover = null!;
         switch (node)
         {
-            case VariableDeclaration variable when variable.Name != null &&
-                SameRange(TextRange.FromSourceSpan(variable.Name.Range), definitionRange):
-                return TryBuildDeclarationHover(
-                    definitionRange.FileName,
-                    sourceText,
-                    variable.Name.Value,
-                    variable.IsConst ? "const" : "var",
-                    variable.Name.Range.StartLine,
-                    hoverRange,
-                    out hover);
             case EnumDeclaration enumDeclaration when enumDeclaration.Identifier != null &&
                 SameRange(TextRange.FromSourceSpan(enumDeclaration.Identifier.Range), definitionRange):
                 return TryBuildDeclarationHover(
@@ -623,6 +603,12 @@ internal static class ScriptDocumentationQuery
             default:
                 return false;
         }
+    }
+
+    private static string VariableDeclarationPrefix(VariableDeclaration variable)
+    {
+        var keyword = variable.IsConst ? "const" : "var";
+        return variable.DeclaredType == null ? keyword : $"{keyword} {variable.DeclaredType.DisplayName}";
     }
 
     private static bool TryBuildDeclarationHover(

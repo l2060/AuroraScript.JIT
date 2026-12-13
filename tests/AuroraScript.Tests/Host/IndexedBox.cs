@@ -9,6 +9,15 @@ public sealed partial class IndexedBox : ScriptObject, IAuroraNativeIndexer
 {
     private ScriptDatum _value;
 
+    [Export("count")]
+    public int Count;
+
+    [Export("limit")]
+    public readonly int Limit = 10;
+
+    [Export("size", IsGetter = true)]
+    public int Size() => 1;
+
     [Export]
     public IndexedBox() : base(NativePrototype) { }
 
@@ -17,6 +26,9 @@ public sealed partial class IndexedBox : ScriptObject, IAuroraNativeIndexer
         get => index == 0 ? _value : default;
         set { if (index == 0) _value = value; }
     }
+
+    [Export("custom", Writable = true)]
+    public double Custom() => 1;
 
     [Export("clear")]
     public void Clear() => _value = default;

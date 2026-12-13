@@ -132,6 +132,25 @@ public sealed class BuiltInModuleTests
         Assert.Equal(typeof(CustomPackageSupport), Assert.Single(options.Packages).NativeType);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PackageExportsRequireAnImportEvenWhenThePackageIsEnabled(bool enabled)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("main.as", """
+            @module(TEST);
+            export func run() { return fs.isFile("absent.txt"); }
+            """);
+        var options = CreateOptions(workspace.Root, enabled);
+        var catalog = HostExportCatalog.ForCompilation(options);
+        Assert.Equal(enabled, catalog.TryGetGlobal("fs", "isFile", out _));
+        var engine = new AuroraEngine(options);
+        await engine.BuildAsync("main.as");
+        using var domain = engine.CreateDomain();
+        Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "run"));
+    }
+
     [Fact]
     public void HostExportCatalogIndexesEnabledPackageMembers()
     {

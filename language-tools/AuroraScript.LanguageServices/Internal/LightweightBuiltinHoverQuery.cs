@@ -2,14 +2,11 @@ using AuroraScript.LanguageServices.Builtins;
 using AuroraScript.LanguageServices.Features.Hover;
 using AuroraScript.LanguageServices.Text;
 using System;
-using System.Text.RegularExpressions;
 
 namespace AuroraScript.LanguageServices.Internal;
 
 internal static class LightweightBuiltinHoverQuery
 {
-    private const string IdentifierBoundary = @"[$_\p{L}\p{Nd}]";
-
     public static bool TryResolve(
         BuiltinApiCatalog builtins,
         string sourceText,
@@ -24,7 +21,7 @@ internal static class LightweightBuiltinHoverQuery
             return false;
         }
 
-        var maskedSource = MaskCommentsAndStrings(sourceText);
+        var maskedSource = LightweightDeclarations.MaskCommentsAndStrings(sourceText);
         if (token.Start >= maskedSource.Length ||
             maskedSource[token.Start] == ' ')
         {
@@ -33,7 +30,7 @@ internal static class LightweightBuiltinHoverQuery
 
         if (TryReadIdentifierBeforeDot(maskedSource, token.Start, out var ownerName))
         {
-            if (!IsTextuallyDeclaredName(maskedSource, ownerName) &&
+            if (!LightweightDeclarations.IsTextuallyDeclaredName(maskedSource, ownerName) &&
                 builtins.TryGetGlobalMember(ownerName, token.Value, out var member))
             {
                 hover = new HoverResult(BuiltinFormat.FormatMember(member, locale), RangeFromOffsets(sourceText, token.Start, token.End));
@@ -44,14 +41,14 @@ internal static class LightweightBuiltinHoverQuery
         }
 
         if (TryReadIdentifierAfterDot(maskedSource, token.End, out _) &&
-            !IsTextuallyDeclaredName(maskedSource, token.Value) &&
+            !LightweightDeclarations.IsTextuallyDeclaredName(maskedSource, token.Value) &&
             builtins.TryGetGlobal(token.Value, out var owner))
         {
             hover = new HoverResult(BuiltinFormat.FormatGlobal(owner, locale), RangeFromOffsets(sourceText, token.Start, token.End));
             return true;
         }
 
-        if (!IsTextuallyDeclaredName(maskedSource, token.Value) &&
+        if (!LightweightDeclarations.IsTextuallyDeclaredName(maskedSource, token.Value) &&
             builtins.TryGetGlobal(token.Value, out var global))
         {
             hover = new HoverResult(BuiltinFormat.FormatGlobal(global, locale), RangeFromOffsets(sourceText, token.Start, token.End));
@@ -61,126 +58,7 @@ internal static class LightweightBuiltinHoverQuery
         return false;
     }
 
-    private static bool IsTextuallyDeclaredName(string maskedSource, string name)
-    {
-        if (string.IsNullOrWhiteSpace(maskedSource) || string.IsNullOrWhiteSpace(name))
-        {
-            return false;
-        }
-
-        var escapedName = Regex.Escape(name);
-        return Regex.IsMatch(
-                maskedSource,
-                $@"(?<!{IdentifierBoundary})(?:var|const|type|func|import)\s+{escapedName}(?!{IdentifierBoundary})",
-                RegexOptions.CultureInvariant) ||
-            Regex.IsMatch(
-                maskedSource,
-                $@"(?<!{IdentifierBoundary})(?:type|func)\s+[$_\p{{L}}][$_\p{{L}}\p{{Nd}}]*\s*\([^)]*(?<!{IdentifierBoundary}){escapedName}(?!{IdentifierBoundary})(?!\s+(?:\.\.\.)?[$_\p{{L}}])",
-                RegexOptions.CultureInvariant);
-    }
-
-    private static string MaskCommentsAndStrings(string sourceText)
-    {
-        if (string.IsNullOrEmpty(sourceText))
-        {
-            return string.Empty;
-        }
-
-        var chars = sourceText.ToCharArray();
-        for (var i = 0; i < chars.Length; i++)
-        {
-            var current = chars[i];
-            if (current == '/' && i + 1 < chars.Length && chars[i + 1] == '/')
-            {
-                MaskUntilLineEnd(chars, ref i);
-                continue;
-            }
-
-            if (current == '/' && i + 1 < chars.Length && chars[i + 1] == '*')
-            {
-                MaskBlockComment(chars, ref i);
-                continue;
-            }
-
-            if (current == '"' || current == '\'' || current == '`')
-            {
-                MaskQuotedString(chars, ref i, current);
-            }
-        }
-
-        return new string(chars);
-    }
-
-    private static void MaskUntilLineEnd(char[] chars, ref int index)
-    {
-        while (index < chars.Length && chars[index] != '\r' && chars[index] != '\n')
-        {
-            chars[index++] = ' ';
-        }
-
-        index--;
-    }
-
-    private static void MaskBlockComment(char[] chars, ref int index)
-    {
-        chars[index++] = ' ';
-        chars[index++] = ' ';
-        while (index < chars.Length)
-        {
-            var current = chars[index];
-            if (current == '*' && index + 1 < chars.Length && chars[index + 1] == '/')
-            {
-                chars[index++] = ' ';
-                chars[index] = ' ';
-                return;
-            }
-
-            if (current != '\r' && current != '\n')
-            {
-                chars[index] = ' ';
-            }
-
-            index++;
-        }
-
-        index--;
-    }
-
-    private static void MaskQuotedString(char[] chars, ref int index, char quote)
-    {
-        chars[index++] = ' ';
-        while (index < chars.Length)
-        {
-            var current = chars[index];
-            if (current == '\\')
-            {
-                chars[index++] = ' ';
-                if (index < chars.Length && chars[index] != '\r' && chars[index] != '\n')
-                {
-                    chars[index] = ' ';
-                }
-            }
-            else if (current == quote)
-            {
-                chars[index] = ' ';
-                return;
-            }
-            else if (current == '\r' || current == '\n')
-            {
-                return;
-            }
-            else
-            {
-                chars[index] = ' ';
-            }
-
-            index++;
-        }
-
-        index--;
-    }
-
-    private static bool TryGetIdentifierAtPosition(string sourceText, TextPosition position, out IdentifierToken token)
+    internal static bool TryGetIdentifierAtPosition(string sourceText, TextPosition position, out IdentifierToken token)
     {
         token = default;
         if (string.IsNullOrEmpty(sourceText))
@@ -297,7 +175,7 @@ internal static class LightweightBuiltinHoverQuery
         return true;
     }
 
-    private static TextRange RangeFromOffsets(string sourceText, int start, int end)
+    internal static TextRange RangeFromOffsets(string sourceText, int start, int end)
     {
         return new TextRange(string.Empty, PositionAtOffset(sourceText, start), PositionAtOffset(sourceText, end));
     }
@@ -331,7 +209,7 @@ internal static class LightweightBuiltinHoverQuery
         return new TextPosition(line, character);
     }
 
-    private static bool IsIdentifierStart(char value)
+    internal static bool IsIdentifierStart(char value)
     {
         return value == '_' || value == '$' || char.IsLetter(value);
     }
@@ -341,5 +219,5 @@ internal static class LightweightBuiltinHoverQuery
         return IsIdentifierStart(value) || char.IsDigit(value);
     }
 
-    private readonly record struct IdentifierToken(string Value, int Start, int End);
+    internal readonly record struct IdentifierToken(string Value, int Start, int End);
 }

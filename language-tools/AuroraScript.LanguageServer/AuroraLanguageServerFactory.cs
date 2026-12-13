@@ -10,13 +10,15 @@ public static class AuroraLanguageServerFactory
 {
     internal const string RuntimeApiResourceName = "AuroraScript.LanguageServer.Resources.runtime-api.json";
 
-    public static AuroraLanguageServer CreateDefault()
+    public static AuroraLanguageServer CreateDefault() => CreateDefault(visualStudio: false);
+
+    internal static AuroraLanguageServer CreateDefault(bool visualStudio)
     {
         var catalog = LoadDefaultBuiltinCatalog();
         return new AuroraLanguageServer(new AuroraLanguageService(new AuroraLanguageServiceOptions(catalog)
         {
             IndexWorkspaceFiles = true
-        }));
+        })) { VisualStudio = visualStudio };
     }
 
     public static AuroraLanguageServer Create(AuroraLanguageServiceOptions options)

@@ -569,6 +569,7 @@ namespace AuroraScript.Compiler
 
         protected virtual void VisitTypeFieldDeclaration(TypeFieldDeclaration node)
         {
+            node.Method?.Accept(this);
         }
 
         protected virtual void VisitAmbientDeclaration(AmbientDeclaration node)

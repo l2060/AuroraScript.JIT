@@ -398,6 +398,41 @@ public sealed class BuiltinLanguageFeatureTests
         Assert.Contains("Exports hash helpers.", hover.Contents, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("var Number rate = 1.5;", "var", "每次写入")]
+    [InlineData("const Array jobs = [];", "const", "绑定固定")]
+    [InlineData("type Job { func complete() void; }", "type", "约束回调")]
+    [InlineData("native func square(Number x) Number { return x * x; }", "native", "检查容量")]
+    [InlineData("func f(raw) { return raw as Number; }", "as", "本次表达式")]
+    [InlineData("@global(); declare type Stats {}", "@global", "导出")]
+    [InlineData("@global(); declare type Stats {}", "declare", "注册")]
+    public void HoverExplainsTypedPatterns(string source, string keyword, string note)
+    {
+        var position = PositionOf(source, keyword);
+        var zh = CreateService("zh-CN").GetHover("test.as", source, position);
+        var en = CreateService("en-US").GetHover("test.as", source, position);
+        Assert.Contains(note, zh!.Contents);
+        Assert.Contains("```", en!.Contents);
+        Assert.DoesNotContain(note, en.Contents);
+    }
+
+    [Theory]
+    [InlineData("// var Number rate = 1.5;")]
+    [InlineData("const text = \"var Number rate = 1.5;\";")]
+    public void HoverIgnoresKeywordsInCommentsAndStrings(string source)
+    {
+        var hover = CreateService("en-US").GetHover("test.as", source, PositionOf(source, "var"));
+        Assert.DoesNotContain("typed binding", hover?.Contents ?? "");
+    }
+
+    [Fact]
+    public void HoverDoesNotTreatLocalTypeAliasAsDeclarationKeyword()
+    {
+        const string source = "func f() { var type = Array; return type.withCapacity(3); }";
+        var hover = CreateService("en-US").GetHover("test.as", source, PositionOfLast(source, "type"));
+        Assert.DoesNotContain("type Transform", hover?.Contents ?? "");
+    }
+
     [Fact]
     public void HoverReturnsModuleAnnotationDocumentation()
     {

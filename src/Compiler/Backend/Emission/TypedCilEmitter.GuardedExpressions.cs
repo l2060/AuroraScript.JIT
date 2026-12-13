@@ -23,7 +23,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var type = _code.GetExpressionType(expression);
                 if (FlowValueTypeFacts.IsNumeric(type) || type == FlowValueType.Boolean)
                 {
-                    kind = EmitScalarDatumGetter(type, saved.Local);
+                    kind = EmitScalarDatumGetter(_il, type, saved.Local);
                     return true;
                 }
                 _il.Emit(OpCodes.Ldloc, saved.Local);
@@ -92,13 +92,14 @@ namespace AuroraScript.Compiler.Backend.Emission
                 expression is SetElementExpression set && !CanImproveElementAccess(set.Object, set.Index, guardedCode) ||
                 expression is AssignmentExpression { Left: GetElementExpression target } &&
                     !CanImproveElementAccess(target.Object, target.Index, guardedCode)) return false;
-            if (expression is FunctionCallExpression { Target: GetPropertyExpression property } call &&
-                TryGetStaticPropertyName(property.Property, out var memberName))
+            if (expression is FunctionCallExpression call)
             {
-                var ordinaryTarget = GetGuardCallTarget(call, property.Object, memberName);
+                // A prediction is useful only if it changes dispatch. In particular,
+                // an already direct call checks nullable native arguments itself.
+                var ordinaryTarget = GetGuardCallTarget(call);
                 object guardedTarget;
                 _code = guardedCode;
-                try { guardedTarget = GetGuardCallTarget(call, property.Object, memberName); }
+                try { guardedTarget = GetGuardCallTarget(call); }
                 finally { _code = original; }
                 if (ReferenceEquals(ordinaryTarget, guardedTarget)) return false;
             }
@@ -176,8 +177,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(index)) !=
                 FlowValueTypeFacts.IsNumberCompatible(guardedCode.GetExpressionType(index));
 
-        private object GetGuardCallTarget(FunctionCallExpression call, Expression receiver, string name)
+        private object GetGuardCallTarget(FunctionCallExpression call)
         {
+            if (TryGetNativeCall(call, out _, out var entry)) return entry;
+            if (call.Target is not GetPropertyExpression property ||
+                !TryGetStaticPropertyName(property.Property, out var name)) return null;
+            var receiver = property.Object;
             if (TryGetNativeMethodCall(call, receiver, name, out _, out var native)) return native;
             if (TryGetHostExportCall(call, receiver, name, out var host)) return host;
             return GetNativeValueCall(call, receiver, name);

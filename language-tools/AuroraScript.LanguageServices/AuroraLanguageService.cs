@@ -35,10 +35,8 @@ public sealed class AuroraLanguageService
     private BuiltinDefinitionDocuments _builtinDocuments;
     private readonly object _indexLock = new();
     private readonly AuroraWorkspaceIndexCache _workspaceIndexCache = new();
-    private GlobalDeclarationIndex _globalDeclarationIndex = GlobalDeclarationIndex.Empty;
-    private long _globalDeclarationIndexSignature;
+    private readonly Dictionary<string, string> _globalSources = new(AuroraWorkspaceSnapshot.PathComparer);
     private AmbientContractCatalog _ambientCatalog = AmbientContractCatalog.Empty;
-    private long _ambientCatalogSignature;
 
     public AuroraLanguageService(BuiltinApiCatalog builtins)
         : this(new AuroraLanguageServiceOptions(builtins))
@@ -86,10 +84,8 @@ public sealed class AuroraLanguageService
                 _parseService = new AuroraParseService(_options.ToEngineOptions(normalized));
             }
             _workspaceIndexCache.Clear();
-            _globalDeclarationIndex = GlobalDeclarationIndex.Empty;
-            _globalDeclarationIndexSignature = 0;
+            _globalSources.Clear();
             _ambientCatalog = AmbientContractCatalog.Empty;
-            _ambientCatalogSignature = 0;
         }
     }
 
@@ -108,7 +104,7 @@ public sealed class AuroraLanguageService
         lock (_indexLock)
         {
             var snapshot = CreateIndexSnapshot();
-            GetGlobalDeclarationIndex(snapshot);
+            GetAmbientCatalog(snapshot, _workspace.BaseDirectory);
             AuroraWorkspaceIndex.Build(_parseService, snapshot, _workspace.BaseDirectory, _workspaceIndexCache);
         }
     }
@@ -146,7 +142,8 @@ public sealed class AuroraLanguageService
         var analyzer = new AuroraSemanticAnalyzer(_builtins);
         var diagnostics = analyzer.Analyze(parseResult).Diagnostics;
         var snapshot = CreateIndexSnapshot();
-        var globalIndex = GetGlobalDeclarationIndex(snapshot);
+        GlobalDeclarationIndex globalIndex;
+        lock (_indexLock) globalIndex = GetAmbientCatalog(snapshot, normalizedPath).Index;
         return AppendGlobalDiagnostics(diagnostics, globalIndex, normalizedPath);
     }
 
@@ -185,7 +182,7 @@ public sealed class AuroraLanguageService
 
         var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, null, out var normalizedSource);
         var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedSource);
-        var ambient = AmbientContractCatalog.Build(BuildGlobalDeclarationIndex(snapshot), snapshot, _parseService);
+        var ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
         var expressionTypes = new ExpressionTypeResolver(
             parseResult.Module,
             _builtins,
@@ -286,7 +283,7 @@ public sealed class AuroraLanguageService
         AmbientContractCatalog ambient;
         lock (_indexLock)
         {
-            ambient = GetAmbientCatalog(CreateIndexSnapshot());
+            ambient = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath);
         }
         var expressionTypes = new ExpressionTypeResolver(
             parseResult.Module,
@@ -373,10 +370,7 @@ public sealed class AuroraLanguageService
             _parseService,
             snapshot,
             normalizedSource);
-        var ambient = AmbientContractCatalog.Build(
-            BuildGlobalDeclarationIndex(snapshot),
-            snapshot,
-            _parseService);
+        var ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
         var expressionTypes = new ExpressionTypeResolver(
             parseResult.Module,
             _builtins,
@@ -423,7 +417,7 @@ public sealed class AuroraLanguageService
         AmbientContractCatalog ambient;
         lock (_indexLock)
         {
-            ambient = GetAmbientCatalog(CreateIndexSnapshot());
+            ambient = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath);
         }
         var expressionTypes = new ExpressionTypeResolver(
             parseResult.Module,
@@ -460,34 +454,10 @@ public sealed class AuroraLanguageService
             return null;
         }
 
-        var snapshot = CreateWorkspaceSnapshot(
-            sourceName,
-            sourceText,
-            null,
-            out var normalizedSource);
-        var index = AuroraWorkspaceIndex.Build(
-            _parseService,
-            snapshot,
-            normalizedSource);
-        var ambient = AmbientContractCatalog.Build(
-            BuildGlobalDeclarationIndex(snapshot),
-            snapshot,
-            _parseService);
-        var expressionTypes = new ExpressionTypeResolver(
-            parseResult.Module,
-            _builtins,
-            ambient,
-            index,
-            normalizedSource);
-        return BuiltinQuery.GetSignatureHelp(
-            _builtins,
-            parseResult.Module,
-            context,
-            position,
-            DocumentationLocale,
-            expressionTypes) ??
-            GetAmbientSignatureHelp(sourceName, sourceText, position, baseDirectory, parseResult.Module, context) ??
-            GetScriptSignatureHelp(sourceName, sourceText, position, baseDirectory, parseResult.Module, context);
+        var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, null, out var path, baseDirectory);
+        var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, path);
+        var ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
+        return ResolveSignatureHelp(path, sourceText, parseResult.Module, context, position, index, ambient);
     }
 
     public SignatureHelpResult? GetSignatureHelp(string path, TextPosition position)
@@ -514,38 +484,23 @@ public sealed class AuroraLanguageService
         lock (_indexLock)
         {
             var snapshot = CreateIndexSnapshot();
-            ambient = GetAmbientCatalog(snapshot);
+            ambient = GetAmbientCatalog(snapshot, normalizedPath);
             index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedPath, _workspaceIndexCache);
         }
 
-        var expressionTypes = new ExpressionTypeResolver(
-            parseResult.Module,
-            _builtins,
-            ambient,
-            index,
-            normalizedPath);
-        var builtin = BuiltinQuery.GetSignatureHelp(
-            _builtins,
-            parseResult.Module,
-            context,
-            position,
-            DocumentationLocale,
-            expressionTypes);
-        if (builtin != null)
-        {
-            return builtin;
-        }
+        return ResolveSignatureHelp(normalizedPath, text, parseResult.Module, context, position, index, ambient);
+    }
 
-        var indexed = index.TryGetModule(normalizedPath) ??
-            new AuroraModuleIndex(normalizedPath, text, parseResult.Module);
-        return AmbientDeclarationQuery.TryGetSignatureHelp(
-                ambient,
-                indexed,
-                context,
-                position,
-                index,
-                _builtins) ??
-            ScriptSignatureQuery.TryGetSignatureHelp(index, normalizedPath, parseResult.Module, text, context, position);
+    private SignatureHelpResult? ResolveSignatureHelp(string normalizedPath, string text, ModuleDeclaration module,
+        AstQueryContext context, TextPosition position, AuroraWorkspaceIndex index, AmbientContractCatalog ambient)
+    {
+        var expressionTypes = new ExpressionTypeResolver(module, _builtins, ambient, index, normalizedPath);
+        var builtin = BuiltinQuery.GetSignatureHelp(_builtins, module, context, position, DocumentationLocale, expressionTypes);
+        if (builtin != null) return builtin;
+
+        var indexed = index.TryGetModule(normalizedPath) ?? new AuroraModuleIndex(normalizedPath, text, module);
+        return AmbientDeclarationQuery.TryGetSignatureHelp(ambient, indexed, context, position, expressionTypes) ??
+            ScriptSignatureQuery.TryGetSignatureHelp(index, normalizedPath, expressionTypes, context, position);
     }
 
     public DefinitionLocation? GetDefinition(
@@ -564,9 +519,9 @@ public sealed class AuroraLanguageService
         var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, workspaceDocuments, out var normalizedSource);
         var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedSource);
         var globalIndex = BuildGlobalDeclarationIndex(snapshot);
-        return ResolveBuiltinDefinition(normalizedSource, sourceText, position, snapshot) ??
+        return ResolveBuiltinDefinition(normalizedSource, sourceText, position, snapshot, index, globalIndex) ??
             ResolveStructuralTypeDefinition(index, normalizedSource, position) ??
-            ResolveAmbientDefinition(index, normalizedSource, position, globalIndex, snapshot) ??
+            ResolveAmbientDefinition(index, normalizedSource, position, globalIndex) ??
             AuroraDefinitionResolver.Resolve(index, normalizedSource, position, globalIndex);
     }
 
@@ -590,13 +545,13 @@ public sealed class AuroraLanguageService
         lock (_indexLock)
         {
             snapshot = CreateIndexSnapshot();
-            globalIndex = GetGlobalDeclarationIndex(snapshot);
+            globalIndex = GetAmbientCatalog(snapshot, normalizedPath).Index;
             index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedPath, _workspaceIndexCache);
         }
 
-        return ResolveBuiltinDefinition(normalizedPath, text, position, snapshot) ??
+        return ResolveBuiltinDefinition(normalizedPath, text, position, snapshot, index, globalIndex) ??
             ResolveStructuralTypeDefinition(index, normalizedPath, position) ??
-            ResolveAmbientDefinition(index, normalizedPath, position, globalIndex, snapshot) ??
+            ResolveAmbientDefinition(index, normalizedPath, position, globalIndex) ??
             AuroraDefinitionResolver.Resolve(index, normalizedPath, position, globalIndex);
     }
 
@@ -673,7 +628,7 @@ public sealed class AuroraLanguageService
         GlobalDeclarationIndex globalIndex;
         lock (_indexLock)
         {
-            globalIndex = GetGlobalDeclarationIndex(CreateIndexSnapshot());
+            globalIndex = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath).Index;
         }
 
         var externalSymbols = SemanticExternalSymbols.FromGlobalDeclarationIndex(globalIndex);
@@ -788,43 +743,8 @@ public sealed class AuroraLanguageService
     {
         var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, null, out var normalizedSource, baseDirectory);
         var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedSource);
-        var ambient = AmbientContractCatalog.Build(BuildGlobalDeclarationIndex(snapshot), snapshot, _parseService);
+        var ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
         return AuroraCompletionResolver.GetCompletions(index, normalizedSource, position, ambient);
-    }
-
-    private SignatureHelpResult? GetAmbientSignatureHelp(
-        string sourceName,
-        string sourceText,
-        TextPosition position,
-        string? baseDirectory,
-        ModuleDeclaration module,
-        AstQueryContext context)
-    {
-        var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, null, out var normalizedSource, baseDirectory);
-        var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedSource);
-        var ambient = AmbientContractCatalog.Build(BuildGlobalDeclarationIndex(snapshot), snapshot, _parseService);
-        var indexed = index.TryGetModule(normalizedSource) ??
-            new AuroraModuleIndex(normalizedSource, sourceText, module);
-        return AmbientDeclarationQuery.TryGetSignatureHelp(
-            ambient,
-            indexed,
-            context,
-            position,
-            index,
-            _builtins);
-    }
-
-    private SignatureHelpResult? GetScriptSignatureHelp(
-        string sourceName,
-        string sourceText,
-        TextPosition position,
-        string? baseDirectory,
-        ModuleDeclaration module,
-        AstQueryContext context)
-    {
-        var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, null, out var normalizedSource, baseDirectory);
-        var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedSource);
-        return ScriptSignatureQuery.TryGetSignatureHelp(index, normalizedSource, module, sourceText, context, position);
     }
 
     private static CompletionResult MergeCompletions(params CompletionResult[] results)
@@ -947,7 +867,6 @@ public sealed class AuroraLanguageService
         lock (_indexLock)
         {
             var snapshot = CreateIndexSnapshot();
-            GetGlobalDeclarationIndex(snapshot);
             return AuroraWorkspaceIndex.Build(_parseService, snapshot, rootPath, _workspaceIndexCache);
         }
     }
@@ -987,79 +906,38 @@ public sealed class AuroraLanguageService
         return new AuroraWorkspaceSnapshot(documents, _workspace.BaseDirectory, workspaceSnapshot.Version);
     }
 
-    private GlobalDeclarationIndex GetGlobalDeclarationIndex(AuroraWorkspaceSnapshot snapshot)
+    private AmbientContractCatalog GetAmbientCatalog(AuroraWorkspaceSnapshot snapshot, string sourceName)
     {
-        var signature = ComputeGlobalDeclarationSnapshotSignature(snapshot);
-        if (_globalDeclarationIndexSignature == signature)
+        // An explicitly opened document may be outside the workspace (e.g. a loose file).
+        // Resolve its declarations relative to that document without leaking them into the project.
+        var root = GlobalDeclarationScanner.IsProjectSource(snapshot.BaseDirectory, sourceName)
+            ? snapshot.BaseDirectory : ScriptPath.GetDirectoryName(sourceName);
+        var count = 0;
+        var changed = false;
+        foreach (var document in snapshot.Documents.Values)
         {
-            return _globalDeclarationIndex;
-        }
-
-        _globalDeclarationIndex = BuildGlobalDeclarationIndex(snapshot);
-        _globalDeclarationIndexSignature = signature;
-        return _globalDeclarationIndex;
-    }
-
-    private AmbientContractCatalog GetAmbientCatalog(AuroraWorkspaceSnapshot snapshot)
-    {
-        var index = GetGlobalDeclarationIndex(snapshot);
-        if (_ambientCatalogSignature == _globalDeclarationIndexSignature)
-        {
-            return _ambientCatalog;
-        }
-
-        _ambientCatalog = AmbientContractCatalog.Build(index, snapshot, _parseService);
-        _ambientCatalogSignature = _globalDeclarationIndexSignature;
-        return _ambientCatalog;
-    }
-
-    private static long ComputeGlobalDeclarationSnapshotSignature(AuroraWorkspaceSnapshot snapshot)
-    {
-        unchecked
-        {
-            var hash = 1469598103934665603L;
-            hash = AddHash(hash, snapshot.BaseDirectory);
-            hash = (hash ^ snapshot.Version) * 1099511628211L;
-            foreach (var document in snapshot.Documents.Values.OrderBy(document => document.Path, AuroraWorkspaceSnapshot.PathComparer))
+            if (!GlobalDeclarationScanner.IsGlobalFile(document.Text) ||
+                !GlobalDeclarationScanner.IsProjectSource(root, document.Path)) continue;
+            count++;
+            if (!_globalSources.TryGetValue(document.Path, out var previous) ||
+                !string.Equals(previous, document.Text, StringComparison.Ordinal))
             {
-                hash = AddHash(hash, document.Path);
-                hash = (hash ^ document.Version) * 1099511628211L;
-                hash = (hash ^ document.Text.Length) * 1099511628211L;
-                hash = (hash ^ GetLastWriteTimeTicks(document.Path)) * 1099511628211L;
+                changed = true;
+                break;
             }
-
-            return hash == 0 ? 1 : hash;
         }
-    }
+        if (!changed && count == _globalSources.Count) return _ambientCatalog;
 
-    private static long GetLastWriteTimeTicks(string path)
-    {
-        try
+        var builder = new GlobalDeclarationWorkspaceIndexBuilder();
+        _globalSources.Clear();
+        foreach (var document in snapshot.Documents.Values)
         {
-            return File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0;
+            if (!GlobalDeclarationScanner.IsGlobalFile(document.Text) ||
+                !GlobalDeclarationScanner.IsProjectSource(root, document.Path)) continue;
+            builder.AddFile(document.Path, document.Text);
+            _globalSources.Add(document.Path, document.Text);
         }
-        catch (Exception ex) when (IsFileReadFailure(ex))
-        {
-            return 0;
-        }
-    }
-
-    private static long AddHash(long hash, string? value)
-    {
-        unchecked
-        {
-            if (value == null)
-            {
-                return (hash ^ -1) * 1099511628211L;
-            }
-
-            for (var i = 0; i < value.Length; i++)
-            {
-                hash = (hash ^ value[i]) * 1099511628211L;
-            }
-
-            return hash;
-        }
+        return _ambientCatalog = new AmbientContractCatalog(builder.ToIndex());
     }
 
     private static GlobalDeclarationIndex BuildGlobalDeclarationIndex(AuroraWorkspaceSnapshot snapshot)
@@ -1377,8 +1255,7 @@ public sealed class AuroraLanguageService
         AuroraWorkspaceIndex index,
         string sourceName,
         TextPosition position,
-        GlobalDeclarationIndex globalIndex,
-        AuroraWorkspaceSnapshot snapshot)
+        GlobalDeclarationIndex globalIndex)
     {
         var module = index.TryGetModule(sourceName);
         if (module == null)
@@ -1401,7 +1278,7 @@ public sealed class AuroraLanguageService
                 TextRange.FromSourceSpan(typeDeclaration.NameRange));
         }
 
-        var ambient = AmbientContractCatalog.Build(globalIndex, snapshot, _parseService);
+        var ambient = new AmbientContractCatalog(globalIndex);
         return AmbientDeclarationQuery.TryGetDefinition(
             ambient,
             module,
@@ -1418,7 +1295,9 @@ public sealed class AuroraLanguageService
         string sourceName,
         string sourceText,
         TextPosition position,
-        AuroraWorkspaceSnapshot snapshot)
+        AuroraWorkspaceSnapshot snapshot,
+        AuroraWorkspaceIndex definitionIndex,
+        GlobalDeclarationIndex globalIndex)
     {
         var parseResult = _parseService.ParseText(sourceName, sourceText, snapshot.BaseDirectory, snapshot);
         if (parseResult.Module == null)
@@ -1469,14 +1348,7 @@ public sealed class AuroraLanguageService
         }
 
         var localIndex = AuroraLocalSymbolIndex.Build(new AuroraModuleIndex(sourceName, sourceText, parseResult.Module));
-        var definitionIndex = AuroraWorkspaceIndex.Build(
-            _parseService,
-            snapshot,
-            sourceName);
-        var definitionAmbient = AmbientContractCatalog.Build(
-            BuildGlobalDeclarationIndex(snapshot),
-            snapshot,
-            _parseService);
+        var definitionAmbient = new AmbientContractCatalog(globalIndex);
         var expressionTypes = new ExpressionTypeResolver(
             parseResult.Module,
             _builtins,

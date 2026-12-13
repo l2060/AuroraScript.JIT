@@ -305,7 +305,7 @@ internal static class LspMapper
         };
     }
 
-    public static JsonObject SemanticTokens(SemanticTokensResult result)
+    public static JsonObject SemanticTokens(SemanticTokensResult result, bool omitNumbers = false)
     {
         var data = new JsonArray();
         var previousLine = 0;
@@ -313,6 +313,8 @@ internal static class LspMapper
         for (var i = 0; i < result.Tokens.Count; i++)
         {
             var token = result.Tokens[i];
+            // VS colors numeric literals locally. Skip before computing LSP deltas.
+            if (omitNumbers && token.Type == AuroraSemanticTokenTypes.Number) continue;
             var deltaLine = token.Line - previousLine;
             var deltaStart = deltaLine == 0 ? token.Character - previousCharacter : token.Character;
             data.Add(deltaLine);

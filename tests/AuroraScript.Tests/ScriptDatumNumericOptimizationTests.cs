@@ -31,17 +31,22 @@ public sealed class ScriptDatumNumericOptimizationTests
 
     private static void CheckNumber(double value)
     {
-        var expectedBits = BitConverter.DoubleToUInt64Bits(double.IsNaN(value) ? double.NaN : value);
+        var expectedBits = BitConverter.DoubleToUInt64Bits(value);
         var expectedTruth = value != 0 && !double.IsNaN(value);
         var created = ScriptDatum.FromNumber(value);
         var written = ScriptDatum.FromString("old reference");
         ScriptDatum.WriteNumber(ref written, value);
         var writtenAs = ScriptDatum.FromArray(new ScriptArray());
         ScriptDatum.WriteAsNumber(ref writtenAs, value);
-        foreach (var datum in new[] { created, written, writtenAs })
+        var reused = ScriptDatum.FromNumber(123.5);
+        ScriptDatum.WriteAsNumber(ref reused, value);
+        var exact = ScriptDatum.FromUInt64(ulong.MaxValue);
+        exact.Number = value;
+        foreach (var datum in new[] { created, written, writtenAs, reused, exact })
         {
             Assert.Equal(ValueKind.Number, datum.Kind);
-            Assert.Null(datum.Reference);
+            Assert.Same(ScriptDatum.NaN.Reference, datum.Reference);
+            Assert.Null(datum.Object);
             Assert.Equal(expectedBits, BitConverter.DoubleToUInt64Bits(datum.Number));
             Assert.Equal(expectedTruth, ScriptDatum.IsTrue(datum));
             Assert.Equal(!expectedTruth, ScriptDatum.IsFalse(datum));
@@ -54,7 +59,7 @@ public sealed class ScriptDatumNumericOptimizationTests
     }
 
     [Fact]
-    public void IntegerFactoriesMatchDoubleEncodingAtBoundaries()
+    public void NumberFactoriesMatchDoubleConversionAtIntegerBoundaries()
     {
         foreach (var value in new[] { int.MinValue, -1, 0, 1, int.MaxValue })
             AssertNumber((double)value, ScriptDatum.FromNumber(value));
@@ -90,6 +95,69 @@ public sealed class ScriptDatumNumericOptimizationTests
         }
         foreach (var value in values)
             Assert.Equal(!ScriptDatum.IsTrue(value), ScriptDatum.IsFalse(value));
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task MixedComparisonsPreserveExactIntegersInBothOrders(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            export func compare(a, b) {
+                return [a == b, a != b, a < b, a <= b, a > b, a >= b,
+                        b == a, b != a, b < a, b <= a, b > a, b >= a];
+            }
+            export func unsigned(uint64 a, Number b) {
+                return [a == b, a != b, a < b, a <= b, a > b, a >= b,
+                        b == a, b != a, b < a, b <= a, b > a, b >= a];
+            }
+            export func signed(int64 a, Number b) {
+                return [a == b, a != b, a < b, a <= b, a > b, a >= b,
+                        b == a, b != a, b < a, b <= a, b > a, b >= a];
+            }
+            export func partial(a, Number b) {
+                return [a == b, a != b, a < b, a <= b, a > b, a >= b,
+                        b == a, b != a, b < a, b <= a, b > a, b >= a];
+            }
+            export func cached(a) {
+                var count = 0;
+                for (var i = 0; i < 3; i++) {
+                    if (a > 9007199254740992) count++;
+                    if (9007199254740992 == a) count--;
+                }
+                return count;
+            }
+            """, mode);
+
+        void Check(ScriptDatum integer, double number, int? order)
+        {
+            var other = ScriptDatum.FromNumber(number);
+            Assert.Equal(order == 0, integer.Equals(other));
+            Assert.Equal(order == 0, other.Equals(integer));
+            object[] expected = [order == 0, order != 0, order < 0, order <= 0, order > 0, order >= 0,
+                order == 0, order != 0, order > 0, order >= 0, order < 0, order <= 0];
+            foreach (var name in new[] { "compare", "partial", integer.Kind == ValueKind.Int64 ? "signed" : "unsigned" })
+                ScriptAssert.Equal(expected, TestWorkspace.Execute(domain, name, arguments: [integer, other]));
+        }
+
+        Check(9007199254740993UL, 9007199254740992d, 1);
+        Check(-9007199254740993L, -9007199254740992d, -1);
+        Check(ulong.MaxValue, 18446744073709551616d, -1);
+        Check(long.MaxValue, 9223372036854775808d, -1);
+        Check(long.MinValue, -9223372036854775808d, 0);
+        Check(0UL, -0d, 0);
+        Check(0UL, -double.Epsilon, 1);
+        Check(-1L, -1.25d, 1);
+        Check(1UL, 1.25d, -1);
+        Check(1L, double.NaN, null);
+        Check(ulong.MaxValue, double.PositiveInfinity, -1);
+        Check(long.MinValue, double.NegativeInfinity, 1);
+        ScriptAssert.Equal(3, TestWorkspace.Execute(domain, "cached", arguments: [ScriptDatum.FromUInt64(9007199254740993UL)]));
     }
 
     private static bool LegacyEquals(ScriptDatum a, ScriptDatum b)

@@ -42,7 +42,7 @@ export func testNative() {
 	var vx = vec.x;
 	vec.x++;
 	vec.x += 65L;
-	vec.x = 10086L;
+	vec.x = Number(10086L); // x 是 Number，直接写入 int64 需要显式转换。
 
 	var type = Vec2;
 	console.log(typeof vec);

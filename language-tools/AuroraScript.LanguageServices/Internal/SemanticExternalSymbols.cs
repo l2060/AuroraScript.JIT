@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.GlobalDeclarations;
 using AuroraScript.LanguageServices.Features.SemanticTokens;
 using System;
@@ -58,23 +59,23 @@ internal sealed class SemanticExternalSymbols
             for (var i = 0; i < declaration.Members.Count; i++)
             {
                 var member = declaration.Members[i];
-                if (StringComparer.Ordinal.Equals(member.Name, "constructor"))
+                if (member.Kind == AmbientMemberKind.Constructor)
                 {
                     continue;
                 }
 
-                var tokenType = member.Kind == GlobalDeclarationKind.Function
+                var tokenType = member.Kind == AmbientMemberKind.Function
                     ? AuroraSemanticTokenTypes.Method
-                    : member.Kind == GlobalDeclarationKind.Const
+                    : member.Kind == AmbientMemberKind.Const
                         ? AuroraSemanticTokenTypes.DeclaredGlobal
                         : AuroraSemanticTokenTypes.Property;
                 if (member.IsStatic)
                 {
-                    staticMap[member.Name] = tokenType;
+                    staticMap[member.Name.Value] = tokenType;
                 }
                 else
                 {
-                    instanceMap[member.Name] = tokenType;
+                    instanceMap[member.Name.Value] = tokenType;
                 }
             }
 

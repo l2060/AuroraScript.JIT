@@ -34,21 +34,32 @@
     },
     {
       "id": "module.export",
-      "syntax": "export func name() { } | export var name = value; | export const name = value;",
+      "syntax": "export func name() { } | export var [Type] name = value; | export const [Type] name = value;",
       "scope": "module",
       "notes": ["Invalid outside module scope."]
     },
     {
       "id": "declaration.var",
-      "syntax": "var name = expression;",
-      "scope": "function-or-block",
+      "syntax": "var name; | var name = expression; | var Type name = expression;",
+      "scope": "module-or-function-or-block",
       "notes": ["May shadow an outer var in a child block.", "Duplicate declaration in the same scope is rejected."]
     },
     {
       "id": "declaration.const",
-      "syntax": "const name = expression;",
-      "scope": "function-or-block",
+      "syntax": "const name = expression; | const Type name = expression;",
+      "scope": "module-or-function-or-block",
       "notes": ["Cannot be assigned after declaration.", "A child block may not redeclare a visible outer const."]
+    },
+    {
+      "id": "declaration.typed-binding",
+      "syntax": "var Number rate = 1.5; | const Array cases = []; | export const int32 limit = 10;",
+      "scope": "module-or-function-or-block",
+      "notes": [
+        "A type precedes one binding name. An initializer is required. Reference contracts allow null.",
+        "Every write must satisfy the contract, including captured and module property writes. A failed check leaves the binding unchanged.",
+        "Read typed module bindings directly. In var rate = value as Number only the expression is checked.",
+        "const prevents rebinding. An Array contract leaves element types dynamic."
+      ]
     },
     {
       "id": "declaration.destructuring",
@@ -82,7 +93,7 @@
       "scope": "global-declaration-file",
       "notes": [
         "Only valid in @global() declaration files.",
-        "Editor-only script contract for an [NativeType]; member signatures are not used for compiler inference.",
+        "Generate host contracts with options.Compiler.GenerateNativeDeclarations(). Registered native instance types are checked against actual exports. Only registration enables native calls.",
         "Do not use declare class, declare module, or a structural type declaration for host Types.",
         "Static-only Types omit constructor and mark members static; at most one constructor describes a constructible Type.",
         "Application native types are selected with CompilerOptionsBuilder.WithNativeTypes, AddNativeType, or AddNativeTypes; Math, JSON, TDoc, console, Conv8, and HotPatch are always available.",
@@ -91,12 +102,12 @@
     },
     {
       "id": "declaration.type-shape",
-      "syntax": "type Point { Number x; Number y; } | export type Point { Number x; Number y; }",
+      "syntax": "type Point { Number x; Number y; } | export type Job { Number input; func complete() void; }",
       "scope": "module",
       "notes": [
         "Compile-time object shape for native field derivation.",
         "Assertions, typed parameters and typed returns validate declared fields recursively. Qualified type names retain their declaration scope.",
-        "Fields only; constructors and methods belong on declare type, not on type."
+        "Inline func signatures describe callable fields. Supply implementations on the object. A typed read checks the current value, including after alias writes. Constructors belong to host declarations."
       ]
     },
     {
@@ -256,15 +267,15 @@
     },
     {
       "id": "control.for-in",
-      "syntax": "for (var item in values) statement",
+      "syntax": "for (var item in values) statement | for (var Type item in values) statement",
       "scope": "statement",
-      "notes": ["Iterates arrays, objects, and strings according to runtime iterator behavior."]
+      "notes": ["Iterates arrays, objects, and strings according to runtime iterator behavior.", "A typed binding checks each iterated value before the loop body runs."]
     },
     {
       "id": "error.try-catch-finally",
-      "syntax": "try { } catch (error) { } finally { }",
+      "syntax": "try { } catch (error) { } finally { } | try { } finally { }",
       "scope": "statement",
-      "notes": ["Catch variable creates a catch scope."]
+      "notes": ["Catch variable creates a catch scope.", "Without catch, exceptions from the try block are consumed and finally runs. Use catch (error) { throw error; } to propagate the error."]
     },
     {
       "id": "runtime.string-buffer",

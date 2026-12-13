@@ -12,6 +12,7 @@ namespace AuroraScript.LanguageServer;
 public sealed class AuroraLanguageServer
 {
     private readonly AuroraLanguageService _languageService;
+    internal bool VisualStudio { get; init; }
 
     public AuroraLanguageServer(AuroraLanguageService languageService)
     {
@@ -100,6 +101,7 @@ public sealed class AuroraLanguageServer
         var uri = textDocument["uri"]!.GetValue<string>();
         var text = textDocument["text"]!.GetValue<string>();
         var path = SourceName(uri);
+        if (VisualStudio && VisualStudioBuiltins.IsCachePath(path)) return LspResult.Empty;
         _languageService.OpenOrUpdateDocument(path, text);
         return PublishWorkspaceDiagnostics();
     }
@@ -116,6 +118,7 @@ public sealed class AuroraLanguageServer
 
         var text = lastChange["text"]!.GetValue<string>();
         var path = SourceName(uri);
+        if (VisualStudio && VisualStudioBuiltins.IsCachePath(path)) return LspResult.Empty;
         _languageService.OpenOrUpdateDocument(path, text);
         return PublishWorkspaceDiagnostics();
     }
@@ -124,7 +127,9 @@ public sealed class AuroraLanguageServer
     {
         var textDocument = parameters["textDocument"]!.AsObject();
         var uri = textDocument["uri"]!.GetValue<string>();
-        _languageService.CloseDocument(SourceName(uri));
+        var path = SourceName(uri);
+        if (VisualStudio && VisualStudioBuiltins.IsCachePath(path)) return LspResult.Empty;
+        _languageService.CloseDocument(path);
         return PublishWorkspaceDiagnostics(uri);
     }
 
@@ -152,8 +157,25 @@ public sealed class AuroraLanguageServer
     private JsonNode? HandleDefinition(JsonObject parameters)
     {
         var uri = LspMapper.ReadTextDocumentUri(parameters);
-        var definition = _languageService.GetDefinition(SourceName(uri), LspMapper.ReadPosition(parameters));
-        return definition == null ? null : LspMapper.Location(definition);
+        var path = SourceName(uri);
+        if (VisualStudio && VisualStudioBuiltins.IsCachePath(path))
+            path = VisualStudioBuiltins.VirtualUri(path);
+
+        var definition = _languageService.GetDefinition(path, LspMapper.ReadPosition(parameters));
+        if (definition == null) return null;
+        if (VisualStudio && _languageService.GetBuiltinDocument(definition.Path) is { } document)
+        {
+            try
+            {
+                definition = VisualStudioBuiltins.LocalDefinition(document, definition.Range);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"Cannot open built-in declaration {document.Uri}. {ex.Message}");
+                return null;
+            }
+        }
+        return LspMapper.Location(definition);
     }
 
     private JsonNode HandleReferences(JsonObject parameters)
@@ -186,7 +208,7 @@ public sealed class AuroraLanguageServer
     {
         var uri = LspMapper.ReadTextDocumentUri(parameters);
         var result = _languageService.GetSemanticTokens(SourceName(uri));
-        return LspMapper.SemanticTokens(result);
+        return LspMapper.SemanticTokens(result, omitNumbers: VisualStudio);
     }
 
     private JsonNode HandleFormatting(JsonObject parameters)

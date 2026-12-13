@@ -11,11 +11,13 @@ namespace AuroraScript.Hosting
     /// </summary>
     internal static class NativeExportType
     {
-        public static void RequireHostNativeType(Type type, string paramName)
+        internal readonly record struct Registration(string Name, Action<ScriptObject, bool, bool> Register);
+
+        public static Registration RequireHostNativeType(Type type, string paramName)
         {
             ArgumentNullException.ThrowIfNull(type, paramName);
             RequireGeneratedClass(type, paramName);
-            RequireNativeTypeAttribute(type, paramName);
+            var native = RequireNativeTypeAttribute(type, paramName);
             if (type.GetCustomAttribute<NativePackageAttribute>() != null)
             {
                 throw new ArgumentException(
@@ -37,13 +39,12 @@ namespace AuroraScript.Hosting
                     paramName);
             }
 
-            RequireMethod(
-                type,
-                "Register",
-                paramName,
-                typeof(ScriptObject),
-                typeof(bool),
-                typeof(bool));
+            if (!type.IsPublic)
+                throw new ArgumentException(
+                    $"Native type '{type.FullName}' must be public for generated script access.", paramName);
+
+            var register = RequireMethod(type, "Register", typeof(ScriptObject), typeof(bool), typeof(bool));
+            return new Registration(native.TypeName, register.CreateDelegate<Action<ScriptObject, bool, bool>>());
         }
 
         public static NativeTypeAttribute RequireNativePackageType(Type type, string paramName)
@@ -65,14 +66,14 @@ namespace AuroraScript.Hosting
                     paramName);
             }
 
-            RequireMethod(type, "RegisterPackage", paramName, typeof(ScriptObject));
+            RequireMethod(type, "RegisterPackage", typeof(ScriptObject));
             return native;
         }
 
         public static bool IsSelectableHostNativeType(Type type)
         {
             return type != null &&
-                type.Assembly != typeof(AuroraEngine).Assembly &&
+                type.IsPublic && type.Assembly != typeof(AuroraEngine).Assembly &&
                 IsGeneratedClass(type) &&
                 type.IsDefined(typeof(NativeTypeAttribute), inherit: false) &&
                 !type.IsDefined(typeof(NativeReceiverAttribute), inherit: false) &&
@@ -111,16 +112,10 @@ namespace AuroraScript.Hosting
                 typeof(ScriptObject).IsAssignableFrom(type);
         }
 
-        private static void RequireMethod(
-            Type type,
-            string name,
-            string paramName,
-            params Type[] parameterTypes)
+        private static MethodInfo RequireMethod(Type type, string name, params Type[] parameterTypes)
         {
-            if (FindMethod(type, name, parameterTypes) != null)
-            {
-                return;
-            }
+            var method = FindMethod(type, name, parameterTypes);
+            if (method != null) return method;
 
             throw new InvalidOperationException(
                 name == "RegisterPackage"

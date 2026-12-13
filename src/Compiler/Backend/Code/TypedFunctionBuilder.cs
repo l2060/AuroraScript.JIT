@@ -1216,7 +1216,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                     ? nativeMemberType
                                 : TryGetStructuralFieldType(
                                     property.Object,
-                                    property.Property,
+                                    (property.Property as NameExpression)?.Identifier.Value,
                                     out var structuralFieldType)
                                     ? structuralFieldType
                                 : TryGetLocalFieldType(property, out var fieldType)
@@ -1234,7 +1234,9 @@ namespace AuroraScript.Compiler.Backend.Code
                         var indexType = AnalyzeExpression(element.Index);
                         type = FlowValueTypeFacts.IsPackedArray(elementObjectType)
                             ? FlowValueTypeFacts.GetPackedElementType(elementObjectType)
-                            : FlowValueType.Dynamic;
+                            : element.Index is LiteralExpression { Token: StringToken key } &&
+                              TryGetStructuralFieldType(element.Object, key.Value, out var indexedType)
+                                ? indexedType : FlowValueType.Dynamic;
                         if (FlowValueTypeFacts.IsPackedArray(elementObjectType) &&
                             FlowValueTypeFacts.IsNumberCompatible(indexType) &&
                             TryGetIntegerRange(element.Index, out _, out _))
@@ -1674,12 +1676,11 @@ namespace AuroraScript.Compiler.Backend.Code
                     !_hostExports.TryGetNativeObject(
                         target.Identifier?.Value,
                         out var candidate) ||
-                    candidate.Constructor != null && !CanBindNativeArguments(
+                    candidate.Constructor != null && !HostExportArgumentFacts.CanBindArguments(
                         call,
                         candidate.ConstructorParameterKinds,
                         candidate.RequiredConstructorParameterCount,
-                        candidate.Constructor.GetParameters(),
-                        prefix: 0))
+                        candidate.ConstructorParameters, 0, HostArgumentType, HostArgumentClrType))
                 {
                     return false;
                 }
@@ -1717,43 +1718,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (method != null) return true;
                 owner = null;
                 return false;
-            }
-
-            private bool CanBindNativeArguments(
-                FunctionCallExpression call,
-                AuroraExportValueKind[] parameterKinds,
-                int requiredCount,
-                ParameterInfo[] clrParameters,
-                int prefix,
-                bool useDynamicForExtraArguments = false)
-            {
-                var hasParams = HostExportArgumentFacts.HasParams(parameterKinds);
-                if (call.HasSpread || call.Arguments.Count < requiredCount ||
-                    !hasParams && useDynamicForExtraArguments && call.Arguments.Count > parameterKinds.Length)
-                {
-                    return false;
-                }
-
-                var provided = hasParams ? call.Arguments.Count : Math.Min(call.Arguments.Count, parameterKinds.Length);
-                for (var i = 0; i < provided; i++)
-                {
-                    var argument = call.Arguments[i];
-                    HostExportArgumentFacts.GetArgumentParameter(parameterKinds, clrParameters, prefix, i,
-                        out var parameterKind, out var parameterType);
-                    if (!HostExportArgumentFacts.CanPass(
-                            parameterKind,
-                            parameterType,
-                            _expressions.TryGetType(argument, out var argumentType)
-                                ? argumentType
-                                : FlowValueType.Dynamic,
-                            _nativeObjectTypes?.TryGetValue(argument, out var argumentNative) == true
-                                ? argumentNative.ClrType
-                                : null))
-                    {
-                        return false;
-                    }
-                }
-                return true;
             }
 
             /// <summary>
@@ -1842,10 +1806,10 @@ namespace AuroraScript.Compiler.Backend.Code
                     return callableReturned;
                 }
 
-                if (expression is GetPropertyExpression property)
-                {
-                    return InferStructuralFieldType(property);
-                }
+                if (expression is GetPropertyExpression property && TryGetStaticPropertyName(property.Property, out var member))
+                    return InferStructuralFieldType(property.Object, member);
+                if (expression is GetElementExpression { Index: LiteralExpression { Token: StringToken text } } element)
+                    return InferStructuralFieldType(element.Object, text.Value);
 
                 if (expression is MapExpression)
                 {
@@ -1855,11 +1819,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 return null;
             }
 
-            private TypeDeclaration InferStructuralFieldType(
-                GetPropertyExpression property)
+            private TypeDeclaration InferStructuralFieldType(Expression owner, string name)
             {
-                if (!TryGetStaticPropertyName(property.Property, out var name)) return null;
-                var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, property.Object, name);
+                var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, owner, name);
                 return TypeReferenceFacts.TryGetCustomType(_module.Declaration, field, out var nested) ? nested : null;
             }
 
@@ -2002,16 +1964,8 @@ namespace AuroraScript.Compiler.Backend.Code
                 ReleaseShapes(other);
             }
 
-            private bool TryGetStructuralFieldType(
-                Expression owner,
-                Expression property,
-                out FlowValueType type)
+            private bool TryGetStructuralFieldType(Expression owner, string name, out FlowValueType type)
             {
-                type = FlowValueType.Dynamic;
-                if (!TryGetStaticPropertyName(property, out var name))
-                {
-                    return false;
-                }
                 var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, owner, name);
                 type = TypeReferenceFacts.GetFlowType(_module.Declaration, field, _hostExports);
                 return type != FlowValueType.None;
@@ -2233,18 +2187,11 @@ namespace AuroraScript.Compiler.Backend.Code
             private bool TryGetValueFactory(FunctionCallExpression call, out HostExportDescriptor factory)
             {
                 factory = null;
-                if (call?.Target is not NameExpression name || !_names.TryGetValue(name, out var binding) ||
-                    !binding.IsUnshadowedGlobal || !_hostExports.TryGetValueFactory(binding.Name, out factory) ||
-                    call.Arguments.Count < factory.RequiredScriptParameterCount ||
-                    factory.UseDynamicForExtraArguments && call.Arguments.Count > factory.ParameterKinds.Length) return false;
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    if (call.Arguments[i] is SpreadExpression) return false;
-                    if (i < factory.ParameterKinds.Length &&
-                        !HostExportArgumentFacts.CanPass(factory.ParameterKinds[i], factory.GetScriptParameterType(i),
-                            _expressions[call.Arguments[i]])) return false;
-                }
-                return true;
+                return call?.Target is NameExpression name && _names.TryGetValue(name, out var binding) &&
+                    binding.IsUnshadowedGlobal && _hostExports.TryGetValueFactory(binding.Name, out factory) &&
+                    HostExportArgumentFacts.CanBindArguments(call, factory.ParameterKinds, factory.RequiredScriptParameterCount,
+                        factory.Parameters, factory.TakesContext ? 1 : 0, HostArgumentType, HostArgumentClrType,
+                        factory.UseDynamicForExtraArguments);
             }
 
             private bool TryGetHostExport(FunctionCallExpression call, out HostExportDescriptor descriptor)

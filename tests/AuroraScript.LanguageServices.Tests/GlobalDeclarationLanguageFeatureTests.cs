@@ -20,6 +20,74 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
     }
 
     [Fact]
+    public void ContractSignaturesRespectGlobalTypesAndLocalShadowing()
+    {
+        var service = CreateService();
+        var mainPath = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "globals.as"), """
+            @global();
+            declare func send(Number id, String text) Boolean;
+            declare type Handler(String message) void;
+            declare var Handler notify;
+            """);
+        var main = """
+            @module(MAIN);
+            export func run(Handler callback) {
+                send(7, 'hello');
+                notify('message');
+                callback('done');
+            }
+            func other(Handler send) { send('local'); }
+            """;
+        service.OpenOrUpdateDocument(mainPath, main);
+        var call = service.GetSignatureHelp(mainPath, PositionOf(main, "'hello'"));
+        Assert.NotNull(call);
+        Assert.Equal("declare func send(Number id, String text) Boolean", call.Signatures[0].Label);
+        Assert.Equal(2, call.Signatures[0].Parameters.Count);
+        Assert.Equal(1, call.ActiveParameter);
+        Assert.Contains(call.Signatures[0].Label, service.GetHover(mainPath, PositionOf(main, "send(7"))!.Contents);
+        Assert.Equal("func notify(String message) void",
+            service.GetSignatureHelp(mainPath, PositionOf(main, "'message'"))?.Signatures[0].Label);
+        Assert.Equal("func callback(String message) void",
+            service.GetSignatureHelp(mainPath, PositionOf(main, "'done'"))?.Signatures[0].Label);
+        Assert.Equal("func send(String message) void",
+            service.GetSignatureHelp(mainPath, PositionOf(main, "'local'"))?.Signatures[0].Label);
+    }
+
+    [Fact]
+    public void ContractSignaturesResolveMethodsAndCallbacksInTheirDeclaringModule()
+    {
+        var service = CreateService();
+        var mainPath = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "jobs.as"), """
+            @module(JOBS);
+            export type Handler(String name) Boolean;
+            export type Task { Handler start; func stop(Number id) void; }
+            """);
+        var main = """
+            @module(MAIN);
+            import jobs from 'jobs';
+            type Handler(Boolean enabled) Number;
+            export func run(jobs.Task job, jobs.Handler other) {
+                job.start('first');
+                job.stop(3);
+                job['stop'](4);
+                other('second');
+                var alias = job.start;
+                alias('third');
+            }
+            """;
+        service.OpenOrUpdateDocument(mainPath, main);
+        string? Signature(string token) =>
+            service.GetSignatureHelp(mainPath, PositionOf(main, token))?.Signatures[0].Label;
+        Assert.Equal("func start(String name) Boolean", Signature("'first'"));
+        Assert.Equal("func stop(Number id) void", Signature("3)"));
+        Assert.Equal("func stop(Number id) void", Signature("4)"));
+        Assert.Equal("func other(String name) Boolean", Signature("'second'"));
+        Assert.Equal("func alias(String name) Boolean", Signature("'third'"));
+    }
+
+    [Fact]
     public void TypedContextProvidesTypeAliasAndMemberHover()
     {
         var service = CreateService();
@@ -56,6 +124,24 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
         Assert.Contains("context user as UserState;", aliasHover!.Contents, StringComparison.Ordinal);
         Assert.NotNull(memberHover);
         Assert.Contains("String name", memberHover!.Contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GlobalIndexTracksSameLengthEditsAndRemoval()
+    {
+        var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        var globals = Path.Combine(_root, "globals.as");
+        const string main = "@module(MAIN); context user as UserState; export func run() { return user.name; }";
+        const string declaration = "@global(); declare type UserState { String name; }";
+        service.OpenOrUpdateDocument(path, main);
+        service.OpenOrUpdateDocument(globals, declaration);
+        var position = PositionOf(main, "name;");
+        Assert.Contains("String name", service.GetHover(path, position)!.Contents);
+        service.OpenOrUpdateDocument(globals, declaration.Replace("String", "Number"));
+        Assert.Contains("Number name", service.GetHover(path, position)!.Contents);
+        service.CloseDocument(globals);
+        Assert.Null(service.GetDefinition(path, PositionOf(main, "UserState")));
     }
 
     [Fact]

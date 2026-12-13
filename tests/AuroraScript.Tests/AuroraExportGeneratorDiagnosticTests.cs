@@ -22,7 +22,9 @@ public sealed class AuroraExportGeneratorDiagnosticTests
             [Export("echo")]
             public static string EchoCore(string value) => value;
             """, annotateReceivers: false);
-        if (!primitive) source = source.Replace("[NativeReceiver(typeof(string))]", "", StringComparison.Ordinal);
+        if (!primitive)
+            source = source.Replace("[NativeReceiver(typeof(string))]", "", StringComparison.Ordinal)
+                .Replace("class ValueMembers", "class ValueMembers : ScriptObject", StringComparison.Ordinal);
         var updated = RunCore(source, out var diagnostics);
         Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
         Assert.DoesNotContain(updated.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
@@ -433,6 +435,21 @@ public sealed class AuroraExportGeneratorDiagnosticTests
     }
 
     [Fact]
+    public void StaticExportsAlsoRequireARegistrableNativeType()
+    {
+        var diagnostics = Run("""
+            using AuroraScript.Hosting;
+            namespace Test;
+            [NativeType("Invalid")]
+            public sealed partial class Invalid
+            {
+                [Export("value")] public static double Value() => 1;
+            }
+            """);
+        Assert.Contains(diagnostics, d => d.Id == "AURORAEXP001" && d.GetMessage().Contains("ScriptObject"));
+    }
+
+    [Fact]
     public void ReportsNativeInstanceMustDeriveScriptObject()
     {
         var diagnostics = Run(
@@ -621,7 +638,10 @@ public sealed class AuroraExportGeneratorDiagnosticTests
         Assert.Contains("AuroraGeneratedNativeMethodAttribute(\"Widget\", \"stable\"", generated);
         Assert.DoesNotContain("AuroraGeneratedNativeMethodAttribute(\"Widget\", \"replaceable\"", generated);
         Assert.Contains("AuroraGeneratedNativeFieldAttribute(\"Widget\", \"visible\"", generated);
-        Assert.Contains("keys.Add(ScriptDatum.FromString(\"visible\"))", generated);
+        Assert.Contains("static readonly ScriptDatum[] __nativeKeys", generated);
+        Assert.Contains("ScriptDatum.FromString(\"visible\"),", generated);
+        Assert.Contains("\"stable\" => true", generated);
+        Assert.DoesNotContain("\"replaceable\" => true", generated);
         Assert.DoesNotContain("prototype.Frozen()", generated);
     }
 

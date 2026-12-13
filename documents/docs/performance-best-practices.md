@@ -25,6 +25,10 @@ through subsequent arithmetic.
 
 Do not assign to `const`. The compiler rejects `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `++`, and `--` against constants.
 
+## Typed module state
+
+Declare a stable contract once, for example `var Number rate = 1.5;` or `const Array cases = [];`. Use `rate` and `cases` directly inside functions. The compiler can rely on the declared contract across writes. A numeric initializer alone permits a later string assignment, so optimized reads of a dynamic binding may still require guards. Use a local snapshot only when the calculation needs the same value across callbacks.
+
 ## Template Strings
 
 Use template strings for formatting.

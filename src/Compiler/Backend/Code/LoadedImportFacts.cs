@@ -58,14 +58,13 @@ namespace AuroraScript.Compiler.Backend.Code
 
         internal static HostExportDescriptor CreateNativeDescriptor(ClosureFunction closure)
         {
-            if (closure.NativeEntry is not { } method ||
-                !closure.NativeSignatureComplete ||
-                !closure.NativeEntryTakesContext ||
-                closure.NativeTarget != null)
+            if (!closure.NativeSignatureComplete || closure.NativeTarget != null ||
+                closure.NativeEntry is not { } method)
             {
                 return null;
             }
             var parameters = method.GetParameters();
+            if (parameters.Length == 0 || parameters[0].ParameterType != typeof(ScriptContext)) return null;
             var kinds = new AuroraExportValueKind[parameters.Length - 1];
             if (!TryGetKind(method.ReturnType, out var resultKind)) return null;
             for (var i = 0; i < kinds.Length; i++)

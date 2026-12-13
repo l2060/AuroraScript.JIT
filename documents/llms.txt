@@ -5,6 +5,8 @@ Use these documents when writing, reviewing, or fixing AuroraScript code.
 
 ## Core Documents
 
+- [Typed module patterns](docs/typed-patterns.md) guides design, host contracts and validation. Start with [checked callbacks](examples/valid/typed-jobs.as) or [reusable numeric buffers](examples/valid/packed-scale.as).
+
 - [AI reference](docs/aurora-script-ai.md): compact syntax, semantics, runtime APIs, diagnostics, and examples.
 - [Script authoring best practices](docs/script-authoring-best-practices.md): recommended defaults for AI-generated modules, CompileBlock bodies, imports, data shapes, and validation.
 - [Language reference](docs/language-reference.md): complete language feature reference.

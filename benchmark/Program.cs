@@ -29,6 +29,11 @@ namespace AuroraBenchmark
                 await CompilerPipelineBenchmarks.RunSlimmingProbe(args[1], int.Parse(args[2]));
                 return;
             }
+            if (args is ["--datum-probe"])
+            {
+                await DatumProbe.RunAsync();
+                return;
+            }
             if (args.Length == 3 && args[0] == "--array-ab")
             {
                 ArrayBenchmarkComparison.CompareCompiled(args[1], args[2]);

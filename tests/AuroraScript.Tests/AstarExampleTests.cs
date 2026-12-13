@@ -1,5 +1,7 @@
 using AuroraScript.Tests.Infrastructure;
+using AuroraScript.Core;
 using AuroraScript.Runtime;
+using AuroraScript.Runtime.Package;
 using AuroraScript.Runtime.Types;
 using System;
 using System.Buffers.Binary;
@@ -24,6 +26,27 @@ public sealed class AstarExampleTests
         .Select(field => (OpCode)field.GetValue(null)!)
         .ToDictionary(opcode => unchecked((ushort)opcode.Value));
 
+    [Fact]
+    public async Task FullExampleInitializesTypedModuleStateAndFindsPath()
+    {
+        using var workspace = new TestWorkspace();
+        var source = File.ReadAllText(FindRepositoryFile("examples", "tests", "astar.as"));
+        var mapPath = FindRepositoryFile("examples", "map.tdoc").Replace('\\', '/').Replace("'", "\\'");
+        workspace.WriteSource("main.as", source.Replace("'map.tdoc'", $"'{mapPath}'"));
+        var options = EngineOptions.Default
+            .WithCompiler(compiler => compiler.SourceResolver = ScriptSources.FileSystem(workspace.Root))
+            .WithPackages(packages => packages.Add(NativePackages.FileSystem))
+            .WithRuntime(runtime => runtime.ConsoleStdOut = TextWriter.Null);
+        var engine = new AuroraEngine(options);
+        await engine.BuildAsync("main.as");
+        using var domain = engine.CreateDomain();
+        var result = TestWorkspace.Execute(domain, "runExample", "ASTAR").Object;
+        ScriptAssert.Equal(1_000_000, result.GetPropertyDatum(null, "mapLength"));
+        ScriptAssert.Equal(true, result.GetPropertyDatum(null, "valid"));
+        ScriptAssert.Equal(0, result.GetPropertyDatum(null, "firstNode"));
+        ScriptAssert.Equal(999_999, result.GetPropertyDatum(null, "lastNode"));
+    }
+
     [Theory]
     [InlineData(CompilationMode.Dynamic)]
     [InlineData(CompilationMode.OnlyRun)]
@@ -37,6 +60,32 @@ public sealed class AstarExampleTests
         source = source.Replace("import fs from 'fs';", "", StringComparison.Ordinal);
         source = source[..source.IndexOf("// examples", StringComparison.Ordinal)] +
             """
+
+            export func verifyPathApi() {
+                const AStar finder = createAStar({ width: 3, height: 2, data: null }, null);
+                const Array path = newPathBuffer(finder);
+                const single = findPathInto(finder, 2, 1, 2, 1, path, true, true);
+                const singleOk = single == 1 && path.length == 1 && path[0] == 5;
+                const invalid = findPathInto(finder, 0, 0, 3, 1, path, true, true);
+                const cleared = invalid == 0 && path.length == 0 && finder.expanded == 0;
+
+                setWalkable(finder, 1, 0, false);
+                const Array detour = findPathIndexes(finder, 0, 0, 2, 0);
+                setWalkable(finder, 1, 0, true);
+                setCost(finder, 1, 0, 100);
+                const Array points = findPath(finder, 0, 0, 2, 0, false, true);
+                const Point middle = points[2];
+                return [singleOk, cleared, detour.join(","), points.length, middle.x, middle.y];
+            }
+
+            export func verifyMapChecks() {
+                var rejected = 0;
+                try { createAStar({ width: 2, height: 2, data: new Int8Array(3) }, null); }
+                catch { rejected++; }
+                try { createAStar({ width: 2, height: 2, data: null }, new Float64Array(3)); }
+                catch { rejected++; }
+                return rejected;
+            }
 
             export func verifyOptimizedAstar() {
                 var openMap = new Int8Array(25);
@@ -92,6 +141,10 @@ public sealed class AstarExampleTests
             ScriptAssert.Equal(
                 new object?[] { true, 0, 2, true, true, true },
                 TestWorkspace.Execute(domain, "verifyOptimizedAstar", "ASTAR"));
+            ScriptAssert.Equal(
+                new object?[] { true, true, "0,3,4,5,2", 5, 1, 1 },
+                TestWorkspace.Execute(domain, "verifyPathApi", "ASTAR"));
+            ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "verifyMapChecks", "ASTAR"));
         }
     }
 
@@ -119,6 +172,7 @@ public sealed class AstarExampleTests
         MethodDefinitionHandle heuristicDirectHandle = default;
         MethodDefinitionHandle heapNativeHandle = default;
         MethodDefinitionHandle findPathHandle = default;
+        MethodDefinitionHandle indexesHandle = default;
         foreach (var handle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(handle);
@@ -139,6 +193,10 @@ public sealed class AstarExampleTests
             else if (string.Equals(name, "findPathInto$native", StringComparison.Ordinal))
             {
                 findPathHandle = handle;
+            }
+            else if (string.Equals(name, "findPathIndexes$typed", StringComparison.Ordinal))
+            {
+                indexesHandle = handle;
             }
         }
 
@@ -168,6 +226,14 @@ public sealed class AstarExampleTests
         Assert.DoesNotContain(OpCodes.Rem, heapOpcodes);
         Assert.False(findPathHandle.IsNil, "Persisted Astar path finder method was not emitted.");
 
+        // A predicted Array cannot improve an already direct call. Preserve
+        // the nullable argument check without duplicating the native call.
+        Assert.False(indexesHandle.IsNil);
+        var indexes = reader.GetMethodDefinition(indexesHandle);
+        var indexesIl = peReader.GetMethodBody(indexes.RelativeVirtualAddress).GetILBytes().AsSpan();
+        Assert.Equal(1, CountCalls(indexesIl, MetadataTokens.GetToken(findPathHandle)));
+        Assert.DoesNotContain(OpCodes.Isinst, ReadOpCodes(indexesIl));
+
         var findPath = reader.GetMethodDefinition(findPathHandle);
         var il = peReader.GetMethodBody(findPath.RelativeVirtualAddress).GetILBytes().AsSpan();
         var astarToBooleanCalls = CountCalls(
@@ -183,8 +249,7 @@ public sealed class AstarExampleTests
             CountCalls(
                 il,
                 GetMemberReferenceTokens(reader, "ValueOps", "NotEqualBoolean")));
-        // The explicit Number checks on the A* boundary keep neighbour costs
-        // and heap scores native throughout the hot loop.
+        // Typed fields keep neighbour costs and heap scores native in the hot loop.
         Assert.Equal(
             0,
             CountCalls(

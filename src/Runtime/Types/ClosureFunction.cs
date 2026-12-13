@@ -13,6 +13,23 @@ namespace AuroraScript.Runtime.Types
         private readonly Delegate targetDelegate;
         private readonly byte fastArity;
 
+        // Exact counts are nonnegative. A rest function stores the complement
+        // of its fixed prefix length. An unannotated function needs no type list.
+        internal short DeclaredArity { get; private set; }
+        internal string DeclaredTypes { get; private set; }
+
+        internal void SetSignature(int arity, string types)
+        {
+            DeclaredArity = checked((short)arity);
+            DeclaredTypes = types;
+        }
+
+        internal static bool AcceptsCount(int arity, int count, out int fixedCount)
+        {
+            fixedCount = arity < 0 ? ~arity : arity;
+            return arity < 0 ? count >= fixedCount : count == fixedCount;
+        }
+
         /// <summary>The function name used for diagnostics.</summary>
         public readonly string FuncName;
 
@@ -22,34 +39,26 @@ namespace AuroraScript.Runtime.Types
         /// <summary>The module object this closure belongs to.</summary>
         public readonly ScriptModule Module;
         internal readonly Upvalue[] Upvalues;
-        internal MethodInfo NativeEntry { get; private set; }
-        internal Delegate NativeTarget { get; private set; }
+        // A cached delegate already carries its method. Share the slot with
+        // method-only exports so the declared signature does not grow a closure.
+        private object _nativeEntry;
+        internal Delegate NativeTarget => _nativeEntry as Delegate;
+        internal MethodInfo NativeEntry => _nativeEntry as MethodInfo ?? NativeTarget?.Method;
         internal ScriptDatum[] NativeDefaults { get; private set; }
-
         internal bool NativeSignatureComplete { get; private set; }
-        internal bool NativeEntryTakesContext { get; private set; }
 
         internal void SetNativeEntry(MethodInfo method, ScriptDatum[] defaults, bool signatureComplete)
         {
-            NativeEntry = method;
-            NativeEntryTakesContext = true;
+            _nativeEntry = method;
             NativeSignatureComplete = signatureComplete;
             NativeDefaults = defaults;
         }
 
-        internal void SetNativeCallableEntry(
-            MethodInfo method,
-            ScriptDatum[] defaults,
-            bool signatureComplete)
-        {
-            SetNativeEntry(method, defaults, signatureComplete);
-            NativeTarget = CreateNativeTarget(method);
-        }
-
         internal void SetCachedNativeCallableEntry(Delegate target, ScriptDatum[] defaults, bool signatureComplete)
         {
-            SetNativeEntry(target.Method, defaults, signatureComplete);
-            NativeTarget = target;
+            _nativeEntry = target;
+            NativeSignatureComplete = signatureComplete;
+            NativeDefaults = defaults;
         }
 
         internal static Delegate CreateNativeTarget(MethodInfo method)
@@ -120,9 +129,16 @@ namespace AuroraScript.Runtime.Types
             Module = module;
             this.targetDelegate = targetDelegate ?? throw new ArgumentNullException(nameof(targetDelegate));
             this.fastArity = fastArity;
+            DeclaredArity = fastArity == 255 ? (short)-1 : fastArity;
             Upvalues = upvalues;
             FuncName = funcName;
         }
+
+        // The call site emits this exact signature's argument and result checks itself.
+        // A view from another domain or another contract must retain its own checks.
+        internal static ScriptDatum GetCheckedTarget(ScriptDatum value, ScriptContext context, ScriptFunctionDelegate entry) =>
+            value.Reference is ClosureFunction closure && ReferenceEquals(closure.Domain, context.Domain) &&
+            ReferenceEquals(closure.targetDelegate, entry) ? closure.Upvalues[0].Value : value;
 
         internal override ScriptDatum Invoke(ScriptContext ctx, Span<ScriptDatum> args)
         {

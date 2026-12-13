@@ -13,6 +13,8 @@ This document tells AI agents how to write AuroraScript code by default. Use it 
 5. Run `aurora_check_script` before returning generated code.
 6. Run `aurora_run_script` when expected output or behavior can be checked quickly.
 
+Read [Typed script patterns](typed-patterns.md) for boundary decisions and buffer ownership. Start with [typed jobs](../examples/valid/typed-jobs.as) for object methods and callbacks or [packed scale](../examples/valid/packed-scale.as) for numeric loops.
+
 ## Authoring Priority
 
 When several valid styles are possible, choose this order:
@@ -142,6 +144,20 @@ Rules:
 - If a file under `d:/a/b/c/d` imports `../test`, the resolved target is `d:/a/b/c/test.as`. A memory overlay rooted at `d:/a/b/c` can provide that source when it is ordered before the file-system resolver.
 
 ## Declarations And Scope
+
+Choose the type contract separately from whether the name can be reassigned. Use a typed declaration when the same contract should hold on every write.
+
+```as
+var Number rate = 1.5;
+const Array cases = [];
+
+func addCase(item) {
+    cases.push(item);
+    return cases.length * rate;
+}
+```
+
+Read these module bindings directly. A plain `var rate = 1.5;` remains dynamic. Use `value as Number` to check just one expression. Initialize each typed binding, including references that start as `null`. In `for (var Number item in values)`, the iterator supplies each initializer.
 
 Prefer `const` for names that are never reassigned:
 
@@ -355,7 +371,9 @@ Use these defaults unless the user asks for a different style:
 
 ## Error Handling
 
-Use `try/catch/finally` when the script can recover or must clean up:
+A bare `try { ... } finally { ... }` consumes exceptions raised in the try block. Add `catch (error) { throw error; }` before `finally` when callers need the error after cleanup.
+
+Handle recoverable errors explicitly:
 
 ```as
 try {
@@ -389,7 +407,7 @@ When scripts are called from .NET hosts:
 - Keep console output separate from return values.
 - Avoid relying on ambient globals unless the host explicitly defines them.
 - When the host defines globals, an `@global()` file is optional but recommended for the compile-time contract: `declare const NAME;`, `declare var NAME;`, `declare func NAME(args);`, or `declare type Name { ... }`.
-- Use `declare type` for `[NativeType]` globals. Static-only Types omit `constructor` and mark members `static`. Do not write `declare class`, `declare module`, or a structural `type` for host Types. Member signatures are editor-only and do not drive compiler inference.
+- Use `declare type` for `[NativeType]` globals. Static-only Types omit `constructor` and mark members `static`. Do not write `declare class`, `declare module`, or a structural `type` for host Types. Export the selected types with `options.Compiler.GenerateNativeDeclarations()`. The compiler validates declared members of registered native instance types. Inference uses the actual host catalog.
 - Do not put `declare` inside `@module` files, and do not write `export declare`.
 - Do not use plain `export const NAME;` or `export var NAME;` for host-provided values; those create module properties and can hide the host global.
 - When using host-defined services, keep access behind a small function so tests can replace it.

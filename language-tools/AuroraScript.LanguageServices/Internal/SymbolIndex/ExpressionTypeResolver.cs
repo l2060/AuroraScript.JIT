@@ -128,13 +128,12 @@ internal sealed class ExpressionTypeResolver
                     out reference,
                     out declaringModule,
                     out declaringPath);
-            case GetPropertyExpression property:
-                return TryResolveProperty(
-                    property,
-                    visited,
-                    out reference,
-                    out declaringModule,
-                    out declaringPath);
+            case GetPropertyExpression { Property: NameExpression member } property:
+                return TryResolveProperty(property.Object, member.Identifier.Value, visited,
+                    out reference, out declaringModule, out declaringPath);
+            case GetElementExpression { Index: LiteralExpression { Token: StringToken key } } element:
+                return TryResolveProperty(element.Object, key.Value, visited,
+                    out reference, out declaringModule, out declaringPath);
             case NameExpression name:
                 return TryResolveName(
                     name,
@@ -166,8 +165,16 @@ internal sealed class ExpressionTypeResolver
                 return true;
             }
 
-            if (!TryFindModuleVariable(name.Identifier.Value, out var moduleVariable)) return false;
-            declaration = moduleVariable;
+            if (TryFindModuleVariable(name.Identifier.Value, out var moduleVariable))
+                declaration = moduleVariable;
+            else if (_ambient != null && _ambient.TryGetRoot(name.Identifier.Value, out var global) &&
+                global.Symbol is VariableDeclaration variableSymbol && !IsSourceDefinedReference(name))
+            {
+                declaration = variableSymbol;
+                declaringModule = variableSymbol.Parent as ModuleDeclaration ?? _module;
+                declaringPath = global.FilePath;
+            }
+            else return false;
         }
 
         if (declaration is not VariableDeclaration variable)
@@ -357,7 +364,7 @@ internal sealed class ExpressionTypeResolver
     }
 
     private bool TryResolveProperty(
-        GetPropertyExpression property,
+        Expression receiver, string name,
         HashSet<Expression> visited,
         out TypeReference reference,
         out ModuleDeclaration declaringModule,
@@ -366,9 +373,8 @@ internal sealed class ExpressionTypeResolver
         reference = null!;
         declaringModule = _module;
         declaringPath = _modulePath;
-        if (property.Property is not NameExpression member ||
-            !TryResolve(
-                property.Object,
+        if (!TryResolve(
+                receiver,
                 visited,
                 out var ownerReference,
                 out var ownerModule,
@@ -381,7 +387,7 @@ internal sealed class ExpressionTypeResolver
             TryNormalizeBuiltinType(ownerReference.DisplayName, out var prototypeName) &&
             _builtins.TryGetPrototypeMember(
                 prototypeName,
-                member.Identifier.Value,
+                name,
                 out var prototypeMember))
         {
             reference = CreateTypeReference(prototypeMember.ReturnType);
@@ -391,7 +397,7 @@ internal sealed class ExpressionTypeResolver
         if (_ambient != null &&
             _ambient.TryGetMember(
                 ownerReference.Name,
-                member.Identifier.Value,
+                name,
                 instanceMembers: true,
                 out var ambientMember) &&
             ambientMember.ReturnType != null)
@@ -400,75 +406,28 @@ internal sealed class ExpressionTypeResolver
             return true;
         }
 
-        if (!TryResolveShape(
-                ownerReference,
-                ownerModule,
-                ownerPath,
-                out var shape,
-                out var shapeModule,
-                out var shapePath))
-        {
-            return false;
-        }
+        string? path = ownerPath;
+        if (!AuroraShapeQuery.TryResolveScope(ownerReference, _workspace, ref ownerModule, ref path) ||
+            !ownerModule.TryGetType(ownerReference.Name, out var shape) ||
+            ownerReference.Qualifier != null && shape.Access != MemberAccess.Export ||
+            !shape.TryGetField(name, out var field)) return false;
 
-        for (var i = 0; i < shape.Fields.Count; i++)
-        {
-            if (!StringComparer.Ordinal.Equals(
-                    shape.Fields[i].Name.Value,
-                    member.Identifier.Value))
-            {
-                continue;
-            }
-
-            reference = shape.Fields[i].Type;
-            declaringModule = shapeModule;
-            declaringPath = shapePath;
-            return true;
-        }
-
-        return false;
+        reference = field.Type;
+        declaringModule = ownerModule;
+        declaringPath = path!;
+        return true;
     }
 
-    private bool TryResolveShape(
-        TypeReference reference,
-        ModuleDeclaration module,
-        string modulePath,
-        out TypeDeclaration shape,
-        out ModuleDeclaration declaringModule,
-        out string declaringPath)
+    public bool TryResolveCallable(Expression expression, out FunctionTypeDeclaration signature)
     {
-        shape = null!;
-        declaringModule = module;
-        declaringPath = modulePath;
-        if (reference.Qualifier == null)
-        {
-            return module.TryGetType(reference.Name, out shape);
-        }
-
-        if (_workspace == null || string.IsNullOrEmpty(modulePath))
-        {
-            return false;
-        }
-
-        var indexed = _workspace.TryGetModule(modulePath);
-        if (indexed == null ||
-            !indexed.ImportsByAlias.TryGetValue(reference.QualifierName, out var import))
-        {
-            return false;
-        }
-
-        var target = _workspace.TryGetModule(import.TargetPath);
-        if (target == null ||
-            !target.Module.TryGetType(reference.Name, out shape) ||
-            shape.Access != MemberAccess.Export)
-        {
-            shape = null!;
-            return false;
-        }
-
-        declaringModule = target.Module;
-        declaringPath = target.Path;
-        return true;
+        signature = null!;
+        if (!TryResolve(expression, out var type, out var module, out var declaringPath)) return false;
+        string? path = declaringPath;
+        if (!AuroraShapeQuery.TryResolveScope(type, _workspace, ref module, ref path)) return false;
+        if (type.Qualifier != null)
+            return module.TryGetFunctionType(type.Name, out signature) && signature.Access == MemberAccess.Export;
+        return module.TryResolveFunctionType(type, out signature) ||
+            (_ambient != null && _ambient.TryGetFunctionType(type.Name, out signature));
     }
 
     private bool TryResolveBuiltinPrototype(

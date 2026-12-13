@@ -15,9 +15,35 @@ namespace AuroraScript.Compiler.Backend.Emission
     {
         private readonly int _dynamicDelegateCapacity;
         private CallableReturnPredictions _callableReturns;
-        private Dictionary<Ast.FunctionTypeDeclaration, (FieldInfo Field, int DelegateId)> _callableViews;
-        internal Dictionary<Ast.FunctionTypeDeclaration, (FieldInfo Field, int DelegateId)> CallableViews =>
-            _callableViews ??= new(ReferenceEqualityComparer.Instance);
+        private Dictionary<StructurePlan, MethodInfo> _shapeChecks;
+        internal Dictionary<StructurePlan, MethodInfo> ShapeChecks => _shapeChecks ??= new();
+        private Dictionary<Ast.TypeDeclaration, MethodInfo> _indexedChecks;
+        internal Dictionary<Ast.TypeDeclaration, MethodInfo> IndexedChecks => _indexedChecks ??= new();
+        private Dictionary<Ast.FunctionTypeDeclaration, CallablePlan> _callables;
+        internal CallablePlan GetCallable(Ast.FunctionTypeDeclaration declaration)
+        {
+            _callables ??= new(ReferenceEqualityComparer.Instance);
+            if (!_callables.TryGetValue(declaration, out var plan))
+                _callables.Add(declaration, plan = new CallablePlan(declaration, _callables.Count));
+            return plan;
+        }
+
+        // A session cache avoids retaining host CLR types after the build.
+        private Dictionary<Type, MethodInfo> _nativeExtractors;
+        internal MethodInfo GetNativeExtractor(Type type)
+        {
+            _nativeExtractors ??= new();
+            if (!_nativeExtractors.TryGetValue(type, out var method))
+            {
+                method = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject)).MakeGenericMethod(type);
+                _nativeExtractors.Add(type, method);
+            }
+            return method;
+        }
+
+        private Dictionary<Type, MethodInfo> _callableThunks;
+        internal Dictionary<Type, MethodInfo> CallableThunks => _callableThunks ??= new();
+
         private readonly Dictionary<(string Module, ConstructorInfo Constructor), MethodInfo> _clrConstructors = new();
 
         internal MethodInfo GetClrConstructor(string module, ConstructorInfo constructor)

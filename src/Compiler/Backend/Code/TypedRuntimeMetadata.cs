@@ -42,6 +42,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CheckUInt64 = TypeCheck(nameof(TypeCheckOps.CheckUInt64));
         public static readonly MethodInfo CheckUInt64Number = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckUInt64Number), typeof(double));
         public static readonly MethodInfo CheckUInt64Value = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckUInt64Value), typeof(ScriptDatum));
+        public static readonly MethodInfo GetStructuralField = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetStructuralField));
         public static readonly MethodInfo CheckString = TypeCheck(nameof(TypeCheckOps.CheckString));
         public static readonly MethodInfo CheckObject = TypeCheck(nameof(TypeCheckOps.CheckObject));
         public static readonly MethodInfo CheckArray = TypeCheck(nameof(TypeCheckOps.CheckArray));
@@ -95,6 +96,9 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo DivideUInt64 = Method(typeof(ValueOps), nameof(ValueOps.DivideUInt64), typeof(ulong), typeof(ulong));
         public static readonly MethodInfo ModuloInt64 = Method(typeof(ValueOps), nameof(ValueOps.ModuloInt64), typeof(long), typeof(long));
         public static readonly MethodInfo ModuloUInt64 = Method(typeof(ValueOps), nameof(ValueOps.ModuloUInt64), typeof(ulong), typeof(ulong));
+        public static readonly MethodInfo CompareDatumNumber = Method(typeof(ValueOps), nameof(ValueOps.CompareDatumNumber), typeof(ScriptDatum), typeof(double));
+        public static readonly MethodInfo CompareInt64Number = Method(typeof(ValueOps), nameof(ValueOps.CompareInt64Number), typeof(long), typeof(double));
+        public static readonly MethodInfo CompareUInt64Number = Method(typeof(ValueOps), nameof(ValueOps.CompareUInt64Number), typeof(ulong), typeof(double));
         public static readonly MethodInfo EqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.EqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo NotEqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.NotEqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo LessBoolean = Method(typeof(ValueOps), nameof(ValueOps.LessBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
@@ -113,6 +117,9 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo ChangeByOne = Method(typeof(ValueOps), nameof(ValueOps.ChangeByOne), typeof(ScriptDatum), typeof(double));
         public static readonly MethodInfo TypeOf = Method(typeof(ScriptDatum), nameof(ScriptDatum.TypeOf), typeof(ScriptDatum));
 
+        public static readonly MethodInfo CheckNativeReceiver = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeReceiver), typeof(ScriptObject), typeof(string));
+        public static readonly MethodInfo CheckNativeWrite = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeWrite), typeof(ScriptObject), typeof(string));
+        public static readonly MethodInfo CheckNativeIndex = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeIndex), typeof(ScriptObject), typeof(int), typeof(bool));
         public static readonly MethodInfo GetProperty = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptDatum), typeof(ScriptContext), typeof(string));
         public static readonly MethodInfo GetPropertyDirect = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptDatum), typeof(string));
         public static readonly MethodInfo GetObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string));
@@ -234,6 +241,13 @@ namespace AuroraScript.Compiler.Backend.Code
         public static PackedArrayInfo PackedArray(FlowValueType type) => PackedArrays.ByType[type];
         public static PackedArrayInfo PackedArray(StackValueKind kind) => PackedArrays.ByStack[(int)kind];
 
+        internal static FlowValueType GetPackedArrayType(Type wrapper)
+        {
+            foreach (var item in PackedArrays.ByType.Values)
+                if (item.Items.DeclaringType == wrapper) return item.Type;
+            return FlowValueType.None;
+        }
+
         private static class PackedArrays
         {
             internal static readonly Dictionary<FlowValueType, PackedArrayInfo> ByType = new(11);
@@ -306,6 +320,19 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly ConstructorInfo StringBuilderCapacity = Constructor(typeof(StringBuilder), typeof(int));
         public static readonly MethodInfo StringBuilderAppend = InstanceMethod(typeof(StringBuilder), nameof(StringBuilder.Append), typeof(string));
         public static readonly MethodInfo StringBuilderToString = typeof(StringBuilder).GetMethod(nameof(StringBuilder.ToString), Type.EmptyTypes);
+
+        public static readonly MethodInfo GetStringValue = TypeCheck(nameof(TypeCheckOps.GetStringValue));
+        public static readonly MethodInfo EnterStructure = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.EnterStructure));
+        public static readonly MethodInfo ReadStructuralField = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.ReadStructuralField));
+
+        public static MethodInfo GetIntegerCheck(FlowValueType type) => type switch
+        {
+            FlowValueType.Int32 => CheckInt32Value,
+            FlowValueType.UInt32 => CheckUInt32Value,
+            FlowValueType.Int64 => CheckInt64Value,
+            FlowValueType.UInt64 => CheckUInt64Value,
+            _ => null
+        };
 
         public static MethodInfo GetTypeCheck(CheckedType type)
         {

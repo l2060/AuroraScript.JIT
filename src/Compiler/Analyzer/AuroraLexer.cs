@@ -222,7 +222,7 @@ namespace AuroraScript.Compiler.Analyzer
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsIdentifierStart(char c)
+        internal static bool IsIdentifierStart(char c)
         {
             return (c >= 'a' && c <= 'z') ||
                    (c >= 'A' && c <= 'Z') ||
@@ -232,7 +232,7 @@ namespace AuroraScript.Compiler.Analyzer
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsIdentifierPart(char c)
+        internal static bool IsIdentifierPart(char c)
         {
             return IsIdentifierStart(c) || (c >= '0' && c <= '9');
         }

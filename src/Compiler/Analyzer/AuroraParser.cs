@@ -235,6 +235,7 @@ namespace AuroraScript.Compiler.Analyzer
                                 ambientDeclaration.Name,
                                 $"Duplicate ambient declaration '{ambientDeclaration.Name.Value}'.");
                         }
+                        ValidateAmbientMembers(ambientDeclaration);
                     }
                     else if (node is ContextDeclaration contextDeclaration)
                     {
@@ -257,7 +258,6 @@ namespace AuroraScript.Compiler.Analyzer
                     _seenEffectiveModuleStatement = true;
                 }
                 ValidateFunctionTypeNames();
-                ValidateTypeReferences();
                 SetSourceRecursive(this.Root);
             }
             if (scopeStack.Count > 0)
@@ -1350,8 +1350,32 @@ namespace AuroraScript.Compiler.Analyzer
                     name,
                     $"Function type '{name.Value}' conflicts with a built-in type.");
             }
+            return ParseCallableSignature(name, start, access, isDeclare);
+        }
+
+        private FunctionTypeDeclaration ParseCallableSignature(Token name, SourceSpan start,
+            MemberAccess access, bool isDeclare)
+        {
             Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
             var parameters = ParseFunctionArguments();
+            ValidateSignatureParameters(parameters);
+            TypeReference returnType = null;
+            if (IsTypeReferenceFollowedBy(Symbols.PT_SEMICOLON))
+            {
+                returnType = ParseTypeReference(allowVoid: true);
+            }
+            var end = Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
+            var declaration = new FunctionTypeDeclaration(
+                access,
+                name,
+                parameters,
+                returnType,
+                isDeclare);
+            return SetRange(declaration, start, end);
+        }
+
+        private void ValidateSignatureParameters(IReadOnlyList<ParameterDeclaration> parameters)
+        {
             for (var i = 0; i < parameters.Count; i++)
             {
                 if (parameters[i].Initializer != null ||
@@ -1364,19 +1388,6 @@ namespace AuroraScript.Compiler.Analyzer
                         "Function type parameters cannot use defaults or rest syntax.");
                 }
             }
-            TypeReference returnType = null;
-            if (IsTypeReferenceFollowedBy(Symbols.PT_SEMICOLON))
-            {
-                returnType = ParseTypeReference();
-            }
-            var end = Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
-            var declaration = new FunctionTypeDeclaration(
-                access,
-                name,
-                parameters,
-                returnType,
-                isDeclare);
-            return SetRange(declaration, start, end);
         }
 
         private bool IsNativeFunctionDeclarationStart()
@@ -1488,28 +1499,35 @@ namespace AuroraScript.Compiler.Analyzer
             }
             Lexer.Expect(Symbols.PT_LEFTBRACE);
             var fields = new List<TypeFieldDeclaration>();
-            var fieldNames = new HashSet<string>(StringComparer.Ordinal);
+            var fieldNames = new Dictionary<string, TypeFieldDeclaration>(StringComparer.Ordinal);
             while (!Lexer.TestSymbol(Symbols.PT_RIGHTBRACE))
             {
-                var fieldType = ParseTypeReference();
+                var method = Lexer.TestSymbol(Symbols.KW_FUNC);
+                var methodStart = method ? Lexer.NextRangeOfKind(Symbols.KW_FUNC) : default;
+                var fieldType = method ? null : ParseTypeReference();
                 var fieldName = Lexer.NextOfKind<IdentifierToken>();
-                if (!fieldNames.Add(fieldName.Value))
+                TypeFieldDeclaration field;
+                if (method)
                 {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        Lexer.FullPath,
-                        fieldName,
-                        $"Duplicate field '{fieldName.Value}' in type '{name.Value}'.");
+                    // The signature belongs to this module but has no top-level symbol.
+                    var signature = ParseCallableSignature(fieldName, methodStart, access, false);
+                    signature.Parent = Root;
+                    field = SetRange(new TypeFieldDeclaration(name, signature), methodStart, signature.Range);
                 }
-                var end = Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
-                fields.Add(SetRange(
-                    new TypeFieldDeclaration(fieldType, fieldName),
-                    fieldType.Qualifier?.Range ?? fieldType.Token.Range,
-                    end));
+                else
+                {
+                    var end = Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
+                    field = SetRange(new TypeFieldDeclaration(fieldType, fieldName),
+                        fieldType.Qualifier?.Range ?? fieldType.Token.Range, end);
+                }
+                if (!fieldNames.TryAdd(fieldName.Value, field))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, fieldName,
+                        $"Duplicate field '{fieldName.Value}' in type '{name.Value}'.");
+                fields.Add(field);
             }
             var close = Lexer.NextRangeOfKind(Symbols.PT_RIGHTBRACE);
             return SetRange(
-                new TypeDeclaration(access, name, fields),
+                new TypeDeclaration(access, name, fields, fieldNames),
                 start.Range,
                 close);
         }
@@ -1530,7 +1548,7 @@ namespace AuroraScript.Compiler.Analyzer
             }
             else if (IsTypeReferenceFollowedBy(Symbols.PT_LEFTBRACE))
             {
-                returnType = ParseTypeReference();
+                returnType = ParseTypeReference(allowVoid: true);
             }
 
             using (scopeStack.Scope(ScopeType.FUNCTION))
@@ -1584,7 +1602,7 @@ namespace AuroraScript.Compiler.Analyzer
                 TypeReference returnType = null;
                 if (IsTypeReferenceFollowedBy(Symbols.PT_SEMICOLON))
                 {
-                    returnType = ParseTypeReference();
+                    returnType = ParseTypeReference(allowVoid: true);
                 }
                 var semiRange = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
                 var declaration = new FunctionDeclaration(
@@ -1594,7 +1612,9 @@ namespace AuroraScript.Compiler.Analyzer
                     null,
                     FunctionFlags.Declare,
                     returnType: returnType);
-                return SetRange(declaration, funcName.Range, semiRange);
+                if (declaration.Signature.IsStrong)
+                    ValidateSignatureParameters(arguments);
+                return SetRange(declaration, start, semiRange);
             }
             if (this.Lexer.TestSymbol(Symbols.KW_VAR) || this.Lexer.TestSymbol(Symbols.KW_CONST))
             {
@@ -1625,11 +1645,21 @@ namespace AuroraScript.Compiler.Analyzer
             }
             Lexer.Expect(Symbols.PT_LEFTBRACE);
             var members = new List<AmbientMemberDeclaration>();
+            while (!Lexer.TestSymbol(Symbols.PT_RIGHTBRACE))
+                members.Add(ParseAmbientMember());
+
+            var close = Lexer.NextRangeOfKind(Symbols.PT_RIGHTBRACE);
+            Lexer.TestNext(Symbols.PT_SEMICOLON);
+            return SetRange(new AmbientDeclaration(AmbientDeclarationKind.Type, name, members), start, close);
+        }
+
+        private void ValidateAmbientMembers(AmbientDeclaration type)
+        {
+            var name = type.Name;
             var memberNames = new HashSet<string>(StringComparer.Ordinal);
             var hasConstructor = false;
-            while (!Lexer.TestSymbol(Symbols.PT_RIGHTBRACE))
+            foreach (var member in type.Members)
             {
-                var member = ParseAmbientMember();
                 if (member.Kind == AmbientMemberKind.Constructor)
                 {
                     if (hasConstructor)
@@ -1650,12 +1680,7 @@ namespace AuroraScript.Compiler.Analyzer
                         member.Name,
                         $"Duplicate ambient member '{member.Name.Value}' in '{name.Value}'.");
                 }
-                members.Add(member);
             }
-
-            var close = Lexer.NextRangeOfKind(Symbols.PT_RIGHTBRACE);
-            Lexer.TestNext(Symbols.PT_SEMICOLON);
-            return SetRange(new AmbientDeclaration(AmbientDeclarationKind.Type, name, members), start, close);
         }
 
         private AmbientMemberDeclaration ParseAmbientMember()
@@ -1700,7 +1725,7 @@ namespace AuroraScript.Compiler.Analyzer
                 TypeReference returnType = null;
                 if (IsTypeReferenceFollowedBy(Symbols.PT_SEMICOLON))
                 {
-                    returnType = ParseTypeReference();
+                    returnType = ParseTypeReference(allowVoid: true);
                 }
                 if (Lexer.TestSymbol(Symbols.PT_LEFTBRACE))
                 {
@@ -2986,11 +3011,14 @@ namespace AuroraScript.Compiler.Analyzer
                         PeekSymbol(3) == terminal));
         }
 
-        private TypeReference ParseTypeReference()
+        private TypeReference ParseTypeReference(bool allowVoid = false)
         {
             var first = this.Lexer.NextOfKind<IdentifierToken>();
             if (!this.Lexer.TestNext(Symbols.PT_DOT))
             {
+                if (!allowVoid && first.Value == "void")
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                        first, "Unknown type 'void'.");
                 return new TypeReference(first);
             }
             return new TypeReference(
@@ -3186,122 +3214,16 @@ namespace AuroraScript.Compiler.Analyzer
             _sourceFileVisitor.Apply(node, this.Lexer.FullPath);
         }
 
-        private void ValidateTypeReferences()
-        {
-            new TypeReferenceValidator(Root, Lexer.FullPath).Apply();
-        }
-
         private void ValidateFunctionTypeNames()
         {
-            for (var typeIndex = 0;
-                typeIndex < Root.FunctionTypes.Count;
-                typeIndex++)
+            if (Root.FunctionTypes.Count == 0) return;
+            var functions = Root.Functions;
+            for (var i = 0; i < functions.Count; i++)
             {
-                var functionType = Root.FunctionTypes[typeIndex];
-                for (var functionIndex = 0;
-                    functionIndex < Root.Functions.Count;
-                    functionIndex++)
-                {
-                    var function = Root.Functions[functionIndex];
-                    if (function.Name != null &&
-                        StringComparer.Ordinal.Equals(
-                            function.Name.Value,
-                            functionType.Name.Value))
-                    {
-                        throw new AuroraCompilationException(
-                            AuroraCompilationStage.Parsing,
-                            Lexer.FullPath,
-                            function.Name,
-                            $"Function type '{functionType.Name.Value}' conflicts with function body '{function.Name.Value}'.");
-                    }
-                }
-            }
-        }
-
-        private sealed class TypeReferenceValidator : IAstVisitor
-        {
-            private readonly ModuleDeclaration _module;
-            private readonly string _sourceName;
-
-            public TypeReferenceValidator(
-                ModuleDeclaration module,
-                string sourceName)
-            {
-                _module = module;
-                _sourceName = sourceName;
-            }
-
-            public void Apply()
-            {
-                _module.Accept(this);
-            }
-
-            protected override void VisitFunction(FunctionDeclaration node)
-            {
-                if (!TypeReferenceFacts.IsVoid(node.ReturnType))
-                {
-                    Validate(node.ReturnType);
-                }
-                for (var i = 0; i < node.Parameters.Count; i++)
-                {
-                    Validate(node.Parameters[i].DeclaredType);
-                }
-                base.VisitFunction(node);
-            }
-
-            protected override void VisitFunctionTypeDeclaration(
-                FunctionTypeDeclaration node)
-            {
-                if (!TypeReferenceFacts.IsVoid(node.ReturnType))
-                {
-                    Validate(node.ReturnType);
-                }
-                for (var i = 0; i < node.Parameters.Count; i++)
-                {
-                    Validate(node.Parameters[i].DeclaredType);
-                }
-            }
-
-            protected override void VisitVarDeclaration(VariableDeclaration node)
-            {
-                Validate(node.DeclaredType);
-                base.VisitVarDeclaration(node);
-            }
-
-            protected override void VisitCheckExpression(CheckExpression node)
-            {
-                Validate(node.AssertedType);
-                base.VisitCheckExpression(node);
-            }
-
-            protected override void VisitTypeFieldDeclaration(
-                TypeFieldDeclaration node)
-            {
-                Validate(node.Type);
-                base.VisitTypeFieldDeclaration(node);
-            }
-
-            protected override void VisitContextDeclaration(ContextDeclaration node)
-            {
-                Validate(node.DeclaredType);
-                base.VisitContextDeclaration(node);
-            }
-
-            private void Validate(TypeReference type)
-            {
-                if (type == null)
-                {
-                    return;
-                }
-                if (type.Qualifier == null &&
-                    string.Equals(type.Name, "void", StringComparison.Ordinal))
-                {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        _sourceName,
-                        type.Token,
-                        "Unknown type 'void'.");
-                }
+                var function = functions[i];
+                if (function.Name != null && Root.TryGetFunctionType(function.Name.Value, out _))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, function.Name,
+                        $"Function type '{function.Name.Value}' conflicts with function body '{function.Name.Value}'.");
             }
         }
 

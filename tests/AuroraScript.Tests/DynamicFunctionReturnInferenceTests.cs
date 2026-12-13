@@ -16,6 +16,37 @@ public sealed class DynamicFunctionReturnInferenceTests
 {
     [Theory]
     [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task DirectArrayArgumentChecksRunOnceAfterLaterArguments(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            func buffer() Array { return []; }
+            native func take(Array items, Number n) Number {
+                if (items == null) return 0;
+                return n;
+            }
+            export func run() {
+                var hits = 0;
+                var a = take(buffer(), ++hits);
+                buffer = () => null;
+                var b = take(buffer(), ++hits);
+                buffer = () => 'invalid';
+                var rejected = false;
+                try { take(buffer(), ++hits); } catch { rejected = true; }
+                return [a, b, rejected, hits];
+            }
+            """, mode);
+        using (domain)
+            ScriptAssert.Equal(new object[] { 1, 0, true, 3 }, TestWorkspace.Execute(domain, "run"));
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif

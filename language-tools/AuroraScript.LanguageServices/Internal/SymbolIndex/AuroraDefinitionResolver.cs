@@ -203,7 +203,7 @@ internal static class AuroraDefinitionResolver
             globalDeclarations.TryGet(ownerName, out var ownerDeclaration) &&
             TryFindAmbientMember(ownerDeclaration, memberName, instanceMembers: false, out var member))
         {
-            definition = new DefinitionLocation(ownerDeclaration.FilePath, TextRange.FromSourceSpan(member.NameRange));
+            definition = new DefinitionLocation(ownerDeclaration.FilePath, TextRange.FromSourceSpan(member.Name.Range));
             return true;
         }
 
@@ -211,7 +211,7 @@ internal static class AuroraDefinitionResolver
             globalDeclarations.TryGet(className, out var classDeclaration) &&
             TryFindAmbientMember(classDeclaration, memberName, instanceMembers: true, out member))
         {
-            definition = new DefinitionLocation(classDeclaration.FilePath, TextRange.FromSourceSpan(member.NameRange));
+            definition = new DefinitionLocation(classDeclaration.FilePath, TextRange.FromSourceSpan(member.Name.Range));
             return true;
         }
 
@@ -222,20 +222,20 @@ internal static class AuroraDefinitionResolver
         GlobalDeclarationInfo owner,
         string memberName,
         bool instanceMembers,
-        out GlobalDeclarationMemberInfo member)
+        out AmbientMemberDeclaration member)
     {
         member = null!;
         for (var i = 0; i < owner.Members.Count; i++)
         {
             var candidate = owner.Members[i];
-            if (StringComparer.Ordinal.Equals(candidate.Name, "constructor"))
+            if (candidate.Kind == AmbientMemberKind.Constructor)
             {
                 continue;
             }
 
             var ownerSpace = candidate.IsStatic;
             if (ownerSpace == instanceMembers ||
-                !StringComparer.Ordinal.Equals(candidate.Name, memberName))
+                !StringComparer.Ordinal.Equals(candidate.Name.Value, memberName))
             {
                 continue;
             }

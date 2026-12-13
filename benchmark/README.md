@@ -1,3 +1,32 @@
+# Datum runtime comparison
+
+Build the benchmark once for the candidate. Supply an existing Release net10.0
+baseline DLL with the same public API. To capture a baseline, run the first three
+commands **before editing the runtime** and keep that copy for later comparisons.
+
+```powershell
+dotnet build src/AuroraScript.csproj -c Release -f net10.0 -p:GeneratePackageOnBuild=false
+New-Item -ItemType Directory -Force artifacts
+Copy-Item src/bin/Release/net10.0/AuroraScript.dll artifacts/datum-before.dll
+# After editing the runtime
+dotnet build benchmark -c Release -p:GeneratePackageOnBuild=false
+./benchmark/CompareDatum.ps1 -Baseline artifacts/datum-before.dll
+```
+
+The probe loads each DLL in a fresh process, alternates the order for five pairs
+and pins to the first allowed CPU on Windows. Each workload warms up, validates
+results and measures seven batches of 32,768-element operations. The report shows
+median ns per element, median paired time change and bytes allocated per invocation.
+`MixedThenFill` includes both the randomized mixed copy and the numeric fill.
+`CreateNumber` assigns a whole struct. `ReuseNumber` uses
+`ScriptDatum.WriteAsNumber(ref slot, value)` on existing Number slots.
+
+The script fails if an operation allocates more bytes or its median paired
+slowdown exceeds `-LimitPercent` (default 10). Use `-Pairs` for longer runs.
+Avoid concurrent builds and tests. Repeat unexpected results on an idle machine
+and check both default JIT settings and `DOTNET_TieredCompilation=0` before
+attributing a change to the runtime. Raw samples stay under `artifacts/datum-*`.
+
 # Array native benchmarks
 
 ```powershell

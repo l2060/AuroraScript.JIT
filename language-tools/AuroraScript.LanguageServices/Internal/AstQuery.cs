@@ -66,7 +66,8 @@ internal static class AstQuery
                 VisitTypeDeclaration(type, state);
                 return;
             case TypeFieldDeclaration field:
-                VisitTypeReference(field.Type, state);
+                if (field.Method != null) VisitFunctionType(field.Method, state);
+                else VisitTypeReference(field.Type, state);
                 return;
             case ParameterDeclaration parameter:
                 VisitTypeReference(parameter.DeclaredType, state);
@@ -76,6 +77,7 @@ internal static class AstQuery
                 VisitTypeReference(context.DeclaredType, state);
                 return;
             case VariableDeclaration variable:
+                VisitTypeReference(variable.DeclaredType, state);
                 Visit(variable.Initializer, state);
                 return;
             case ExpressionStatement expressionStatement:

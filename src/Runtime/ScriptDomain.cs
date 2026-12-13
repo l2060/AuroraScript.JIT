@@ -6,6 +6,7 @@ using AuroraScript.Runtime.Pool;
 using AuroraScript.Runtime.Types;
 using AuroraScript.Source;
 using System;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,7 @@ namespace AuroraScript.Runtime
     public sealed class ScriptDomain : IDisposable
     {
         internal readonly ScriptContextPool ContextPool = new();
+        internal ConditionalWeakTable<ScriptFunctionDelegate, CallFrameOps.CallableViews> CallableContracts;
         /// <summary>
         /// The global environment for this script domain.
         /// </summary>
@@ -60,6 +62,7 @@ namespace AuroraScript.Runtime
         /// </summary>
         public void Dispose()
         {
+            CallableContracts = null;
             Global.Modules.ClearProperties();
             Global.ClearProperties();
         }

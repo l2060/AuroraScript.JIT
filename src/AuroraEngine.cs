@@ -56,6 +56,7 @@ namespace AuroraScript
         /// Configuration options for the engine. These cannot be changed after initialization.
         /// </summary>
         internal readonly EngineOptions Options;
+        private EngineOptions _blockOptions;
 
         /// <summary>
         /// Native types that opted into TDoc through <see cref="INativeTypedDocument"/>.
@@ -141,23 +142,12 @@ namespace AuroraScript
             Conv8Support.Register(Global);
             EnvSupport.Register(Global);
             HotPatchSupport.Register(Global);
-            RegisterNativeTypes(Options.Compiler.NativeTypes);
-        }
-
-        private void RegisterNativeTypes(IReadOnlyList<Type> nativeTypes)
-        {
-            for (var i = 0; i < nativeTypes.Count; i++)
-            {
-                var nativeType = nativeTypes[i];
-                NativeExportType.RequireHostNativeType(nativeType, nameof(nativeTypes));
-                var register = nativeType.GetMethod(
-                    "Register",
-                    BindingFlags.Public | BindingFlags.Static,
-                    binder: null,
-                    types: new[] { typeof(ScriptObject), typeof(bool), typeof(bool) },
-                    modifiers: null);
-                register!.Invoke(null, new object[] { Global, false, false });
-            }
+            // Check all names before registering any host type on this global.
+            foreach (var native in Options.Compiler.NativeRegistrations)
+                if (Global.TryGetOwnDataProperty(native.Name, out _))
+                    throw new ArgumentException($"Native type '{native.Name}' conflicts with a built-in global.");
+            foreach (var native in Options.Compiler.NativeRegistrations)
+                native.Register(Global, false, false);
         }
 
         /// <summary>
@@ -378,10 +368,15 @@ namespace AuroraScript
                     }).GetAwaiter().GetResult();
                 }
 
-                var builderOptions = Options
-                    .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-                    .WithRuntime(runtime => runtime.HotReload = false)
-                    .WithOptimization(optimization => optimization.Level = OptimizeOptions.Release);
+                // Reuse the immutable options and their export metadata across blocks.
+                // Builders, loaded imports and emission state remain per invocation.
+                var builderOptions = Volatile.Read(ref _blockOptions) ??
+                    LazyInitializer.EnsureInitialized(ref _blockOptions, () => Options with
+                    {
+                        Compiler = Options.Compiler with { Mode = CompilationMode.Dynamic },
+                        Runtime = Options.Runtime with { EnableHotReload = false },
+                        Optimization = Options.Optimization with { Level = OptimizeOptions.Release }
+                    });
                 var builder = new DynamicBuilder(builderOptions);
                 var backend = new BackendCompiler(builder, builderOptions);
                 var blockPlan = backend.CreateCompileBlockPlan(block, options.Parameters, sourceName, imports: parser.Root);

@@ -200,9 +200,9 @@ namespace AuroraScript.Hosting.Generators
             var hasParams = parameters.Count != 0 &&
                 parameters[parameters.Count - 1].Kind is
                     ParameterKind.NumberParams or ParameterKind.DatumParams;
-            var canDirectCall = containingType.DeclaredAccessibility == Accessibility.Public &&
-                methodSymbol.DeclaredAccessibility == Accessibility.Public &&
-                (!hasParams || !methodSymbol.IsStatic);
+            var isPublic = containingType.DeclaredAccessibility == Accessibility.Public &&
+                methodSymbol.DeclaredAccessibility == Accessibility.Public;
+            var canDirectCall = isPublic && (!hasParams || !methodSymbol.IsStatic);
 
             return new ExportModel(
                 scriptName!,
@@ -217,6 +217,7 @@ namespace AuroraScript.Hosting.Generators
                 takesThisObject,
                 isInstance: !methodSymbol.IsStatic)
             {
+                IsPublic = isPublic,
                 ReceiverType = receiverType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 CorePropertyName = methodSymbol.MethodKind == MethodKind.PropertyGet
                     ? methodSymbol.AssociatedSymbol?.Name : null,
@@ -1062,6 +1063,7 @@ namespace AuroraScript.Hosting.Generators
             public string AdapterMethodName { get; }
             public string ContainingTypeDisplayName { get; }
             public bool CanDirectCall { get; }
+            public bool IsPublic { get; set; }
             public HostExportFailure Failure { get; }
             public HostExportFailure EffectiveFailure { get; }
             public ReturnKind ReturnKind { get; }

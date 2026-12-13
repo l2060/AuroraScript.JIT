@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Types;
 using AuroraScript.Tests.Infrastructure;
@@ -14,6 +15,26 @@ namespace AuroraScript.Tests;
 
 public sealed class TypeCheckTests
 {
+    [Fact]
+    public void CheckedTypesOnlyAcceptTheirScriptSpelling()
+    {
+        foreach (var type in Enum.GetValues<CheckedType>())
+        {
+            var name = type.ToString();
+            if (type is CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64)
+            {
+                Assert.False(FlowValueTypeFacts.IsCheckedTypeName(name));
+                name = name.ToLowerInvariant();
+            }
+            Assert.True(FlowValueTypeFacts.TryGetCheckedType(name, out var actual));
+            Assert.Equal(type, actual);
+            Assert.NotEqual(FlowValueType.None, FlowValueTypeFacts.FromCheckedType(actual));
+        }
+        Assert.False(FlowValueTypeFacts.IsCheckedTypeName("0"));
+        Assert.False(FlowValueTypeFacts.IsCheckedTypeName(" Number"));
+        Assert.False(FlowValueTypeFacts.IsCheckedTypeName("String, Boolean"));
+    }
+
     [Fact]
     public void DedicatedTypeChecksAreInlineCandidates()
     {

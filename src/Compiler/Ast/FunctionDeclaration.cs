@@ -96,6 +96,7 @@ namespace AuroraScript.Compiler.Ast
         /// the existing weakly typed, inference-only behavior.
         /// </summary>
         public TypeReference ReturnType { get; private set; }
+        public CallableSignature Signature => new(Parameters, ReturnType);
 
         internal void ApplyContextualReturnType(TypeReference returnType)
         {

@@ -1,5 +1,5 @@
 using AuroraScript.Runtime.Types;
-using System.Collections.Generic;
+using System;
 using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Runtime
@@ -87,6 +87,29 @@ namespace AuroraScript.Runtime
             value >= -MaxSafeInteger && value <= MaxSafeInteger &&
             (long)value == value && (value != 0d || IsPositiveZero(value));
 
+        /// <summary>Checks a nullable native reference only at dereference.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void CheckNativeReceiver(ScriptObject receiver, string member)
+        {
+            if (receiver == null) ScriptObject.Null.GetPropertyDatum(null, member);
+        }
+
+        /// <summary>Checks the receiver after evaluating the assignment value.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void CheckNativeWrite(ScriptObject receiver, string member)
+        {
+            CheckNativeReceiver(receiver, member);
+            receiver.EnsureWritable();
+        }
+
+        /// <summary>Checks a native indexer without materializing a script object or key.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void CheckNativeIndex(ScriptObject receiver, int index, bool write)
+        {
+            if (receiver == null) ScriptObject.Null.GetPropertyDatum(null, index.ToString());
+            if (write) receiver.EnsureWritable();
+        }
+
         /// <summary>
         /// Validates <paramref name="value"/> against an exact script type and
         /// returns the unchanged value.
@@ -138,7 +161,7 @@ namespace AuroraScript.Runtime
         /// <summary>Validates an exact Number value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum CheckNumber(ScriptDatum value) =>
-            value.Kind == ValueKind.Number
+            value.IsDouble
                 ? value
                 : Mismatch(CheckedType.Number, value);
 
@@ -148,7 +171,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum CheckInt32(ScriptDatum value)
         {
-            if (value.Kind == ValueKind.Number && IsInt32(value.Number))
+            if (value.IsDouble && IsInt32(value.Number))
             {
                 return value;
             }
@@ -164,7 +187,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int CheckInt32Value(ScriptDatum value)
         {
-            if (value.Kind == ValueKind.Number)
+            if (value.IsDouble)
             {
                 var number = value.Number;
                 var truncated = (int)number;
@@ -246,7 +269,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum CheckUInt32(ScriptDatum value)
         {
-            if (value.Kind == ValueKind.Number && IsUInt32(value.Number))
+            if (value.IsDouble && IsUInt32(value.Number))
             {
                 return value;
             }
@@ -260,7 +283,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static uint CheckUInt32Value(ScriptDatum value)
         {
-            if (value.Kind == ValueKind.Number)
+            if (value.IsDouble)
             {
                 var number = value.Number;
                 if (IsUInt32(number))
@@ -566,9 +589,65 @@ namespace AuroraScript.Runtime
 
         /// <summary>Validates a nullable callable reference.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum CheckCallable(ScriptDatum value) =>
-            value.Kind is ValueKind.Null or ValueKind.Function or ValueKind.ClrFunction or ValueKind.ClrBonding
-                ? value : throw new AuroraRuntimeException("Type check failed: expected callable.");
+        public static ScriptDatum CheckCallable(ScriptDatum value)
+        {
+            ValidateCallable(value);
+            return value;
+        }
+
+        // Accessors share ClrBonding with native functions. A tag alone cannot
+        // establish callability for a datum supplied by a host.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ClosureFunction ValidateCallable(ScriptDatum value) => value.Kind switch
+        {
+            ValueKind.Function when value.Reference is ClosureFunction target => target,
+            ValueKind.ClrFunction when value.Reference is Interop.ClrMethodBinding => null,
+            ValueKind.ClrBonding when value.Reference is BondingFunction => null,
+            ValueKind.Null => null,
+            _ => throw new AuroraRuntimeException("Type check failed: expected callable.")
+        };
+
+        /// <summary>Rejects incompatible script targets before a strong binding is published.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum CheckCallableSignature(ScriptDatum value, int count, string types)
+        {
+            var target = ValidateCallable(value);
+            if (target == null) return value;
+            var arity = target.DeclaredArity;
+            if (!ClosureFunction.AcceptsCount(arity, count, out var fixedCount))
+                ThrowArityMismatch(count, arity);
+            var actual = target.DeclaredTypes;
+            if (actual != null && !ReferenceEquals(types, actual))
+                CheckCallableTypes(types.AsSpan(), actual.AsSpan(), fixedCount);
+            return value;
+        }
+
+        private static void ThrowArityMismatch(int count, int arity) =>
+            throw new AuroraRuntimeException($"Callable requires {count} parameters, target accepts " +
+                (arity < 0 ? $"at least {~arity}." : $"{arity}."));
+
+        // The return slot comes first. Empty slots are dynamic. Comparing spans
+        // avoids allocating split strings or parameter arrays on a binding.
+        private static void CheckCallableTypes(ReadOnlySpan<char> expected, ReadOnlySpan<char> actual, int fixedCount)
+        {
+            for (var i = 0; i <= fixedCount; i++)
+            {
+                var left = ReadSlot(ref expected);
+                var right = ReadSlot(ref actual);
+                if (left.IsEmpty || right.IsEmpty || left.SequenceEqual(right)) continue;
+                var slot = i == 0 ? "return type" : $"parameter {i}";
+                throw new AuroraRuntimeException($"Callable {slot} mismatch: expected '{left}', actual '{right}'.");
+            }
+
+            static ReadOnlySpan<char> ReadSlot(ref ReadOnlySpan<char> list)
+            {
+                var end = list.IndexOf('\0');
+                if (end < 0) end = list.Length;
+                var slot = list[..end];
+                list = end == list.Length ? default : list[(end + 1)..];
+                return slot;
+            }
+        }
 
         /// <summary>Validates the exact arity of a strong callable invocation.</summary>
         public static void CheckArgumentCount(int actual, int expected)
@@ -594,48 +673,36 @@ namespace AuroraScript.Runtime
         public static string RequireStringReceiver(string value) => value ??
             throw new AuroraRuntimeException("Cannot access a member of null.");
 
-        /// <summary>Checks a structure receiver and detects repeated visits in recursive shapes.</summary>
-        public static bool EnterStructure(ScriptDatum value, string type,
-            ref HashSet<(ScriptObject, string)> visited, bool recursive)
+        /// <summary>Rejects non-object receivers and skips nullable structures.</summary>
+        public static bool EnterStructure(ScriptDatum value, string type)
         {
-            if (value.Kind == ValueKind.Null) return false;
-            if (value.Kind != ValueKind.Object)
+            var kind = value.Kind;
+            if (kind == ValueKind.Null) return false;
+            if (kind != ValueKind.Object || value.Reference is not ScriptObject)
                 throw new AuroraRuntimeException($"Type check failed: expected {type}, actual {ScriptDatum.GetTypeName(value)}.");
-            if (!recursive) return true;
-            visited ??= new();
-            return visited.Add((value.Object, type));
+            return true;
         }
 
-        /// <summary>Reads a structural field and records whether validation invoked user code.</summary>
+        internal const int MaxDynamicStructureReads = 65536;
+
+        /// <summary>Reads a structural field and counts lookups that may invoke user code.</summary>
         public static ScriptDatum ReadStructuralField(ScriptDatum owner, ScriptContext context,
-            string name, ref bool pure)
+            string name, ref int dynamicReads)
         {
             if (owner.Reference is ScriptObject obj && obj.GetType() == typeof(ScriptObject) &&
                 obj.TryGetOwnDataProperty(name, out var value)) return value;
-            pure = false;
+            // A getter can synthesize an endless chain of distinct objects.
+            // Ordinary own data slots do not spend this budget.
+            if (++dynamicReads > MaxDynamicStructureReads)
+                throw new AuroraRuntimeException("Structural type check exceeded the dynamic field read limit.");
             return ObjectOps.GetProperty(owner, context, name);
         }
 
-        /// <summary>Reads a structural field, omitting its type check while a plain data proof is valid.</summary>
+        /// <summary>Reads a mutable field once, preserving the normal accessor path.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetStructuralField(ScriptContext context, ScriptDatum owner,
-            string name, CheckedType expected, bool proven)
-        {
-            // Only an ordinary own data slot can be read without invoking user code.
-            if (proven && owner.Reference is ScriptObject obj && obj.GetType() == typeof(ScriptObject) &&
-                obj.TryGetOwnDataProperty(name, out var value))
-            {
-                // Shape checks leave the object untouched. Exact 64-bit contracts
-                // can accept a Number whose stored payload still needs conversion.
-                return expected switch
-                {
-                    CheckedType.Int64 => CheckInt64(value),
-                    CheckedType.UInt64 => CheckUInt64(value),
-                    _ => value
-                };
-            }
-            return Check(ObjectOps.GetProperty(owner, context, name), expected);
-        }
+        public static ScriptDatum GetStructuralField(ScriptDatum owner, ScriptContext context, string name) =>
+            owner.Reference is ScriptObject obj && obj.GetType() == typeof(ScriptObject) &&
+            obj.TryGetOwnDataProperty(name, out var value) ? value : ObjectOps.GetProperty(owner, context, name);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum Mismatch(

@@ -709,10 +709,12 @@ internal static class SemanticTokenScanner
         protected override void VisitFunctionTypeDeclaration(
             FunctionTypeDeclaration node)
         {
-            _builder.AddToken(
-                node.Name,
-                AuroraSemanticTokenTypes.Type,
-                SemanticTokenPriority.Declaration);
+            AddSignature(node, AuroraSemanticTokenTypes.Type);
+        }
+
+        private void AddSignature(FunctionTypeDeclaration node, int nameKind)
+        {
+            _builder.AddToken(node.Name, nameKind, SemanticTokenPriority.Declaration);
             if (node.ReturnType != null)
             {
                 _builder.AddToken(
@@ -755,6 +757,11 @@ internal static class SemanticTokenScanner
         protected override void VisitTypeFieldDeclaration(
             TypeFieldDeclaration node)
         {
+            if (node.Method != null)
+            {
+                AddSignature(node.Method, AuroraSemanticTokenTypes.Method);
+                return;
+            }
             _builder.AddToken(
                 node.Type.Token,
                 AuroraSemanticTokenTypes.Type,

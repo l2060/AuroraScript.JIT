@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Threading;
 using System.Runtime.CompilerServices;
 using AuroraScript.Runtime.Types;
 
@@ -27,8 +28,9 @@ namespace AuroraScript.Runtime
 
         /// <summary>Returns the cached strongly typed target of a closure.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Delegate GetNativeTarget(ClosureFunction closure)
+        public static Delegate GetNativeTarget(ScriptDatum value, out ClosureFunction closure)
         {
+            closure = value.Reference as ClosureFunction;
             return closure?.NativeTarget;
         }
 
@@ -46,33 +48,32 @@ namespace AuroraScript.Runtime
             context.LeaveFrame(restoreDepth);
         }
 
-        private static readonly ConditionalWeakTable<ScriptDomain, ConditionalWeakTable<ScriptFunctionDelegate, CallableViews>> _contractScopes = new();
-
         /// <summary>Materializes the checked callable once per domain, contract and target.</summary>
-        public static ScriptDatum BindCallable(ScriptDatum value, ScriptContext context, ScriptFunctionDelegate entry)
+        public static ScriptDatum BindCallable(ScriptDatum value, ScriptContext context, ScriptFunctionDelegate entry, int count, string types)
         {
-            TypeCheckOps.CheckCallable(value);
+            TypeCheckOps.CheckCallableSignature(value, count, types);
             if (value.Kind == ValueKind.Null) return value;
-            var contracts = _contractScopes.GetOrCreateValue(context.Domain);
-            return contracts.GetValue(entry, static method => new CallableViews(method)).Bind(value, context);
+            var contracts = LazyInitializer.EnsureInitialized(ref context.Domain.CallableContracts);
+            return contracts.GetValue(entry, static method => new CallableViews(method)).Bind(value, context, count, types);
         }
 
-        private sealed class CallableViews(ScriptFunctionDelegate entry)
+        internal sealed class CallableViews(ScriptFunctionDelegate entry)
         {
             private readonly ConditionalWeakTable<ScriptObject, ClosureFunction> _targets = new();
 
-            public ScriptDatum Bind(ScriptDatum value, ScriptContext context)
+            public ScriptDatum Bind(ScriptDatum value, ScriptContext context, int count, string types)
             {
-                var target = ScriptDatum.ToObject(value);
-                if (!_targets.TryGetValue(target, out var view)) view = CreateView(target, value, context);
+                var target = (ScriptObject)value.Reference;
+                if (!_targets.TryGetValue(target, out var view)) view = CreateView(target, value, context, count, types);
                 return ScriptDatum.FromFunction(view);
             }
 
-            private ClosureFunction CreateView(ScriptObject target, ScriptDatum value, ScriptContext context)
+            private ClosureFunction CreateView(ScriptObject target, ScriptDatum value, ScriptContext context, int count, string types)
             {
                 return _targets.GetValue(target, _ =>
                 {
                     var view = new ClosureFunction(context.Domain, context.Module, entry, [new Upvalue { Value = value }], entry.Method.Name);
+                    view.SetSignature(count, types);
                     _targets.Add(view, view);
                     return view;
                 });

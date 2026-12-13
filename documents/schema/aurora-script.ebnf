@@ -55,17 +55,18 @@ annotated-function = annotation+ function-declaration ;
 function-declaration = [ "native" ] "func" identifier parameter-list [ type-reference ] block ;
 function-type-declaration = "type" identifier signature-parameters [ type-reference ] ";" ;
 declare-function     = "declare" "func" identifier parameter-list [ type-reference ] ";" ;
-declare-variable     = "declare" ( "var" | "const" ) identifier ";" ;
+declare-variable     = "declare" ( "var" | "const" ) [ type-reference ] identifier ";" ;
 declare-function-type = "declare" function-type-declaration ;
 declare-type         = "declare" "type" identifier "{" ambient-member* "}" ;
-ambient-member       = "constructor" parameter-list ";"
-                     | "static" ( "const" | "var" ) identifier ";"
-                     | "static" "func" identifier parameter-list [ type-reference ] ";"
-                     | ( "const" | "var" ) identifier ";"
-                     | "func" identifier parameter-list [ type-reference ] ";"
+ambient-member       = "constructor" ambient-parameters ";"
+                     | [ "static" ] ( "const" | "var" ) [ type-reference ] identifier ";"
+                     | [ "static" ] "func" identifier ambient-parameters [ type-reference ] ";"
                      | type-reference identifier ";" ;
+ambient-parameters   = "(" [ named-parameter { "," named-parameter } [ "," ambient-rest ] | ambient-rest ] ")" ;
+ambient-rest         = [ type-reference ] "..." identifier ;
 type-declaration     = "type" identifier "{" type-field* "}" ;
-type-field           = type-reference identifier ";" ;
+type-field           = type-reference identifier ";"
+                     | "func" identifier signature-parameters [ type-reference ] ";" ;
 type-reference       = identifier [ "." identifier ] ;
 signature-parameters = "(" [ named-parameter { "," named-parameter } ] ")" ;
 named-parameter      = [ type-reference ] identifier ;
@@ -74,8 +75,10 @@ parameter            = named-parameter [ "=" parameter-default ] ;
 rest-parameter       = [ "Array" ] "..." identifier ;  (* ordinary functions only *)
 parameter-default    = expression ;  (* excludes function and constructor calls throughout the expression *)
 
-variable-declaration = ( "var" | "const" ) binding [ "=" expression ] ";" ;
-binding              = identifier | object-pattern | array-pattern ;
+variable-declaration = ( "var" | "const" ) binding ";" ;
+binding              = identifier [ "=" expression ]
+                     | type-reference identifier "=" expression
+                     | ( object-pattern | array-pattern ) "=" expression ;
 object-pattern       = "{" identifier { "," identifier } "}" ;
 array-pattern        = "[" pattern-element { "," pattern-element } "]" ;
 pattern-element      = identifier | "..." identifier ;
@@ -88,7 +91,7 @@ while-statement     = "while" "(" expression ")" statement ;
 for-statement       = "for" "(" for-header ")" statement ;
 for-header          = variable-declaration expression ";" [ expression ]
                     | expression ";" expression ";" [ expression ]
-                    | "var" identifier "in" expression
+                    | "var" [ type-reference ] identifier "in" expression
                     | expression "in" expression ;
 
 try-statement       = "try" block [ "catch" [ "(" identifier ")" ] block ] [ "finally" block ] ;

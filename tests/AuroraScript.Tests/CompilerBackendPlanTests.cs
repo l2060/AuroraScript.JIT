@@ -952,7 +952,12 @@ public sealed class CompilerBackendPlanTests
         Assert.False(modulePlan.TryGetSymbol("VERSION", out _));
         Assert.False(modulePlan.TryGetSymbol("invoke", out _));
         Assert.False(modulePlan.TryGetSymbol("create", out _));
-        Assert.Empty(Assert.IsType<AmbientDeclaration>(session.Symbols[widgetSymbol].Declaration).Members);
+        Assert.False(modulePlan.TryGetSymbol("constructor", out _));
+        var widget = Assert.IsType<AmbientDeclaration>(session.Symbols[widgetSymbol].Declaration);
+        Assert.Same(Assert.Single(globals.Modules).AmbientDeclarations[1], widget);
+        Assert.Collection(widget.Members,
+            ctor => Assert.Equal(AmbientMemberKind.Constructor, ctor.Kind),
+            method => Assert.Equal("create", method.Name.Value));
     }
 
     [Fact]

@@ -229,11 +229,14 @@
         },
         {
           "name": "meta.declaration.typed-variable.aurora",
-          "match": "\\b(?:(export)\\s+)?(?:(declare)\\s+)?(const|var)\\b(?=\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\s*\\|\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*)*(?:\\s*\\[\\s*\\])?\\s+[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*[;=,])",
+          "match": "\\b(?:(export)\\s+)?(?:(declare)\\s+)?(const|var)\\s+(?:([\\p{L}_$][\\p{L}\\p{N}_$]*)\\s*\\.\\s*)?([\\p{L}_$][\\p{L}\\p{N}_$]*)\\s+((?!in\\b)[\\p{L}_$][\\p{L}\\p{N}_$]*)(?=\\s*(?:[;=]|in\\b))",
           "captures": {
             "1": { "name": "keyword.control.export.aurora" },
             "2": { "name": "keyword.declaration.declare.aurora" },
-            "3": { "name": "keyword.declaration.variable.aurora" }
+            "3": { "name": "keyword.declaration.variable.aurora" },
+            "4": { "name": "variable.other.aurora" },
+            "5": { "name": "support.type.aurora" },
+            "6": { "name": "variable.other.aurora" }
           }
         },
         {

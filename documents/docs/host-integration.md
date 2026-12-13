@@ -175,6 +175,19 @@ export native func player() UserState {
 
 `player$native` returns `UserState`. Proven callers invoke members on that instance. The `$typed` shell still returns `ScriptDatum` for `Execute` and other dynamic calls. An untyped `context bag;` stays on the dynamic property path. There is no `$state` identifier.
 
+## Numeric values in ScriptDatum
+
+On x64 a `ScriptDatum` occupies 16 bytes. Scalar values share a type tag and
+store the full 64-bit payload. Read `Kind` before accessing `Number`, `Int64` or
+`UInt64`. Each property interprets the same bits according to its own type.
+
+Use `ScriptDatum.FromNumber(double)` for floating-point values. The datum
+preserves signed zero, subnormals and NaN payloads on storage. Use
+`FromInt64(long)` or `FromUInt64(ulong)` for exact integers. Passing a long
+to `FromNumber(long)` converts it to double and can round large values.
+For dense homogeneous buffers, use a packed array such as `Float64Array`
+or `UInt64Array` to avoid a per-element managed reference.
+
 ## CompileBlock
 
 `CompileBlock` compiles a lightweight function body. It can start with imports of modules already loaded in a supplied domain. It does not create or initialize a runtime module. Do not pass `@module`, `@global()`, `include`, `export`, or `declare` syntax.
@@ -593,13 +606,26 @@ declare var ONLINE_TOTAL;
 
 `declare` is compile-time only and is only valid in `@global()` files. These files cannot be imported or included, are not compiled as modules, and are loaded by scanning resolver-visible project `.as` files before module analysis. If no `@global()` file exists, the host globals still work at runtime; the project simply lacks those optional compile-time symbols. Do not write `export declare`; it is invalid. Reads and writes go to the domain `global` unless a local variable shadows the name. Do not model host globals as `export const NAME;` or `export var NAME;`; those forms create module properties and can hide the host-defined value.
 
-Hand-write `declare type` for `[NativeType]` host types. A type without a
-`constructor` is a static-only type such as `Stats` or `Math`; a type with a
-`constructor` can be used with `new`. These contracts are editor-only:
-completion, hover, definition, signatures, and coloring. They do not drive
-compiler inference or direct calls. Inference still uses the real
-engine-scoped `CompilerOptions.NativeTypes` catalog. Do not use script `type` for host objects;
-`type` remains a compile-time structural shape.
+Generate a standalone declaration file from the application's selected native types.
+Run this when updating the host API, outside the script execution loop.
+
+```csharp
+var options = EngineOptions.Default.WithCompiler(c =>
+    c.WithNativeTypes(typeof(StatsSupport), typeof(Vec2)));
+File.WriteAllText(Path.Combine(scriptRoot, "native.global.as"),
+    options.Compiler.GenerateNativeDeclarations());
+```
+
+Place the file under a resolver-visible directory used by the host and editor.
+Remove duplicate hand-written declarations for those names. Keep unrelated
+global functions and variables in another `@global()` file. The export uses
+generated metadata for the selected types. Built-ins and importable packages
+are excluded. Replaceable methods and constants are omitted because their signatures can change. ScriptContext and the implicit receiver are hidden. Dynamic
+values stay unannotated. Ambient syntax supports one signature per member
+and scope, so only the primary overload is emitted and optional parameter
+initializers are omitted. Static-only types omit a constructor. Registered
+native instance declarations are checked against actual exports. Native
+registration still controls execution. A minimal hand-written subset follows.
 
 ```as
 @global();
@@ -646,8 +672,9 @@ AuroraScript has three host identities:
 
 This is distinct from script `native func` (a module ABI). Do not list a package type in `WithNativeTypes`.
 
-Declare a sealed partial class. Static-only types may derive `ScriptObject` and
-omit an exported constructor:
+Declare a public sealed partial class derived from `ScriptObject`, including
+types that expose only static members. Omit the exported constructor for a
+static-only type.
 
 ```csharp
 using AuroraScript.Hosting;
@@ -947,13 +974,31 @@ has only native fields, getter/setter exports, or static exports, no per-type pr
 is generated and `base(NativePrototype)` must not be used; the normal `ScriptObject`
 constructor remains valid.
 
-`RegisterNativeMembers` is generated only to populate the per-type prototype. Method
-properties are non-writable and non-enumerable, and the prototype is frozen after
-registration. Consequently dynamic calls such as `vec.length()` resolve through the
-prototype, while `Object.keys(vec)` reports enumerable native fields and dynamic own
-properties, not prototype methods. Native fields and getter/setter exports are not
-stored in HiddenClass slots: generated `GetPropertyDatum` / `SetPropertyDatum`
-overrides route their reads and writes directly to CLR storage or Core methods.
+For application NativeTypes, `RegisterNativeMembers` populates the shared prototype. Exported methods are
+non-writable and non-enumerable by default. A script can add a new property
+such as `vec.label`. Assigning to `vec.length`, including through an alias,
+an index or `Object.assign`, fails. An explicit `[Export("name", Writable = true)]`
+keeps that method dynamically replaceable and excludes it from direct calls.
+Fixed built-in methods such as `Array.push` follow the same rule. Writes to
+read-only fields and getter-only properties raise a script error.
+
+Use `new Vec2(3, 4)` to invoke an exported constructor. A type annotation or
+an `as` assertion checks an existing value. Neither turns `{ x: 3, y: 4 }`
+into a CLR instance. TDoc deserialization has a separate opt-in contract.
+
+Native fields use CLR storage. Direct and dynamic writes must satisfy the
+field type. In particular, an `int` field requires an exact `int32`, including
+on increment and compound assignment. Fractional values and out-of-range
+results fail before the field changes. Use an explicit numeric cast when
+truncation is intended. Method and accessor adapters retain their parameter
+matching rules.
+
+`Object.keys` and `for-in` include enumerable native fields and accessors
+alongside dynamic keys. Enumerating names does not invoke getters.
+`Object.assign` reads enumerable native members from the source and routes
+writes through the target's native members. This prevents duplicate property
+slots. `Object.freeze` blocks script writes through native fields, setters
+and indexers. It is shallow and does not constrain arbitrary host method bodies.
 
 An existing public CLR instance property can export its getter without a Core wrapper:
 

@@ -13,6 +13,27 @@ namespace AuroraScript.Compiler.Backend.Code
     /// </summary>
     internal static class HostExportArgumentFacts
     {
+        public static bool CanBindArguments(FunctionCallExpression call,
+            AuroraExportValueKind[] kinds, int requiredCount,
+            System.Reflection.ParameterInfo[] parameters, int prefix,
+            Func<Expression, FlowValueType> getType, Func<Expression, Type> getClrType,
+            bool useDynamicForExtraArguments = false)
+        {
+            var hasParams = HasParams(kinds);
+            if (call.HasSpread || call.Arguments.Count < requiredCount ||
+                !hasParams && useDynamicForExtraArguments && call.Arguments.Count > kinds.Length)
+                return false;
+
+            var count = hasParams ? call.Arguments.Count : Math.Min(call.Arguments.Count, kinds.Length);
+            for (var i = 0; i < count; i++)
+            {
+                var argument = call.Arguments[i];
+                GetArgumentParameter(kinds, parameters, prefix, i, out var kind, out var type);
+                if (!CanPass(kind, type, getType(argument), getClrType(argument))) return false;
+            }
+            return true;
+        }
+
         public static HostNativeMethodDescriptor SelectNativeOverload(
             HostNativeMethodDescriptor first, IReadOnlyList<Expression> arguments,
             Func<Expression, FlowValueType> getType, Func<Expression, Type> getClrType)

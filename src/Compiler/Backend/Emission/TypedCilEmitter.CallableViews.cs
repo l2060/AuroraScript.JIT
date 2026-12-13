@@ -3,6 +3,7 @@ using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
+using AuroraScript.Runtime.Types;
 using System;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -12,6 +13,18 @@ namespace AuroraScript.Compiler.Backend.Emission
     internal sealed partial class TypedCilEmitter
     {
         private void EmitCallTarget(Expression target, FunctionTypeDeclaration contract)
+        {
+            EmitCallTargetValue(target, contract);
+            // Only structural checks can run user getters. Keep scalar calls free of view lookup.
+            if (contract == null) return;
+            var plan = _session.GetCallable(contract);
+            if (!plan.HasStructuralChecks) return;
+            EmitCallableDelegate(plan);
+            _il.Emit(OpCodes.Call, typeof(ClosureFunction).GetMethod(nameof(ClosureFunction.GetCheckedTarget),
+                BindingFlags.Static | BindingFlags.NonPublic));
+        }
+
+        private void EmitCallTargetValue(Expression target, FunctionTypeDeclaration contract)
         {
             while (target is GroupExpression { Expressions.Count: 1 } group) target = group.Expression;
             if (contract != null)
@@ -24,6 +37,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                     case CheckExpression assertion:
                         ConvertToDatum(EmitBoundary(assertion.Value, assertion.AssertedType, materializeCallable: false));
                         return;
+                    case GetElementExpression element:
+                        ConvertToDatum(EmitGetElement(element, materializeCallable: false));
+                        return;
                     case GetPropertyExpression field:
                         ConvertToDatum(EmitGetProperty(field, materializeCallable: false));
                         return;
@@ -32,37 +48,45 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitDatum(target);
         }
 
-        private void EmitCallableView(FunctionTypeDeclaration callable)
+        private void EmitCallableView(FunctionTypeDeclaration callable, bool materialize = true)
         {
-            var scope = callable.Parent as ModuleDeclaration ?? _module.Declaration;
-            var views = _session.CallableViews;
-            if (!views.TryGetValue(callable, out var view))
+            var plan = _session.GetCallable(callable);
+            if (materialize) EmitCallableDelegate(plan);
+            EmitInt32(callable.Parameters.Count);
+            _session.Builder.LoadStringConstant(_il, plan.Types);
+            _il.Emit(OpCodes.Call, materialize
+                ? typeof(CallFrameOps).GetMethod(nameof(CallFrameOps.BindCallable))
+                : typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckCallableSignature)));
+        }
+
+        private void EmitCallableDelegate(CallablePlan plan)
+        {
+            if (plan.View == default)
             {
+                var callable = plan.Callable;
+                var scope = callable.Parent as ModuleDeclaration ?? _module.Declaration;
                 var entry = _session.Builder.DefineMethod(_module.Source.FullPath,
-                    callable.Name.Value + "$view" + views.Count, typeof(ScriptDatum),
+                    callable.Name.Value + "$view" + plan.Id, typeof(ScriptDatum),
                     [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
-                view = entry.Method is DynamicMethod dynamic
+                plan.View = entry.Method is DynamicMethod dynamic
                     ? (null, _session.ReserveDynamicDelegate(dynamic, FunctionCallConvention.Span, null))
                     : (_session.Builder.DefineCachedDelegate((MethodBuilder)entry.Method, typeof(ScriptFunctionDelegate)), 0);
-                views.Add(callable, view);
 
                 var previous = _il;
-                var proof = _lastShapeProof;
                 _il = entry.IL;
                 try { EmitCallableViewBody(callable, scope); }
-                finally { _il = previous; _lastShapeProof = proof; }
+                finally { _il = previous; }
             }
             _il.Emit(OpCodes.Ldarg_0);
-            if (view.DelegateId != 0)
+            if (plan.View.DelegateId != 0)
             {
-                EmitInt32(view.DelegateId);
+                EmitInt32(plan.View.DelegateId);
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ResolveClosureDelegate[0]);
             }
             else
             {
-                _il.Emit(OpCodes.Ldsfld, view.Field);
+                _il.Emit(OpCodes.Ldsfld, plan.View.Field);
             }
-            _il.Emit(OpCodes.Call, typeof(CallFrameOps).GetMethod(nameof(CallFrameOps.BindCallable)));
         }
 
         private void EmitCallableViewBody(FunctionTypeDeclaration callable, ModuleDeclaration scope)

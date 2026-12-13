@@ -1,4 +1,6 @@
 using AuroraScript.Compiler.Backend.Plans;
+using AuroraScript.Compiler.Ast;
+using System.Text;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Tokens;
 using AuroraScript.Compiler.Backend.Code;
@@ -12,6 +14,28 @@ namespace AuroraScript.Compiler.Backend.Emission
 {
     internal static class ClosureMaterializer
     {
+        // A single literal shared by all closures of the same signature. Unannotated
+        // slots are wildcards. Nominal references use the defining module, not a local alias.
+        internal static string SignatureTypes(CallableSignature signature, out int arity)
+        {
+            arity = signature.Arity;
+            var fixedCount = arity < 0 ? ~arity : arity;
+            if (fixedCount > short.MaxValue)
+                throw new AuroraCompilationException(AuroraCompilationStage.Emission, signature.Parameters[short.MaxValue],
+                    "Callable signature exceeds the supported parameter count.");
+            StringBuilder types = null;
+            for (var i = 0; i <= fixedCount; i++)
+            {
+                var type = signature.GetSlot(i);
+                if (types != null && i != 0) types.Append('\0');
+                if (type == null) continue;
+                types ??= new StringBuilder().Append('\0', i);
+                if (type.Declaration != null) types.Append(type.Declaration.Range.FileName).Append('#');
+                types.Append(type.Name);
+            }
+            return types?.ToString();
+        }
+
         public static bool CanMaterialize(FunctionPlan function, bool requireName)
         {
             return function != null &&
@@ -41,6 +65,15 @@ namespace AuroraScript.Compiler.Backend.Emission
                 session.Builder.LoadStringConstant(il, function.Name);
             }
             il.Emit(OpCodes.Newobj, GetClosureConstructor(function.CallConvention));
+            var types = SignatureTypes(function.Declaration.Signature, out var arity);
+            if (types != null || function.CallConvention == FunctionCallConvention.Span)
+            {
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldc_I4, arity);
+                session.Builder.LoadNullableStringConstant(il, types);
+                il.Emit(OpCodes.Call, typeof(ClosureFunction).GetMethod(nameof(ClosureFunction.SetSignature),
+                    BindingFlags.Instance | BindingFlags.NonPublic));
+            }
             if (function.NativeEntryMethod != null)
             {
                 il.Emit(OpCodes.Dup);
@@ -84,26 +117,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var complete = true;
                 foreach (var parameter in parameters)
                 {
-                    var type = TypeReferenceFacts.GetFlowType(
-                        declaringModule,
-                        parameter.DeclaredType,
-                        session.CompileSession.HostExports);
-                    var nativeObject =
-                        TypeReferenceFacts.TryGetNativeObject(
-                            session.CompileSession.HostExports,
-                            parameter.DeclaredType,
-                            out _);
-                    // A callable contract lowers to the same Datum the shell forwards,
-                    // so the native signature stays reconstructable for direct callers.
-                    var callable =
-                        TypeReferenceFacts.TryGetFunctionType(
-                            declaringModule,
-                            parameter.DeclaredType,
-                            out _);
-                    if (parameter.DeclaredType != null && type is not (FlowValueType.Int32 or FlowValueType.UInt32 or
-                        FlowValueType.Int64 or FlowValueType.UInt64 or FlowValueType.Number or FlowValueType.Boolean or FlowValueType.String) &&
-                        !nativeObject && !callable)
-                        complete = false;
+                    if (parameter.DeclaredType == null) continue;
+                    var type = TypeReferenceFacts.GetFlowType(declaringModule, parameter.DeclaredType,
+                        session.CompileSession.HostExports, out var native);
+                    if (native != null || type is FlowValueType.Int32 or FlowValueType.UInt32 or
+                        FlowValueType.Int64 or FlowValueType.UInt64 or FlowValueType.Number or
+                        FlowValueType.Boolean or FlowValueType.String) continue;
+                    // A callable is already a checked datum forwarded by the shell.
+                    if (TypeReferenceFacts.TryGetFunctionType(declaringModule, parameter.DeclaredType, out _)) continue;
+                    complete = false;
+                    break;
                 }
                 il.Emit(complete ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
                 il.Emit(
@@ -111,7 +134,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     typeof(ClosureFunction).GetMethod(
                         delegateType != null
                             ? nameof(ClosureFunction.SetCachedNativeCallableEntry)
-                            : "SetNativeEntry",
+                            : nameof(ClosureFunction.SetNativeEntry),
                         BindingFlags.Instance |
                         BindingFlags.NonPublic));
             }

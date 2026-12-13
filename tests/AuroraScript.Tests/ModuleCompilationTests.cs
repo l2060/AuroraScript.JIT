@@ -581,12 +581,12 @@ public sealed class ModuleCompilationTests
         Assert.Equal(
             AuroraScript.Compiler.GlobalDeclarations.GlobalDeclarationKind.Type,
             index.Declarations["Host"].Kind);
-        Assert.Equal(["VERSION", "invoke"], index.Declarations["Host"].Members.Select(member => member.Name));
+        Assert.Equal(["VERSION", "invoke"], index.Declarations["Host"].Members.Select(member => member.Name.Value));
         Assert.True(index.Declarations["Host"].Members.All(member => member.IsStatic));
         Assert.Equal(
             AuroraScript.Compiler.GlobalDeclarations.GlobalDeclarationKind.Type,
             index.Declarations["Widget"].Kind);
-        Assert.Equal(["constructor", "name", "create"], index.Declarations["Widget"].Members.Select(member => member.Name));
+        Assert.Equal(["constructor", "name", "create"], index.Declarations["Widget"].Members.Select(member => member.Name.Value));
         Assert.True(index.Declarations["Widget"].Members[2].IsStatic);
         Assert.Equal(
             AuroraScript.Compiler.GlobalDeclarations.GlobalDeclarationKind.Type,

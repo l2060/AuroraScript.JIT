@@ -13,7 +13,7 @@ public sealed class TypedDocumentLanguageFeatureTests
     [Fact]
     public void VariableAnnotationsUseTypeTokensAndAllowUntypedNeighbors()
     {
-        const string source = "var Number rate = 1.5; func f(v) { const String text = v; var x = rate; }";
+        const string source = "var Number rate = 1.5; func f(v) { const String text = v; var x = rate; return text; }";
         var service = new AuroraLanguageService(
             BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
         Assert.Empty(service.GetDiagnostics("main.as", source));
@@ -21,6 +21,28 @@ public sealed class TypedDocumentLanguageFeatureTests
         AssertToken(source, result, "Number", AuroraSemanticTokenTypes.Type);
         AssertToken(source, result, "String", AuroraSemanticTokenTypes.Type);
         AssertToken(source, result, "rate", AuroraSemanticTokenTypes.Variable);
+        Assert.Contains("var Number rate", service.GetHover("main.as", source, PositionOf(source, "rate ="))!.Contents);
+        Assert.Contains("const String text", service.GetHover("main.as", source, PositionOf(source, "text ="))!.Contents);
+        Assert.Contains("var Number rate", service.GetHover("main.as", source, PositionOf(source, "rate;"))!.Contents);
+        Assert.Contains("const String text", service.GetHover("main.as", source, PositionOf(source, "text;"))!.Contents);
+    }
+
+    [Fact]
+    public void TypedModuleBindingsProvideMembersAndLoopDeclarationsShowTheirContracts()
+    {
+        const string source = """
+            const Array values = [];
+            func f() {
+                values.push(1);
+                for (var Number item in values) { var Number n = item; }
+            }
+            """;
+        var service = new AuroraLanguageService(
+            BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        var items = service.GetCompletions("main.as", source, PositionAfter(source, "values.")).Items;
+        Assert.Contains(items, item => item.Label == "push");
+        Assert.Contains("var Number item", service.GetHover("main.as", source, PositionOf(source, "item in"))!.Contents);
+        Assert.Contains("var Number n", service.GetHover("main.as", source, PositionOf(source, "n ="))!.Contents);
     }
 
     [Fact]
@@ -113,6 +135,28 @@ public sealed class TypedDocumentLanguageFeatureTests
             "func make(Number x, Number y) Point",
             functionHover!.Contents,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InlineMethodsExposeTheirContractSignaturesAndDefinitions()
+    {
+        const string source = """
+            type Task {
+                func method(Number id) void;
+            }
+            export func run(Task t) { t.method(1); }
+            """;
+        var service = new AuroraLanguageService(
+            BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        var position = PositionAfter(source, "t.");
+        var items = service.GetCompletions("main.as", source, position).Items;
+        Assert.Contains(items, item => item.Label == "method" && item.Kind == CompletionItemKind.Method &&
+            item.Detail == "func method(Number id) void");
+        Assert.Contains("func method(Number id) void", service.GetHover("main.as", source, position)!.Contents);
+        Assert.Equal("func method(Number id) void",
+            service.GetSignatureHelp("main.as", source, PositionAfter(source, "t.method("))?.Signatures[0].Label);
+        Assert.Equal(PositionOf(source, "method(Number").Line,
+            service.GetDefinition("main.as", source, position)!.Range.Start.Line);
     }
 
     [Fact]

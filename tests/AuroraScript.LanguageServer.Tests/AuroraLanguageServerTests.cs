@@ -363,6 +363,38 @@ public sealed class AuroraLanguageServerTests
         Assert.Equal("static func pow(Number x, Number y) Number", signature["label"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("Row active", "Row {")]
+    [InlineData("Apply callback", "Apply(")]
+    [InlineData("Row input", "Row {")]
+    [InlineData("Row;", "Row {")]
+    [InlineData("run(active)", "run(Row")]
+    public async Task DefinitionResolvesTypedBindingsAndMethodSignatures(string use, string declaration)
+    {
+        const string source = """
+            @module(TEST);
+            type Row { Number id; }
+            type Apply(Row item) Row;
+            type Job { func run(Row input) Row; }
+            var Row active = null;
+            export func start(Job job) {
+                const Apply callback = job.run;
+                return job.run(active);
+            }
+            """;
+        var server = CreateServer();
+        var uri = new Uri(Path.Combine(Path.GetTempPath(), "typed navigation", "test.as")).AbsoluteUri;
+        await DidOpen(server, uri, source);
+        var response = await Request(server, 2, "textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = uri },
+            ["position"] = PositionOfLast(source, use)
+        });
+        var location = Assert.IsType<JsonObject>(response.Response!.Result);
+        Assert.Equal(uri, location["uri"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(Position(source, declaration), location["range"]!["start"]));
+    }
+
     [Fact]
     public async Task DefinitionReturnsImportedModuleMemberLocation()
     {
@@ -404,6 +436,55 @@ public sealed class AuroraLanguageServerTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public async Task VisualStudioDefinitionsOpenLocalAndReadOnlyBuiltinFiles()
+    {
+        var server = AuroraLanguageServerFactory.CreateDefault(visualStudio: true);
+        const string source = "@module(TEST); func f() { var n = 3; return Math.abs(n); }";
+        await DidOpen(server, source);
+
+        async Task<JsonObject> Definition(string uri, string text, string target)
+        {
+            var response = await Request(server, 53, "textDocument/definition", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = uri },
+                ["position"] = Position(text, target)
+            });
+            return response.Response!.Result!.AsObject();
+        }
+
+        var local = await Definition(TestUri, source, "n);");
+        Assert.True(JsonNode.DeepEquals(Position(source, "n ="), local["range"]!["start"]));
+        var math = await Definition(TestUri, source, "abs");
+        var uri = new Uri(math["uri"]!.GetValue<string>());
+        Assert.True(uri.IsFile);
+        Assert.Equal("Math.as", Path.GetFileName(uri.LocalPath));
+        Assert.True(File.GetAttributes(uri.LocalPath).HasFlag(FileAttributes.ReadOnly));
+        var text = File.ReadAllText(uri.LocalPath);
+        Assert.Contains("static func abs(Number value)", text);
+        var open = await DidOpen(server, uri.AbsoluteUri, text);
+        Assert.Empty(open.Notifications);
+        var number = await Definition(uri.AbsoluteUri, text, "Number");
+        var numberPath = new Uri(number["uri"]!.GetValue<string>()).LocalPath;
+        Assert.Equal("Number.as", Path.GetFileName(numberPath));
+        Assert.Contains("declare type Number", File.ReadAllText(numberPath));
+    }
+
+    [Fact]
+    public void VisualStudioSkipsNumbersBeforeEncodingSemanticTokenDeltas()
+    {
+        var tokens = new SemanticTokensResult(new[]
+        {
+            new SemanticToken(1, 2, 1, AuroraSemanticTokenTypes.Variable, 0),
+            new SemanticToken(2, 3, 1, AuroraSemanticTokenTypes.Number, 0),
+            new SemanticToken(2, 8, 1, AuroraSemanticTokenTypes.Variable, 0)
+        });
+        var data = AuroraScript.LanguageServer.Protocol.LspMapper.SemanticTokens(tokens, omitNumbers: true)["data"]!.AsArray();
+        Assert.Equal(10, data.Count);
+        Assert.Equal(1, data[5]!.GetValue<int>());
+        Assert.Equal(8, data[6]!.GetValue<int>());
     }
 
     [Fact]

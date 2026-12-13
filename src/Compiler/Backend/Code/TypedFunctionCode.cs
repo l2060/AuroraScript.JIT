@@ -119,45 +119,35 @@ namespace AuroraScript.Compiler.Backend.Code
         public static FlowValueType FromCheckedTypeName(string typeName)
         {
             return TryGetCheckedType(typeName, out var checkedType)
-                ? checkedType switch
-                {
-                    Runtime.CheckedType.Null => FlowValueType.Null,
-                    Runtime.CheckedType.Boolean => FlowValueType.Boolean,
-                    Runtime.CheckedType.Number => FlowValueType.Number,
-                    Runtime.CheckedType.Int32 => FlowValueType.Int32,
-                    Runtime.CheckedType.UInt32 => FlowValueType.UInt32,
-                    Runtime.CheckedType.Int64 => FlowValueType.Int64,
-                    Runtime.CheckedType.UInt64 => FlowValueType.UInt64,
-                    Runtime.CheckedType.String => FlowValueType.String,
-                    Runtime.CheckedType.Object => FlowValueType.Object,
-                    Runtime.CheckedType.Array => FlowValueType.Object,
-                    Runtime.CheckedType.Int32Array => FlowValueType.Int32Array,
-                    Runtime.CheckedType.Int8Array => FlowValueType.Int8Array,
-                    Runtime.CheckedType.Float32Array => FlowValueType.Float32Array,
-                    Runtime.CheckedType.Float64Array => FlowValueType.Float64Array,
-                    Runtime.CheckedType.BooleanArray => FlowValueType.BooleanArray,
-                    Runtime.CheckedType.UInt8Array => FlowValueType.UInt8Array,
-                    Runtime.CheckedType.Int16Array => FlowValueType.Int16Array,
-                    Runtime.CheckedType.UInt16Array => FlowValueType.UInt16Array,
-                    Runtime.CheckedType.UInt32Array => FlowValueType.UInt32Array,
-                    Runtime.CheckedType.Int64Array => FlowValueType.Int64Array,
-                    Runtime.CheckedType.UInt64Array => FlowValueType.UInt64Array,
-                    _ => FlowValueType.None
-                }
-                : FlowValueType.None;
+                ? FromCheckedType(checkedType) : FlowValueType.None;
         }
 
-        public static Runtime.CheckedType GetCheckedType(string typeName)
-        {
-            if (TryGetCheckedType(typeName, out var checkedType))
+        public static FlowValueType FromCheckedType(Runtime.CheckedType checkedType) =>
+            checkedType switch
             {
-                return checkedType;
-            }
-            throw new ArgumentOutOfRangeException(
-                nameof(typeName),
-                typeName,
-                "Unsupported checked type.");
-        }
+                Runtime.CheckedType.Null => FlowValueType.Null,
+                Runtime.CheckedType.Boolean => FlowValueType.Boolean,
+                Runtime.CheckedType.Number => FlowValueType.Number,
+                Runtime.CheckedType.Int32 => FlowValueType.Int32,
+                Runtime.CheckedType.UInt32 => FlowValueType.UInt32,
+                Runtime.CheckedType.Int64 => FlowValueType.Int64,
+                Runtime.CheckedType.UInt64 => FlowValueType.UInt64,
+                Runtime.CheckedType.String => FlowValueType.String,
+                Runtime.CheckedType.Object => FlowValueType.Object,
+                Runtime.CheckedType.Array => FlowValueType.Object,
+                Runtime.CheckedType.Int32Array => FlowValueType.Int32Array,
+                Runtime.CheckedType.Int8Array => FlowValueType.Int8Array,
+                Runtime.CheckedType.Float32Array => FlowValueType.Float32Array,
+                Runtime.CheckedType.Float64Array => FlowValueType.Float64Array,
+                Runtime.CheckedType.BooleanArray => FlowValueType.BooleanArray,
+                Runtime.CheckedType.UInt8Array => FlowValueType.UInt8Array,
+                Runtime.CheckedType.Int16Array => FlowValueType.Int16Array,
+                Runtime.CheckedType.UInt16Array => FlowValueType.UInt16Array,
+                Runtime.CheckedType.UInt32Array => FlowValueType.UInt32Array,
+                Runtime.CheckedType.Int64Array => FlowValueType.Int64Array,
+                Runtime.CheckedType.UInt64Array => FlowValueType.UInt64Array,
+                _ => FlowValueType.None
+            };
 
         public static bool IsCheckedTypeName(string typeName)
         {
@@ -168,51 +158,34 @@ namespace AuroraScript.Compiler.Backend.Code
             string typeName,
             out Runtime.CheckedType checkedType)
         {
-            if (string.Equals(typeName, "int32", StringComparison.Ordinal))
+            // Match language spellings only. Enum parsing also accepts numeric
+            // strings, whitespace and comma-separated names.
+            checkedType = typeName switch
             {
-                checkedType = Runtime.CheckedType.Int32;
-                return true;
-            }
-            if (string.Equals(typeName, "uint32", StringComparison.Ordinal))
-            {
-                checkedType = Runtime.CheckedType.UInt32;
-                return true;
-            }
-            if (string.Equals(typeName, "int64", StringComparison.Ordinal))
-            {
-                checkedType = Runtime.CheckedType.Int64;
-                return true;
-            }
-            if (string.Equals(typeName, "uint64", StringComparison.Ordinal))
-            {
-                checkedType = Runtime.CheckedType.UInt64;
-                return true;
-            }
-            if (string.Equals(
-                    typeName,
-                    nameof(Runtime.CheckedType.Int32),
-                    StringComparison.Ordinal) ||
-                string.Equals(
-                    typeName,
-                    nameof(Runtime.CheckedType.UInt32),
-                    StringComparison.Ordinal) ||
-                string.Equals(
-                    typeName,
-                    nameof(Runtime.CheckedType.Int64),
-                    StringComparison.Ordinal) ||
-                string.Equals(
-                    typeName,
-                    nameof(Runtime.CheckedType.UInt64),
-                    StringComparison.Ordinal))
-            {
-                checkedType = default;
-                return false;
-            }
-            return Enum.TryParse(
-                    typeName,
-                    ignoreCase: false,
-                    out checkedType) &&
-                Enum.IsDefined(checkedType);
+                nameof(Runtime.CheckedType.Null) => Runtime.CheckedType.Null,
+                nameof(Runtime.CheckedType.Boolean) => Runtime.CheckedType.Boolean,
+                nameof(Runtime.CheckedType.Number) => Runtime.CheckedType.Number,
+                "int32" => Runtime.CheckedType.Int32,
+                "uint32" => Runtime.CheckedType.UInt32,
+                "int64" => Runtime.CheckedType.Int64,
+                "uint64" => Runtime.CheckedType.UInt64,
+                nameof(Runtime.CheckedType.String) => Runtime.CheckedType.String,
+                nameof(Runtime.CheckedType.Object) => Runtime.CheckedType.Object,
+                nameof(Runtime.CheckedType.Array) => Runtime.CheckedType.Array,
+                nameof(Runtime.CheckedType.Int32Array) => Runtime.CheckedType.Int32Array,
+                nameof(Runtime.CheckedType.Int8Array) => Runtime.CheckedType.Int8Array,
+                nameof(Runtime.CheckedType.Float32Array) => Runtime.CheckedType.Float32Array,
+                nameof(Runtime.CheckedType.Float64Array) => Runtime.CheckedType.Float64Array,
+                nameof(Runtime.CheckedType.BooleanArray) => Runtime.CheckedType.BooleanArray,
+                nameof(Runtime.CheckedType.UInt8Array) => Runtime.CheckedType.UInt8Array,
+                nameof(Runtime.CheckedType.Int16Array) => Runtime.CheckedType.Int16Array,
+                nameof(Runtime.CheckedType.UInt16Array) => Runtime.CheckedType.UInt16Array,
+                nameof(Runtime.CheckedType.UInt32Array) => Runtime.CheckedType.UInt32Array,
+                nameof(Runtime.CheckedType.Int64Array) => Runtime.CheckedType.Int64Array,
+                nameof(Runtime.CheckedType.UInt64Array) => Runtime.CheckedType.UInt64Array,
+                _ => (Runtime.CheckedType)byte.MaxValue
+            };
+            return (byte)checkedType != byte.MaxValue;
         }
 
         public static bool IsPackedArray(FlowValueType type)
@@ -788,6 +761,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 : BoundName.Unbound;
         }
 
+        public TypeDeclaration GetShape(ModulePlan module, Expression owner) =>
+            TypeReferenceFacts.GetShape(module, Function, _names, _structuralTypes, owner);
+
         public TypeReference GetFieldContract(ModulePlan module, Expression owner, string name) =>
             TypeReferenceFacts.GetFieldContract(module, Function, _names, _structuralTypes, owner, name);
 
@@ -857,6 +833,20 @@ namespace AuroraScript.Compiler.Backend.Code
         /// The host native object type an expression was proven to hold, or null when
         /// the value is only known to be a dynamic script object.
         /// </summary>
+        private Func<Expression, FlowValueType> _hostArgumentType;
+        private Func<Expression, Type> _hostArgumentClrType;
+        internal Func<Expression, FlowValueType> HostArgumentType => _hostArgumentType ??= GetExpressionType;
+        internal Func<Expression, Type> HostArgumentClrType => _hostArgumentClrType ??=
+            argument => GetNativeObjectType(argument)?.ClrType;
+
+        // Only the analyzer's unconditional binding authorizes newobj. A guarded
+        // prediction about the result must not change the constructor we call.
+        internal HostNativeObjectDescriptor GetBoundConstructor(NewExpression expression)
+        {
+            var owner = _nativeObjectTypes?.GetValueOrDefault(expression);
+            return owner?.Constructor != null ? owner : null;
+        }
+
         public HostNativeObjectDescriptor GetNativeObjectType(Expression expression)
         {
             if (expression != null && _guardedNativeTypes != null && _guardedNativeTypes.TryGetValue(expression, out var guarded))

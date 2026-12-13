@@ -41,6 +41,19 @@ namespace AuroraScript.Runtime.Types
 
         internal HiddenClass hiddenClass = HiddenClass.Root;
 
+        /// <summary>Generated native members cannot also occupy dynamic property slots.</summary>
+        protected internal virtual bool IsNativeMember(string key) => false;
+
+        /// <summary>Shared immutable keys for the generated enumerable instance members.</summary>
+        protected internal virtual ScriptDatum[] NativeEnumerableKeys => Array.Empty<ScriptDatum>();
+
+        /// <summary>Checks the script freeze boundary before invoking a native writer.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected internal void EnsureWritable()
+        {
+            if (IsFrozen) ThrowHelper.ThrowFrozen();
+        }
+
         internal bool TryGetOwnDataProperty(string name, out ScriptDatum value)
         {
             if (hiddenClass.TryGet(name, out var meta) &&
@@ -307,11 +320,13 @@ namespace AuroraScript.Runtime.Types
             {
                 if (property.Setter != null)
                 {
+                    EnsureWritable();
                     property.Setter.Invoke(ctx, value);
                     return;
                 }
                 if (property.Datum.Reference is BondingAccessor { Setter: { } setter })
                 {
+                    EnsureWritable();
                     setter(ctx, this, value);
                     return;
                 }
@@ -446,7 +461,8 @@ namespace AuroraScript.Runtime.Types
             bool force = false)
         {
             if (Immutable) return;
-            if (IsFrozen) ThrowHelper.ThrowFrozen();
+            EnsureWritable();
+            if (IsNativeMember(key)) ThrowHelper.ThrowDisableWritable();
 
             bool alreadyExists = hiddenClass.TryGet(key, out var meta);
             if (alreadyExists)
@@ -547,6 +563,7 @@ namespace AuroraScript.Runtime.Types
         {
             if (hiddenClass.TryGet(key, out var meta))
             {
+                EnsureWritable();
                 if (!meta.Writable) ThrowHelper.ThrowDisableWritable();
                 hiddenClass = hiddenClass.RemoveProperty(key);
                 propertyValues[meta.Slot] = default;
@@ -602,7 +619,15 @@ namespace AuroraScript.Runtime.Types
         {
             if (!Immutable && !HasEnumerablePrototypeProperties())
             {
-                return new ScriptEnumerator(hiddenClass.EnumerableKeys);
+                var dynamicKeys = hiddenClass.EnumerableKeys;
+                if (this is not IAuroraNativeInstance) return new ScriptEnumerator(dynamicKeys);
+                var nativeKeys = NativeEnumerableKeys;
+                if (dynamicKeys.Length == 0) return new ScriptEnumerator(nativeKeys);
+                if (nativeKeys.Length == 0) return new ScriptEnumerator(dynamicKeys);
+                var keys = new ScriptDatum[nativeKeys.Length + dynamicKeys.Length];
+                nativeKeys.CopyTo(keys, 0);
+                dynamicKeys.CopyTo(keys, nativeKeys.Length);
+                return new ScriptEnumerator(keys);
             }
 
             var result = new List<ScriptDatum>();
@@ -612,6 +637,11 @@ namespace AuroraScript.Runtime.Types
             {
                 if (!current.Immutable)
                 {
+                    if (current is IAuroraNativeInstance)
+                    {
+                        foreach (var key in current.NativeEnumerableKeys)
+                            if (seenKeys.Add(key.StringText)) result.Add(key);
+                    }
                     var hc = current.hiddenClass;
                     foreach (var item in hc.Properties)
                     {
@@ -631,7 +661,8 @@ namespace AuroraScript.Runtime.Types
             var current = Prototype;
             while (current != null)
             {
-                if (!current.Immutable && current.hiddenClass.EnumerableCount > 0)
+                if (!current.Immutable && (current.hiddenClass.EnumerableCount > 0 ||
+                    current is IAuroraNativeInstance && current.NativeEnumerableKeys.Length != 0))
                 {
                     return true;
                 }
@@ -657,6 +688,10 @@ namespace AuroraScript.Runtime.Types
         private void CollectEnumerationKeys(List<string> list)
         {
             if (Immutable) return;
+            if (this is IAuroraNativeInstance)
+            {
+                foreach (var key in NativeEnumerableKeys) list.Add(key.StringText);
+            }
             foreach (var item in hiddenClass.Properties)
             {
                 if (item.Meta.Enumerable)
@@ -697,13 +732,22 @@ namespace AuroraScript.Runtime.Types
             source.CopyProperties(this, force, enumerableOnly: false, moduleExportsOnly: true);
         }
 
-        private void CopyProperties(
+        internal void CopyProperties(
             ScriptObject target,
             bool force,
             bool enumerableOnly,
-            bool moduleExportsOnly)
+            bool moduleExportsOnly,
+            ScriptContext context = null)
         {
             if (Immutable) return;
+            if (!moduleExportsOnly && this is IAuroraNativeInstance)
+            {
+                foreach (var key in NativeEnumerableKeys)
+                {
+                    var name = key.StringText;
+                    target.SetPropertyDatum(context, name, GetPropertyDatum(context, name));
+                }
+            }
             foreach (var item in hiddenClass.Properties)
             {
                 var key = item.Name;
@@ -711,6 +755,11 @@ namespace AuroraScript.Runtime.Types
                 if (enumerableOnly && !meta.Enumerable ||
                     moduleExportsOnly && !meta.ModuleExport)
                 {
+                    continue;
+                }
+                if (target.IsNativeMember(key))
+                {
+                    target.SetPropertyDatum(context, key, GetPropertyDatum(context, key));
                     continue;
                 }
                 var property = propertyValues[meta.Slot];

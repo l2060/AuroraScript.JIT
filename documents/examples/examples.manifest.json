@@ -4,6 +4,24 @@
   "versionTarget": "4.0.0",
   "valid": [
     {
+      "path": "valid/typed-jobs.as",
+      "entry": "run",
+      "expected": [16, 2],
+      "features": ["declaration.type-shape", "function.type", "control.for-in"]
+    },
+    {
+      "path": "valid/packed-scale.as",
+      "entry": "run",
+      "expected": [3, 3, 12],
+      "features": ["function.declaration", "constraint.int32"]
+    },
+    {
+      "path": "valid/typed-variables.as",
+      "entry": "run",
+      "expected": 9,
+      "features": ["declaration.typed-binding", "control.for-in"]
+    },
+    {
       "path": "valid/scope-var-shadow.as",
       "entry": "run",
       "expected": [123, 123456],
@@ -37,6 +55,10 @@
     }
   ],
   "invalid": [
+    {
+      "path": "invalid/typed-variable-without-initializer.as",
+      "expectedDiagnosticContains": "A typed variable requires an initializer."
+    },
     {
       "path": "invalid/duplicate-same-scope.as",
       "expectedDiagnosticContains": "Duplicate declaration 'a'"

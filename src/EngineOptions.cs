@@ -402,7 +402,19 @@ namespace AuroraScript
     /// </summary>
     public sealed record CompilerOptions
     {
-        private readonly IReadOnlyList<Type> _nativeTypes = Array.Empty<Type>();
+        private readonly NativeTypeSnapshot _nativeTypes = NativeTypeSnapshot.None;
+
+        internal sealed class NativeTypeSnapshot : ReadOnlyCollection<Type>
+        {
+            internal static readonly NativeTypeSnapshot None = new(Array.Empty<Type>(), Array.Empty<NativeExportType.Registration>());
+
+            internal NativeTypeSnapshot(Type[] types, NativeExportType.Registration[] registrations)
+                : base(types) => Registrations = registrations;
+
+            internal readonly NativeExportType.Registration[] Registrations;
+        }
+
+        internal ReadOnlySpan<NativeExportType.Registration> NativeRegistrations => _nativeTypes.Registrations;
 
         /// <summary>
         /// Provides default compiler behavior.
@@ -441,32 +453,36 @@ namespace AuroraScript
             init => _nativeTypes = CreateNativeTypeSnapshot(value);
         }
 
-        internal static IReadOnlyList<Type> CreateNativeTypeSnapshot(IReadOnlyList<Type> value)
+        /// <summary>
+        /// Creates a standalone @global() file for the selected NativeTypes.
+        /// Call this when exporting editor declarations, outside script execution.
+        /// </summary>
+        public string GenerateNativeDeclarations() =>
+            new Compiler.Backend.HostExportCatalog(NativeTypes).GenerateDeclarations(NativeRegistrations);
+
+        internal static NativeTypeSnapshot CreateNativeTypeSnapshot(IReadOnlyList<Type> value)
         {
             ArgumentNullException.ThrowIfNull(value);
-            if (value.Count == 0)
-            {
-                return Array.Empty<Type>();
-            }
+            if (value is NativeTypeSnapshot snapshot) return snapshot;
+            if (value.Count == 0) return NativeTypeSnapshot.None;
 
             var copy = new Type[value.Count];
-            var seen = new HashSet<Type>();
+            var registrations = new NativeExportType.Registration[copy.Length];
+            var names = new Dictionary<string, Type>(copy.Length, StringComparer.Ordinal);
             for (var i = 0; i < copy.Length; i++)
             {
                 var type = value[i] ??
                     throw new ArgumentException("Native types cannot contain null.", nameof(value));
-                NativeExportType.RequireHostNativeType(type, nameof(value));
-                if (!seen.Add(type))
-                {
+                var registration = NativeExportType.RequireHostNativeType(type, nameof(value));
+                if (!names.TryAdd(registration.Name, type))
                     throw new ArgumentException(
-                        $"Native type '{type.FullName}' is listed more than once.",
+                        $"Duplicate native type '{registration.Name}' from '{names[registration.Name].AssemblyQualifiedName}' and '{type.AssemblyQualifiedName}'.",
                         nameof(value));
-                }
                 copy[i] = type;
+                registrations[i] = registration;
             }
-            return new ReadOnlyCollection<Type>(copy);
+            return new NativeTypeSnapshot(copy, registrations);
         }
-
     }
 
     /// <summary>
@@ -478,6 +494,7 @@ namespace AuroraScript
         private int _maxDegreeOfParallelism;
         private IScriptSourceResolver _sourceResolver;
         private IReadOnlyList<Type> _nativeTypes;
+        private List<Type> _pendingNativeTypes;
 
         /// <summary>
         /// Creates a mutable compiler-options builder from an immutable options snapshot.
@@ -546,8 +563,20 @@ namespace AuroraScript
         /// </summary>
         public IReadOnlyList<Type> NativeTypes
         {
-            get => _nativeTypes;
-            set => _nativeTypes = CompilerOptions.CreateNativeTypeSnapshot(value);
+            get
+            {
+                if (_pendingNativeTypes != null)
+                {
+                    _nativeTypes = CompilerOptions.CreateNativeTypeSnapshot(_pendingNativeTypes);
+                    _pendingNativeTypes = null;
+                }
+                return _nativeTypes;
+            }
+            set
+            {
+                _nativeTypes = CompilerOptions.CreateNativeTypeSnapshot(value);
+                _pendingNativeTypes = null;
+            }
         }
 
         /// <summary>
@@ -603,22 +632,8 @@ namespace AuroraScript
             where T : ScriptObject
         {
             var type = typeof(T);
-            NativeExportType.RequireHostNativeType(type, nameof(T));
-            for (var i = 0; i < _nativeTypes.Count; i++)
-            {
-                if (_nativeTypes[i] == type)
-                {
-                    return this;
-                }
-            }
-
-            var types = new Type[_nativeTypes.Count + 1];
-            for (var i = 0; i < _nativeTypes.Count; i++)
-            {
-                types[i] = _nativeTypes[i];
-            }
-            types[_nativeTypes.Count] = type;
-            NativeTypes = types;
+            var pending = _pendingNativeTypes ??= new List<Type>(_nativeTypes);
+            if (!pending.Contains(type)) pending.Add(type);
             return this;
         }
 
@@ -650,7 +665,7 @@ namespace AuroraScript
         public CompilerOptionsBuilder AddNativeTypes(params Assembly[] assemblies)
         {
             ArgumentNullException.ThrowIfNull(assemblies);
-            NativeTypes = CollectNativeTypes(_nativeTypes, assemblies);
+            NativeTypes = CollectNativeTypes(_pendingNativeTypes ?? _nativeTypes, assemblies);
             return this;
         }
 

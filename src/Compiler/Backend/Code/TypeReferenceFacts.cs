@@ -2,6 +2,7 @@ using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Backend;
 using AuroraScript.Compiler.Backend.Plans;
+using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
 
@@ -31,19 +32,24 @@ namespace AuroraScript.Compiler.Backend.Code
             return local.IsValid ? (function.LocalSlots[local.Value].Declaration as VariableDeclaration)?.DeclaredType : null;
         }
 
-        public static TypeReference GetFieldContract(ModulePlan module, FunctionPlan function,
+        public static TypeDeclaration GetShape(ModulePlan module, FunctionPlan function,
             IReadOnlyDictionary<NameExpression, BoundName> names, IReadOnlyDictionary<Expression, TypeDeclaration> shapes,
-            Expression owner, string fieldName)
+            Expression owner)
         {
             while (owner is GroupExpression { Expressions.Count: 1 } group) owner = group.Expression;
             var shape = shapes?.GetValueOrDefault(owner);
             if (shape == null && owner is NameExpression name && names.TryGetValue(name, out var binding))
                 TryGetCustomType(module.Declaration, GetBindingContract(module, function, binding), out shape);
-            if (shape == null) return null;
-            foreach (var field in shape.Fields)
-                if (field.Name.Value == fieldName) return field.Type;
-            return null;
+            return shape;
         }
+
+        public static TypeReference GetFieldContract(ModulePlan module, FunctionPlan function,
+            IReadOnlyDictionary<NameExpression, BoundName> names, IReadOnlyDictionary<Expression, TypeDeclaration> shapes,
+            Expression owner, string fieldName) =>
+            GetFieldContract(GetShape(module, function, names, shapes, owner), fieldName);
+
+        public static TypeReference GetFieldContract(TypeDeclaration shape, string fieldName) =>
+            shape != null && fieldName != null && shape.TryGetField(fieldName, out var field) ? field.Type : null;
 
         public static bool TryGetCallableType(ModulePlan module, FunctionPlan function,
             IReadOnlyDictionary<NameExpression, BoundName> names, IReadOnlyDictionary<Expression, TypeDeclaration> shapes,
@@ -54,6 +60,8 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 NameExpression name when names.TryGetValue(name, out var binding) => GetBindingContract(module, function, binding),
                 CheckExpression check => check.AssertedType,
+                GetElementExpression { Index: LiteralExpression { Token: StringToken text } } element =>
+                    GetFieldContract(module, function, names, shapes, element.Object, text.Value),
                 GetPropertyExpression { Property: NameExpression key } property =>
                     GetFieldContract(module, function, names, shapes, property.Object, key.Identifier.Value),
                 _ => null
@@ -67,8 +75,13 @@ namespace AuroraScript.Compiler.Backend.Code
         public static FlowValueType GetFlowType(
             ModuleDeclaration module,
             TypeReference type,
-            HostExportCatalog hostExports = null)
+            HostExportCatalog hostExports = null) =>
+            GetFlowType(module, type, hostExports, out _);
+
+        public static FlowValueType GetFlowType(ModuleDeclaration module, TypeReference type,
+            HostExportCatalog hostExports, out HostNativeObjectDescriptor native)
         {
+            native = null;
             if (type == null)
             {
                 return FlowValueType.None;
@@ -82,10 +95,15 @@ namespace AuroraScript.Compiler.Backend.Code
             var builtin = FlowValueTypeFacts.FromCheckedTypeName(type.Name);
             if (builtin != FlowValueType.None)
             {
+                // Array has Object flow but a ScriptArray native entry. Keep
+                // the storage descriptor separate from the language-level kind.
+                if ((builtin & FlowValueTypeFacts.References) != 0)
+                    TryGetNativeObject(hostExports, type, out native);
                 return builtin;
             }
 
-            if (TryGetNativeObject(hostExports, type, out _))
+            if (type.Declaration is TypeDeclaration or FunctionTypeDeclaration ||
+                TryGetNativeObject(hostExports, type, out native))
             {
                 return FlowValueType.Object;
             }

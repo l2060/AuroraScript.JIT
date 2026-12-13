@@ -3,10 +3,8 @@ using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Types;
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Text;
 
 namespace AuroraScript.Compiler.Backend.Emission
 {
@@ -16,8 +14,6 @@ namespace AuroraScript.Compiler.Backend.Emission
     // that sequence out of the calling body.
     internal sealed partial class TypedCilEmitter
     {
-        private Dictionary<string, MethodInfo> _callableThunks;
-
         private StackValueKind EmitCallableThunkCall(
             FunctionCallExpression call,
             CallablePlan plan,
@@ -60,50 +56,27 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private MethodInfo GetCallableThunk(CallablePlan plan)
         {
-            var key = BuildCallableThunkKey(plan);
-            _callableThunks ??= new(StringComparer.Ordinal);
-            if (_callableThunks.TryGetValue(key, out var existing))
-            {
-                return existing;
-            }
+            // Thunks only accept lossless scalar, dynamic and native slots.
+            // Their exact CLR delegate type identifies every conversion, including
+            // the return check. Views still belong to the source declaration.
+            var thunks = _session.CallableThunks;
+            if (thunks.TryGetValue(plan.DelegateType, out var existing)) return existing;
 
             var parameters = new Type[plan.ParameterTypes.Length + 2];
             parameters[0] = typeof(ScriptContext);
             parameters[1] = typeof(ScriptDatum);
-            for (var i = 0; i < plan.ParameterTypes.Length; i++)
-            {
-                parameters[i + 2] = GetNativeParameterType(plan.ParameterTypes[i]);
-            }
+            Array.Copy(plan.DelegateSignature, 1, parameters, 2, plan.ParameterTypes.Length);
 
             var name = plan.Callable.Name?.Value;
             var defined = _session.Builder.DefineMethod(
                 _module.Source.FullPath,
                 (string.IsNullOrEmpty(name) ? "callable" : name) +
-                    "$callable" + _callableThunks.Count,
+                    "$callable" + thunks.Count,
                 plan.ReturnsVoid ? typeof(void) : plan.DelegateSignature[^1],
                 parameters);
             EmitCallableThunkBody(defined.IL, plan);
-            _callableThunks[key] = defined.Method;
+            thunks.Add(plan.DelegateType, defined.Method);
             return defined.Method;
-        }
-
-        private static string BuildCallableThunkKey(CallablePlan plan)
-        {
-            var key = new StringBuilder(plan.DelegateType.FullName);
-            for (var i = 0; i < plan.ParameterTypes.Length; i++)
-            {
-                key.Append('|').Append(plan.ParameterTypes[i].Type);
-                if (plan.ParameterTypes[i].NativeObject is { } native)
-                {
-                    key.Append(':').Append(native.ClrType.FullName);
-                }
-            }
-            key.Append('>').Append(plan.ReturnsVoid
-                ? "void"
-                : plan.ReturnType.NativeObject?.ClrType.FullName ??
-                    plan.ReturnType.Type.ToString());
-            key.Append('#').Append(plan.Callable.ReturnType?.Name);
-            return key.ToString();
         }
 
         private void EmitCallableThunkBody(ILGenerator il, CallablePlan plan)
@@ -119,16 +92,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             var done = il.DefineLabel();
 
             il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumToObject);
-            il.Emit(OpCodes.Isinst, typeof(ClosureFunction));
-            il.Emit(OpCodes.Stloc, closure);
-            il.Emit(OpCodes.Ldloc, closure);
-            il.Emit(OpCodes.Brfalse, fallback);
-            il.Emit(OpCodes.Ldloc, closure);
-            il.Emit(
-                OpCodes.Call,
-                typeof(CallFrameOps).GetMethod(
-                    nameof(CallFrameOps.GetNativeTarget)));
+            il.Emit(OpCodes.Ldloca, closure);
+            il.Emit(OpCodes.Call, typeof(CallFrameOps).GetMethod(nameof(CallFrameOps.GetNativeTarget)));
             il.Emit(OpCodes.Isinst, plan.DelegateType);
             il.Emit(OpCodes.Stloc, nativeTarget);
             il.Emit(OpCodes.Ldloc, nativeTarget);
@@ -179,7 +144,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             for (var i = 0; i < plan.ParameterTypes.Length; i++)
             {
                 il.Emit(OpCodes.Ldarg, i + 2);
-                EmitNativeToDatum(il, plan.ParameterTypes[i]);
+                ConvertToDatum(il, GetCallableReturnKind(plan.ParameterTypes[i]));
             }
             il.Emit(
                 OpCodes.Call,
@@ -188,39 +153,6 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             il.MarkLabel(done);
             il.Emit(OpCodes.Ret);
-        }
-
-        private static void EmitNativeToDatum(
-            ILGenerator il,
-            DirectParameterType type)
-        {
-            switch (GetCallableReturnKind(type))
-            {
-                case StackValueKind.Int32:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt32);
-                    return;
-                case StackValueKind.UInt32:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt32);
-                    return;
-                case StackValueKind.Int64:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromInt64);
-                    return;
-                case StackValueKind.UInt64:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromUInt64);
-                    return;
-                case StackValueKind.Number:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumber);
-                    return;
-                case StackValueKind.Boolean:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromBoolean);
-                    return;
-                case StackValueKind.String:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromString);
-                    return;
-                case StackValueKind.Object:
-                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
-                    return;
-            }
         }
     }
 }

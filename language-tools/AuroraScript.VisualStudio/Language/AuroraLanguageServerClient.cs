@@ -1,7 +1,6 @@
 using Microsoft.VisualStudio.LanguageServer.Client;
 using Microsoft.VisualStudio.Threading;
 using Microsoft.VisualStudio.Utilities;
-using StreamJsonRpc;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
@@ -14,24 +13,9 @@ namespace AuroraScript.VisualStudio.Language;
 
 [Export(typeof(ILanguageClient))]
 [ContentType(AuroraContentTypeDefinition.ContentTypeName)]
-internal sealed class AuroraLanguageServerClient :
-    ILanguageClient,
-    ILanguageClientCustomMessage2,
-    ILanguageClientDocumentManager
+internal sealed class AuroraLanguageServerClient : ILanguageClient
 {
     private const string ServerRelativePath = "Server\\AuroraScript.LanguageServer.exe";
-
-    private readonly BuiltinDocumentManager _builtinDocuments;
-    private readonly JoinableTaskContext _joinableTaskContext;
-
-    [ImportingConstructor]
-    public AuroraLanguageServerClient(
-        BuiltinDocumentManager builtinDocuments,
-        JoinableTaskContext joinableTaskContext)
-    {
-        _builtinDocuments = builtinDocuments;
-        _joinableTaskContext = joinableTaskContext;
-    }
 
     public string Name => "AuroraScript";
 
@@ -67,6 +51,9 @@ internal sealed class AuroraLanguageServerClient :
             StartInfo = new ProcessStartInfo
             {
                 FileName = serverPath,
+                // Keep standard LSP requests on the VS transport. The server maps
+                // virtual definitions to local files for this client.
+                Arguments = "--visual-studio",
                 WorkingDirectory = Path.GetDirectoryName(serverPath) ?? string.Empty,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
@@ -105,27 +92,6 @@ internal sealed class AuroraLanguageServerClient :
         {
             FailureMessage = initializationState.StatusMessage
         });
-    }
-
-    public object? MiddleLayer => new AuroraLanguageServerMiddleLayer(_builtinDocuments);
-
-    public object? CustomMessageTarget => null;
-
-    public Task AttachForCustomMessageAsync(JsonRpc rpc)
-    {
-        _builtinDocuments.Attach(rpc);
-        _ = _builtinDocuments.PrefetchAllAsync(CancellationToken.None);
-        return Task.CompletedTask;
-    }
-
-    public Task<string> EnsureFileExistsAsync(Uri documentUri)
-    {
-        if (!BuiltinDocumentManager.IsBuiltinUri(documentUri.ToString()))
-        {
-            return Task.FromResult<string>(null!);
-        }
-
-        return _builtinDocuments.OpenOrGetDocumentAsync(documentUri.ToString(), CancellationToken.None);
     }
 
     private static string GetLanguageServerPath()

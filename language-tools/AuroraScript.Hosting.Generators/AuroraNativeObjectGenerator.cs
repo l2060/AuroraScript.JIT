@@ -448,13 +448,12 @@ namespace AuroraScript.Hosting.Generators
             if (receiverType != null && constructor != null)
                 diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(typeSymbol),
                     "Value-receiver types cannot export a constructor."));
-            var hasInstanceSurface = fields.Count != 0 || exports.Count != 0 || constructor != null;
-            if (receiverType == null && hasInstanceSurface && scriptObjectBase == null)
+            if (receiverType == null && scriptObjectBase == null)
             {
                 diagnostics.Add(Diagnostic.Create(
                     InvalidGlobal,
                     GetLocation(typeSymbol),
-                    $"Type '{typeSymbol.ToDisplayString()}' must derive from ScriptObject when it exports instance members or a constructor."));
+                    $"Type '{typeSymbol.ToDisplayString()}' must derive from ScriptObject to register a NativeType."));
             }
             var hasUserConstructor = typeSymbol.InstanceConstructors.Any(
                 static candidate => !candidate.IsImplicitlyDeclared);
@@ -965,7 +964,7 @@ namespace AuroraScript.Hosting.Generators
 
                 foreach (var export in model.StaticExports)
                 {
-                    if (!export.CanDirectCall || export.Writable)
+                    if (!export.IsPublic || export.Writable)
                     {
                         continue;
                     }
@@ -984,6 +983,10 @@ namespace AuroraScript.Hosting.Generators
                     builder.Append(", ");
                     builder.Append(export.TakesContext ? "true" : "false").Append(", ");
                     builder.Append(export.TakesThisObject ? "true" : "false");
+                    if (!export.CanDirectCall)
+                    {
+                        builder.Append(", DeclarationOnly = true");
+                    }
                     if (export.DynamicAdapter != null)
                     {
                         builder.Append(", UseDynamicForExtraArguments = true");
@@ -1271,16 +1274,14 @@ namespace AuroraScript.Hosting.Generators
                 builder.AppendLine("        " + model.OverrideAccessibility +
                     " override ScriptDatum TypeOfValue => NativeTypeName;");
                 builder.AppendLine();
-            }
-            if (model.HasNativeInstances && !model.PreservesRuntimeSurface)
-            {
                 if (model.Fields.Count != 0 ||
                     model.Exports.Any(static export => export.IsGetter || export.IsSetter))
                 {
                     AppendNativePropertyAccess(builder, model);
                 }
-                AppendNativeEnumerator(builder, model);
             }
+            if (model.HasNativeInstances)
+                AppendNativeMembers(builder, model);
 
             foreach (var export in model.Exports)
             {
@@ -1374,6 +1375,7 @@ namespace AuroraScript.Hosting.Generators
                 foreach (var field in writable)
                 {
                     builder.Append("                case \"").Append(EscapeString(field.ScriptName)).AppendLine("\":");
+                    builder.AppendLine("                    EnsureWritable();");
                     AppendFieldWrite(builder, field);
                     builder.AppendLine("                    return;");
                 }
@@ -1382,6 +1384,7 @@ namespace AuroraScript.Hosting.Generators
                     builder.Append("                case \"").Append(EscapeString(setter.ScriptName)).AppendLine("\":");
                     builder.AppendLine("                {");
                     builder.AppendLine("                    var result = default(ScriptDatum);");
+                    builder.AppendLine("                    EnsureWritable();");
                     builder.Append("                    ").Append(setter.DynamicAdapter ?? setter.AdapterMethodName)
                         .AppendLine("(ctx, this, MemoryMarshal.CreateSpan(ref value, 1), ref result);");
                     builder.AppendLine("                    return;");
@@ -1389,21 +1392,7 @@ namespace AuroraScript.Hosting.Generators
                 }
                 builder.AppendLine("            }");
             }
-            foreach (var field in model.Fields.Where(static field => field.IsReadOnly))
-            {
-                builder.AppendLine("            if (key == \"" + EscapeString(field.ScriptName) + "\")");
-                builder.AppendLine("            {");
-                builder.AppendLine("                return;");
-                builder.AppendLine("            }");
-            }
-            foreach (var getter in model.Exports.Where(export => export.IsGetter &&
-                !model.Exports.Any(candidate => candidate.ScriptName == export.ScriptName && candidate.IsSetter)))
-            {
-                builder.AppendLine("            if (key == \"" + EscapeString(getter.ScriptName) + "\")");
-                builder.AppendLine("            {");
-                builder.AppendLine("                return;");
-                builder.AppendLine("            }");
-            }
+            // Read-only fields and getter-only names are protected by IsNativeMember.
             builder.AppendLine("            base.SetPropertyDatum(ctx, key, value);");
             builder.AppendLine("        }");
             builder.AppendLine();
@@ -1433,40 +1422,43 @@ namespace AuroraScript.Hosting.Generators
             builder.AppendLine();
         }
 
-        private static void AppendNativeEnumerator(StringBuilder builder, NativeObjectModel model)
+        private static void AppendNativeMembers(StringBuilder builder, NativeObjectModel model)
         {
-            var fields = model.Fields.Where(static field => field.Enumerable).ToList();
-            var accessors = model.Exports.Where(static export =>
-                    export.Enumerable && (export.IsGetter || export.IsSetter))
-                .Select(static export => export.ScriptName)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-            if (fields.Count == 0 && accessors.Count == 0)
+            // An own slot must never hide a member bound directly by the compiler.
+            var names = model.Fields.Select(static field => field.ScriptName)
+                .Concat(model.Exports.Where(static export => !export.Writable)
+                    .Select(static export => export.ScriptName))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (names.Length != 0)
             {
-                return;
+                builder.AppendLine("        " + model.OverrideAccessibility +
+                    " override bool IsNativeMember(string key)");
+                builder.AppendLine("        {");
+                builder.AppendLine("            return key switch");
+                builder.AppendLine("            {");
+                foreach (var name in names)
+                    builder.AppendLine("                \"" + EscapeString(name) + "\" => true,");
+                builder.AppendLine("                _ => false");
+                builder.AppendLine("            };");
+                builder.AppendLine("        }");
             }
 
-            builder.AppendLine("        public override ScriptEnumerator GetEnumerator()");
+            if (model.PreservesRuntimeSurface) return;
+            var keys = model.Fields.Where(static field => field.Enumerable)
+                .Select(static field => field.ScriptName)
+                .Concat(model.Exports.Where(static export =>
+                    export.Enumerable && (export.IsGetter || export.IsSetter))
+                    .Select(static export => export.ScriptName))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (keys.Length == 0) return;
+
+            builder.AppendLine("        private static readonly ScriptDatum[] __nativeKeys = new ScriptDatum[]");
             builder.AppendLine("        {");
-            builder.AppendLine("            var keys = new System.Collections.Generic.List<ScriptDatum>(" +
-                (fields.Count + accessors.Count) + ");");
-            foreach (var field in fields)
-            {
-                builder.AppendLine("            keys.Add(ScriptDatum.FromString(\"" +
-                    EscapeString(field.ScriptName) + "\"));");
-            }
-            foreach (var accessor in accessors)
-            {
-                builder.AppendLine("            keys.Add(ScriptDatum.FromString(\"" +
-                    EscapeString(accessor) + "\"));");
-            }
-            builder.AppendLine("            var rest = base.GetEnumerator();");
-            builder.AppendLine("            while (rest.NextValue(out var key))");
-            builder.AppendLine("            {");
-            builder.AppendLine("                keys.Add(key);");
-            builder.AppendLine("            }");
-            builder.AppendLine("            return new ScriptEnumerator(keys);");
-            builder.AppendLine("        }");
+            foreach (var key in keys)
+                builder.AppendLine("            ScriptDatum.FromString(\"" + EscapeString(key) + "\"),");
+            builder.AppendLine("        };");
+            builder.AppendLine("        " + model.OverrideAccessibility +
+                " override ScriptDatum[] NativeEnumerableKeys => __nativeKeys;");
             builder.AppendLine();
         }
 
@@ -1557,39 +1549,25 @@ namespace AuroraScript.Hosting.Generators
         {
             return field.Kind switch
             {
-                ParameterKind.Number => "ScriptDatum.FromNumber(" + field.FieldName + ")",
-                ParameterKind.Int32 => "ScriptDatum.FromNumber(" + field.FieldName + ")",
-                ParameterKind.Boolean => "ScriptDatum.FromBoolean(" + field.FieldName + ")",
-                ParameterKind.String => "ScriptDatum.FromString(" + field.FieldName + ")",
+                ParameterKind.Number => "ScriptDatum.FromNumber(this." + field.FieldName + ")",
+                ParameterKind.Int32 => "ScriptDatum.FromNumber(this." + field.FieldName + ")",
+                ParameterKind.Boolean => "ScriptDatum.FromBoolean(this." + field.FieldName + ")",
+                ParameterKind.String => "ScriptDatum.FromString(this." + field.FieldName + ")",
                 _ => "ScriptDatum.Null"
             };
         }
 
         private static void AppendFieldWrite(StringBuilder builder, InstanceFieldModel field)
         {
-            switch (field.Kind)
+            var expression = field.Kind switch
             {
-                case ParameterKind.Number:
-                    builder.AppendLine("                    if (ScriptDatum.TryToNumber(in value, out var " + field.FieldName + "Number))");
-                    builder.AppendLine("                    {");
-                    builder.AppendLine("                        " + field.FieldName + " = " + field.FieldName + "Number;");
-                    builder.AppendLine("                    }");
-                    break;
-                case ParameterKind.Int32:
-                    builder.AppendLine("                    if (ScriptDatum.TryToNumber(in value, out var " + field.FieldName + "Number))");
-                    builder.AppendLine("                    {");
-                    builder.AppendLine("                        " + field.FieldName + " = (int)" + field.FieldName + "Number;");
-                    builder.AppendLine("                    }");
-                    break;
-                case ParameterKind.Boolean:
-                    builder.AppendLine("                    " + field.FieldName + " = value.Kind == ValueKind.Boolean");
-                    builder.AppendLine("                        ? value.Boolean");
-                    builder.AppendLine("                        : ScriptDatum.IsTrue(value);");
-                    break;
-                case ParameterKind.String:
-                    builder.AppendLine("                    " + field.FieldName + " = ScriptDatum.ToString(value);");
-                    break;
-            }
+                ParameterKind.Number => "TypeCheckOps.CheckNumber(value).Number",
+                ParameterKind.Int32 => "TypeCheckOps.CheckInt32Value(value)",
+                ParameterKind.Boolean => "TypeCheckOps.CheckBoolean(value).Boolean",
+                ParameterKind.String => "TypeCheckOps.GetStringValue(TypeCheckOps.CheckString(value))",
+                _ => throw new InvalidOperationException("Unsupported native field type.")
+            };
+            builder.AppendLine("                    this." + field.FieldName + " = " + expression + ";");
         }
 
         private static bool IsReservedInfrastructureName(string typeName)

@@ -23,12 +23,7 @@ namespace AuroraScript.Runtime.Types
         public ScriptDatum this[int index]
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get
-            {
-                ScriptDatum value = default;
-                GetElement(index, ref value);
-                return value;
-            }
+            get => (uint)index < (uint)_count ? _items[index] : GetElementSlow(index);
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             set => SetElement(index, in value);
         }
@@ -206,30 +201,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary> Gets the element at the specified index. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ScriptDatum GetElement(int index)
-        {
-            if (index < 0 || index >= _count) return ScriptDatum.Null;
-            return _items[index];
-        }
+        public ScriptDatum GetElement(int index) => (uint)index < (uint)_count ? _items[index] : default;
 
         /// <summary> Gets the element at the specified index and writes it to the provided datum. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void GetElement(int index, ref ScriptDatum scriptDatum)
-        {
-            if ((uint)index < (uint)_count)
-            {
-                scriptDatum = _items[index];
-                return;
-            }
-            GetElementSlow(index, ref scriptDatum);
-        }
+        public void GetElement(int index, ref ScriptDatum scriptDatum) => scriptDatum = this[index];
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void GetElementSlow(int index, ref ScriptDatum scriptDatum)
-        {
-            if (index < 0) index += _count;
-            scriptDatum = (uint)index < (uint)_count ? _items[index] : default;
-        }
+        private ScriptDatum GetElementSlow(int index) => index < 0 ? GetElement(index + _count) : default;
 
         /// <summary>
         /// Slices the array from start to end and writes the resulting <see cref="ScriptArray"/> to the provided datum.
@@ -276,19 +255,22 @@ namespace AuroraScript.Runtime.Types
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void SetElement(int index, in ScriptDatum datum)
         {
+            EnsureWritable();
             if ((uint)index < (uint)_count)
             {
                 _items[index] = datum;
                 return;
             }
-            SetElementSlow(index, in datum);
+            SetElementSlow(index, datum);
         }
 
+        // A by-ref slow call forces a stack home for the datum even on in-range writes.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void SetElementSlow(int index, in ScriptDatum datum)
+        private void SetElementSlow(int index, ScriptDatum datum)
         {
             if (index < 0) index += _count;
             if (index < 0) return;
+            if (index >= Array.MaxLength) throw new AuroraRuntimeException("Invalid array length.");
             if (index >= _items.Length) EnsureCapacity(index + 1);
             if (index >= _count)
             {
@@ -394,6 +376,7 @@ namespace AuroraScript.Runtime.Types
         public void Remove(int index)
         {
             if (index < 0 || index >= _count) return;
+            EnsureWritable();
             _items[index] = default;
         }
 

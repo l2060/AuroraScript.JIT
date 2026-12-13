@@ -357,7 +357,7 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                 var index = 1;
                 while (args.TryGetObject(index, out var obj))
                 {
-                    source.CopyPropertysFrom(obj, true);
+                    obj.CopyProperties(source, force: true, enumerableOnly: false, moduleExportsOnly: false, context: ctx);
                     index++;
                 }
                 ScriptDatum.WriteAsObject(ref result, source);

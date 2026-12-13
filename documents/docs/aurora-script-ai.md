@@ -3,7 +3,7 @@
 Version target: AuroraScript.JIT 4.0.0
 
 This file is the primary AI reference for AuroraScript. Prefer these rules over JavaScript assumptions.
-For default code generation style, also read `docs/script-authoring-best-practices.md`.
+For default code generation style, start with `docs/typed-patterns.md` and `docs/script-authoring-best-practices.md`. See the runnable examples `valid/typed-jobs.as` and `valid/packed-scale.as`.
 
 ## Authoring Defaults For AI
 
@@ -54,12 +54,18 @@ For default code generation style, also read `docs/script-authoring-best-practic
 - Callable type: `type Name();` (weak) or `type Name(Type arg) ReturnType;` (strong). A parameter list distinguishes it from a structural `type Name { ... }`; only `func` defines a body.
 - Execution context: `context name;` or `context name as NativeType;` at module scope. Each name aliases `ScriptContext.UserState`. Typed names require a `[NativeType]` selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Do not generate `$state`.
 - External declaration in an `@global()` file: `declare func name(args);`, `declare var name;`, `declare const name;`, `declare type Name { ... }`
-- Variable: `var name;`, `var name = expr;`, `const name = expr;`
+- Dynamic binding: `var name;`, `var name = expr;`, `const name = expr;`
+- Typed module or local binding: `var Number rate = 1.5;`, `const Array cases = [];`, `export const int32 limit = 10;`
+- Typed iteration: `for (var Number item in values) { ... }` checks each value supplied by the iterator.
 - Destructuring: `var { a, b } = obj;`, `var [ first, ...rest ] = array;`
 - Enum: `enum Name { A, B = 3, C }`
 - Control flow: `if`, `else`, `while`, `for`, `for-in`, `break`, `continue`, `return`, `throw`, `try`, `catch`, `finally`, `delete`, `debugger`
 
-Variable declarations are single-binding declarations. `var a = 1, b = 2;` is not the current form.
+Declare one binding per statement or use destructuring. A type annotation applies to a single name and requires an initializer. Use `var Array pending = null;` for a reference that will be assigned later. Numeric and Boolean contracts reject `null`.
+
+Read typed module variables directly, including inside functions. `var Number rate = value;` checks the initial value and subsequent writes. `var rate = value as Number;` checks only the initial value. A failed write leaves the previous value intact. `const` prevents rebinding and still allows `cases.push(item)`. An `Array` contract leaves element types dynamic.
+
+In `try { work(); } finally { cleanup(); }`, an exception from `work()` is consumed and cleanup runs. To propagate it, add `catch (error) { throw error; }` before `finally`.
 
 External `declare` declarations are optional compile-time declarations for host-defined globals. They improve semantic coloring, go-to-definition, and static diagnostics, but host globals still work at runtime without them. They do not create module properties, do not assign `null`, and do not emit runtime initialization code. Put them in one or more `@global()` files when a .NET host defines values or services on `global` and the project wants that compile-time contract:
 
@@ -94,9 +100,14 @@ Rules:
   types omit `constructor` and mark members `static`; constructible types include
   one constructor. Application native types must be selected explicitly with
   `AddNativeType<T>()`, `WithNativeTypes(...)`, or `AddNativeTypes(...)`; that
-  selection applies to every domain of the engine. Contracts are editor-only
-  and must not be treated as structural `type` declarations or as compiler
-  inference input. Generating `.as` from host assemblies is deferred.
+  selection applies to every domain of the engine. Call
+  `options.Compiler.GenerateNativeDeclarations()` in the host to generate one
+  resolver-visible file. The compiler checks declared members of registered
+  instance types. Only the registered exports authorize native access.
+- Use `type Job { Number input; func complete() void; }` for script objects
+  with callable fields. Supply each callback in the object. A typed field read
+  checks its current value. Copying a callback to a local with the same strong
+  signature keeps its target, and passing it to dynamic code preserves checks.
 
 ## Functions
 

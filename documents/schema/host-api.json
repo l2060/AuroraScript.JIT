@@ -2675,8 +2675,8 @@
     },
     {
       "id": "interop.native-host-exports",
-      "summary": "Implement static-only and constructible host Types with [NativeType] and [Export]. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Hand-write matching declare type contracts in an @global() file for editor assistance. Implement INativeTypedDocument on a native instance type so script tdoc literals and host TDoc serialize/deserialize construct that NativeType directly.",
-      "apis": ["NativeTypeAttribute", "ExportAttribute", "ReceiverExportAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
+      "summary": "Implement static-only and constructible host Types with [NativeType] and [Export]. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Write CompilerOptions.GenerateNativeDeclarations() to a resolver-visible @global() file for editor assistance and contract checking. Only the primary signature is emitted for overloads. Implement INativeTypedDocument on a native instance type so script tdoc literals and host TDoc serialize/deserialize construct that NativeType directly.",
+      "apis": ["NativeTypeAttribute", "ExportAttribute", "ReceiverExportAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
     },
     {
       "id": "interop.register-clr-type",

@@ -68,6 +68,12 @@
       <IncludeInVSIX>true</IncludeInVSIX>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\..\documents\docs\typed-patterns.md;..\..\documents\examples\valid\typed-jobs.as;..\..\documents\examples\valid\packed-scale.as">
+      <Link>Guides\%(Filename)%(Extension)</Link>
+      <VSIXSubPath>Guides</VSIXSubPath>
+      <TargetPath>%(Filename)%(Extension)</TargetPath>
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
     <Content Include="language-configuration.json">
       <IncludeInVSIX>true</IncludeInVSIX>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>

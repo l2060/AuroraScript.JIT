@@ -73,6 +73,7 @@ namespace AuroraScript.Compiler.Ast
         public bool IsStatic { get; }
         public IReadOnlyList<ParameterDeclaration> Parameters { get; }
         public TypeReference ReturnType { get; }
+        public CallableSignature Signature => new(Parameters, ReturnType);
 
         public override void Accept(IAstVisitor visitor)
         {

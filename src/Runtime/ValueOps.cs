@@ -85,7 +85,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Add(ScriptDatum left, ScriptDatum right)
         {
-            if (left.Kind == ValueKind.Number && right.Kind == ValueKind.Number)
+            if (left.IsDouble && right.IsDouble)
             {
                 return ScriptDatum.FromNumber(left.Number + right.Number);
             }
@@ -130,7 +130,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double AddToNumberLeft(double left, ScriptDatum right)
         {
-            return right.Kind == ValueKind.Number
+            return right.IsDouble
                 ? left + right.Number
                 : ToArithmeticNumber(Add(ScriptDatum.FromNumber(left), right));
         }
@@ -142,7 +142,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double AddToNumberRight(ScriptDatum left, double right)
         {
-            return left.Kind == ValueKind.Number
+            return left.IsDouble
                 ? left.Number + right
                 : ToArithmeticNumber(Add(left, ScriptDatum.FromNumber(right)));
         }
@@ -516,43 +516,69 @@ namespace AuroraScript.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool TryCompareInteger64(
-            ScriptDatum left,
-            ScriptDatum right,
-            out int comparison)
+        internal static bool TryCompareInteger64(ScriptDatum left, ScriptDatum right, out double comparison)
         {
-            if (left.Kind == ValueKind.Int64)
+            // The result is an ordering sign, or NaN for unordered comparisons.
+            // Only the sign is represented as a double, never the integer operand.
+            switch (left.Kind, right.Kind)
             {
-                if (right.Kind == ValueKind.Int64)
-                {
+                case (ValueKind.Int64, ValueKind.Int64):
                     comparison = left.Int64.CompareTo(right.Int64);
                     return true;
-                }
-                if (right.Kind == ValueKind.UInt64)
-                {
-                    comparison = left.Int64 < 0
-                        ? -1
-                        : ((ulong)left.Int64).CompareTo(right.UInt64);
-                    return true;
-                }
-            }
-            else if (left.Kind == ValueKind.UInt64)
-            {
-                if (right.Kind == ValueKind.UInt64)
-                {
+                case (ValueKind.UInt64, ValueKind.UInt64):
                     comparison = left.UInt64.CompareTo(right.UInt64);
                     return true;
-                }
-                if (right.Kind == ValueKind.Int64)
-                {
-                    comparison = right.Int64 < 0
-                        ? 1
-                        : left.UInt64.CompareTo((ulong)right.Int64);
+                case (ValueKind.Int64, ValueKind.UInt64):
+                    comparison = left.Int64 < 0 ? -1 : ((ulong)left.Int64).CompareTo(right.UInt64);
                     return true;
-                }
+                case (ValueKind.UInt64, ValueKind.Int64):
+                    comparison = right.Int64 < 0 ? 1 : left.UInt64.CompareTo((ulong)right.Int64);
+                    return true;
+                case (ValueKind.Int64, ValueKind.Number):
+                    comparison = CompareInt64Number(left.Int64, right.Number);
+                    return true;
+                case (ValueKind.UInt64, ValueKind.Number):
+                    comparison = CompareUInt64Number(left.UInt64, right.Number);
+                    return true;
+                case (ValueKind.Number, ValueKind.Int64):
+                    comparison = -CompareInt64Number(right.Int64, left.Number);
+                    return true;
+                case (ValueKind.Number, ValueKind.UInt64):
+                    comparison = -CompareUInt64Number(right.UInt64, left.Number);
+                    return true;
+                default:
+                    comparison = 0;
+                    return false;
             }
-            comparison = 0;
-            return false;
+        }
+
+        /// <summary>Compares a dynamic operand with a native Number, preserving exact integers.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double CompareDatumNumber(ScriptDatum value, double number)
+        {
+            if (value.Kind == ValueKind.Int64) return CompareInt64Number(value.Int64, number);
+            if (value.Kind == ValueKind.UInt64) return CompareUInt64Number(value.UInt64, number);
+            if (!TryToNumber(value, out var left)) return double.NaN;
+            // Only the sign is observed. Equal infinities must not produce NaN.
+            return left == number ? 0d : left - number;
+        }
+
+        /// <summary>Compares an exact signed integer to a Number, including Int64.MinValue.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double CompareInt64Number(long integer, double number) => integer < 0
+            ? -CompareUInt64Number(unchecked((ulong)-integer), -number)
+            : CompareUInt64Number((ulong)integer, number);
+
+        /// <summary>Compares without rounding the integer or casting an out-of-range Number.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double CompareUInt64Number(ulong integer, double number)
+        {
+            if (double.IsNaN(number)) return double.NaN;
+            if (number < 0) return 1;
+            if (number >= 18446744073709551616d) return -1; // 2^64
+            var whole = (ulong)number;
+            if (integer != whole) return integer < whole ? -1 : 1;
+            return double.IsInteger(number) ? 0 : -1;
         }
 
         /// <summary>Truncates a Number and keeps its low 32 bits for bitwise operations and integer arrays.</summary>
@@ -784,7 +810,7 @@ namespace AuroraScript.Runtime
             {
                 return ScriptDatum.FromUInt64(~value.UInt64);
             }
-            if (value.Kind == ValueKind.Number) return ScriptDatum.FromNumber(~ToInt32Bits(value.Number));
+            if (value.IsDouble) return ScriptDatum.FromNumber(~ToInt32Bits(value.Number));
             return ScriptDatum.TryToInteger(value, out var number)
                 ? ScriptDatum.FromNumber(~(int)number)
                 : ScriptDatum.NaN;

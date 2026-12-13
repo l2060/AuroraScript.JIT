@@ -26,10 +26,7 @@ namespace AuroraScript.Compiler.Backend
             Options = options ?? throw new ArgumentNullException(nameof(options));
             CancellationToken = cancellationToken;
             Capabilities = capabilities;
-            HostExports = new HostExportCatalog(
-                options.Compiler.NativeTypes,
-                options.Packages,
-                options.Runtime);
+            HostExports = HostExportCatalog.ForCompilation(options);
             ClrTypes = HostExports.ClrTypes;
             Scopes = new ScopeTable();
             Symbols = new SymbolTable();
@@ -45,14 +42,18 @@ namespace AuroraScript.Compiler.Backend
         public SymbolTable Symbols { get; }
         public ModulePlan[] Modules { get; private set; }
 
+        internal Dictionary<TypeDeclaration, StructurePlan> Structures { get; private set; }
+
         public void SetModules(ModulePlan[] modules)
         {
             Modules = modules;
-            if (!Array.Exists(modules, static m => m.Declaration.Imports.Count != 0)) return;
-            var byDeclaration = new Dictionary<ModuleDeclaration, ModulePlan>(modules.Length, ReferenceEqualityComparer.Instance);
-            foreach (var module in modules) byDeclaration.TryAdd(module.Declaration, module);
-            foreach (var module in modules)
-                module.LinkImports(byDeclaration);
+            if (Array.Exists(modules, static m => m.Declaration.Imports.Count != 0))
+            {
+                var byDeclaration = new Dictionary<ModuleDeclaration, ModulePlan>(modules.Length, ReferenceEqualityComparer.Instance);
+                foreach (var module in modules) byDeclaration.TryAdd(module.Declaration, module);
+                foreach (var module in modules) module.LinkImports(byDeclaration);
+            }
+            Structures = StructurePlan.Link(modules, CancellationToken);
         }
 
         public void ReportWarning(AstNode node, string message)

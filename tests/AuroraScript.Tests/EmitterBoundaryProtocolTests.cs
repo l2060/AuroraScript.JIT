@@ -102,11 +102,13 @@ public sealed class EmitterBoundaryProtocolTests
             var suffix = value + ']';
             var middle = value + ':' + value;
             export func compare(state, Number bound) { return [state.value < bound, bound > state.value]; }
+            export func compareSmall(state, int32 bound) { return state.value < bound; }
             export func iterate(values) { for (var value in values) { if (value != null) return value; } return null; }
             """, CompilationMode.Persistence);
         var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
             .GetTypes().SelectMany(t => t.GetMethods()).ToArray();
         var calls = methods.SelectMany(StringOptimizationTests.GetCalls).ToArray();
+        Assert.Contains(calls, m => m.DeclaringType == typeof(ValueOps) && m.Name == nameof(ValueOps.CompareDatumNumber));
         Assert.Contains(calls, m => m.DeclaringType == typeof(ValueOps) && m.Name == nameof(ValueOps.TryToNumber) && !m.GetParameters()[0].ParameterType.IsByRef);
         Assert.Contains(calls, m => m.DeclaringType == typeof(IterationOps) && m.Name == nameof(IterationOps.GetEnumerator));
         Assert.Contains(calls, m => m.DeclaringType == typeof(IterationOps) && m.Name == nameof(IterationOps.MoveNext));

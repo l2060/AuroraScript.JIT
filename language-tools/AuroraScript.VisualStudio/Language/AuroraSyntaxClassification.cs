@@ -283,23 +283,10 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         }
     }
 
-    private sealed class NameSpan
-    {
-        public NameSpan(int start, int end)
-        {
-            Start = start;
-            End = end;
-        }
-
-        public int Start { get; }
-
-        public int End { get; }
-    }
-
     private sealed class LightweightSymbolIndex
     {
         private readonly LightweightScope _root;
-        private readonly List<NameSpan> _localDeclarationSpans = new();
+        private readonly Dictionary<int, string> _declarationTokens = new();
         private readonly Dictionary<string, LightweightSymbolKind> _ambientSymbols = new(StringComparer.Ordinal);
 
         public LightweightSymbolIndex(LightweightScope root)
@@ -311,23 +298,14 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         {
             if (end > start)
             {
-                _localDeclarationSpans.Add(new NameSpan(start, end));
+                _declarationTokens[start] = string.Empty;
             }
         }
 
-        public bool IsLocalDeclarationSpan(int start, int end)
-        {
-            for (var i = 0; i < _localDeclarationSpans.Count; i++)
-            {
-                var span = _localDeclarationSpans[i];
-                if (span.Start == start && span.End == end)
-                {
-                    return true;
-                }
-            }
+        public void AddVariableType(int start) => _declarationTokens[start] = AuroraSyntaxClassificationTypes.Type;
 
-            return false;
-        }
+        public bool TryGetDeclarationClassification(int start, out string classification) =>
+            _declarationTokens.TryGetValue(start, out classification);
 
         public bool TryResolveExternal(int position, string name, out string classification)
         {
@@ -1106,7 +1084,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             var nameStart = SkipTrivia(text, keywordEnd);
             if (TryReadIdentifier(text, nameStart, out _, out var declaredEnd, out var declaredName))
             {
-                name = TryReadTypedDeclarationName(text, declaredEnd, out _, out _, out var typedName)
+                name = TryReadTypedDeclarationName(text, declaredEnd, out _, out _, out _, out var typedName)
                     ? typedName
                     : declaredName;
                 kind = LightweightSymbolKind.DeclaredGlobal;
@@ -1180,8 +1158,9 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
 
         if (TryReadIdentifier(text, nameStart, out var tokenStart, out var tokenEnd, out var name))
         {
-            if (TryReadTypedDeclarationName(text, tokenEnd, out var typedStart, out var typedEnd, out var typedName))
+            if (TryReadTypedDeclarationName(text, tokenEnd, out var memberStart, out var typedStart, out var typedEnd, out var typedName))
             {
+                index.AddVariableType(memberStart ?? tokenStart);
                 tokenStart = typedStart;
                 tokenEnd = typedEnd;
                 name = typedName;
@@ -1449,6 +1428,11 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         string lastIdentifier,
         char lastSignificant)
     {
+        if (symbols.TryGetDeclarationClassification(start, out var declarationClassification))
+        {
+            return declarationClassification;
+        }
+
         if (IsMapKey(text, start, end))
         {
             return AuroraSyntaxClassificationTypes.MapKey;
@@ -1472,11 +1456,6 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             return NextNonWhitespaceIs(text, end, '(')
                 ? AuroraSyntaxClassificationTypes.MethodCall
                 : AuroraSyntaxClassificationTypes.Property;
-        }
-
-        if (symbols.IsLocalDeclarationSpan(start, end))
-        {
-            return string.Empty;
         }
 
         if (symbols.TryResolveExternal(start, value, out var externalClassification))
@@ -1879,79 +1858,34 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
     private static bool TryReadTypedDeclarationName(
         string text,
         int typeEnd,
+        out int? memberStart,
         out int tokenStart,
         out int tokenEnd,
         out string value)
     {
-        tokenStart = typeEnd;
-        tokenEnd = typeEnd;
-        value = string.Empty;
+        memberStart = null;
+        var next = SkipTrivia(text, typeEnd);
+        if (next < text.Length && text[next] == '.')
+        {
+            if (!TryReadIdentifier(text, SkipTrivia(text, next + 1), out tokenStart, out tokenEnd, out value))
+            {
+                return false;
+            }
 
-        var nameStart = SkipTrivia(text, SkipTypeReferenceSuffix(text, typeEnd));
-        if (!TryReadIdentifier(text, nameStart, out var nameTokenStart, out var nameTokenEnd, out var name) ||
-            ReservedWords.Contains(name))
+            memberStart = tokenStart;
+            next = SkipTrivia(text, tokenEnd);
+        }
+
+        if (!TryReadIdentifier(text, next, out tokenStart, out tokenEnd, out value) || ReservedWords.Contains(value))
         {
             return false;
         }
 
-        var terminator = SkipTrivia(text, nameTokenEnd);
-        if (terminator >= text.Length)
-        {
-            return false;
-        }
-
-        var current = text[terminator];
-        var isAssignment = current == '=' &&
-            (terminator + 1 >= text.Length || text[terminator + 1] != '=');
-        if (current != ';' && current != ',' && !isAssignment)
-        {
-            return false;
-        }
-
-        tokenStart = nameTokenStart;
-        tokenEnd = nameTokenEnd;
-        value = name;
-        return true;
-    }
-
-    private static int SkipTypeReferenceSuffix(string text, int start)
-    {
-        var i = start;
-        while (true)
-        {
-            var next = SkipTrivia(text, i);
-            if (next >= text.Length)
-            {
-                return i;
-            }
-
-            if (text[next] == '[')
-            {
-                var close = SkipTrivia(text, next + 1);
-                if (close >= text.Length || text[close] != ']')
-                {
-                    return i;
-                }
-
-                i = close + 1;
-                continue;
-            }
-
-            if (text[next] == '.' ||
-                (text[next] == '|' && (next + 1 >= text.Length || text[next + 1] != '|')))
-            {
-                var memberStart = SkipTrivia(text, next + 1);
-                if (!TryReadIdentifier(text, memberStart, out _, out var memberEnd, out _))
-                {
-                    return i;
-                }
-
-                i = memberEnd;
-                continue;
-            }
-
-            return i;
-        }
+        var terminator = SkipTrivia(text, tokenEnd);
+        return terminator < text.Length &&
+            (text[terminator] == ';' ||
+             (text[terminator] == '=' && (terminator + 1 == text.Length || text[terminator + 1] != '=')) ||
+             StartsWithIdentifier(text, terminator, "in"));
     }
 
     private static bool PreviousSignificantIdentifierIs(string text, int start, string expected)

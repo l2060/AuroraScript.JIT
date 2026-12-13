@@ -181,7 +181,23 @@ A declaration without parameter and return types is weak and preserves dynamic
 invocation. Any parameter or return annotation makes a callable strong. Strong calls validate declared argument types, arity and the declared result on both native and dynamic paths. A complete signature supplies contextual
 lambda parameter types, and permits a compatible non-capturing function value
 to expose a guarded native entry. Calls fall back to the ordinary Datum closure
-when no matching native entry exists. Untyped targets are accepted through checked calls; explicitly incompatible function signatures are compilation errors. Weak callable declarations supply dispatch hints and preserve dynamic invocation.
+when no matching native entry exists.
+
+A script function assigned to a strong signature must have the same number
+of parameters, including parameters with defaults. A variadic implementation
+can accept a signature covering at least its fixed prefix. Types declared by
+both sides must agree, including the defining module of a named type.
+Known mismatches fail compilation. For a dynamically obtained script function,
+the same checks run when it enters the strong binding, before the target body
+can execute. Unannotated slots and host callables without script signature
+metadata still receive argument and result checks at invocation.
+Both typed and untyped callable declarations check the actual host value.
+A property accessor cannot be bound as a function. Its result may be callable.
+A dynamic parameter slot can accept a more specific implementation. For
+example, `type Read(key) Number;` accepts a function whose parameter is
+`String key`. Calling it with a numeric key still fails the implementation's
+parameter check.
+
 A strong callable retains its argument count, parameter checks and return contract
 when stored, captured, obtained from a typed field or returned to an untyped caller.
 A callable declared `void` discards the target's result: calls used as values
@@ -261,6 +277,37 @@ func add(Point p) Number {
 }
 ```
 
+A field can declare its callable signature inline. The following loop checks
+each array element against the structural type before entering the loop body.
+
+```as
+type TestCase {
+    String name;
+    func method() void;
+}
+
+func runTests(Array cases) {
+    for (var TestCase item in cases) {
+        console.log(item.name);
+        item.method();
+    }
+}
+```
+
+`func method() void;` has the same contract as a field of type
+`type Action() void;`. It takes zero arguments and discards the result.
+The object supplies the function value. No receiver is passed implicitly.
+`func scale(Number n) Number;` checks both the argument and the result.
+A fully untyped signature such as `func notify(value);` keeps dynamic arity.
+Fields and methods share one namespace. Inline signatures cannot have bodies,
+default values or rest parameters.
+
+On a typed receiver, `item.method`, `item['method']` and `item[key]` when
+`key` is `"method"` preserve the same checks, even after storing the function
+in a variable. Deleting a declared field through that receiver fails. Extra
+fields remain dynamic. A weak alias can still mutate the underlying object,
+so typed accesses check the field they use.
+
 A declared type is a contract. Known incompatible assignments, arguments and
 returns are compilation errors; dynamic values are checked when they enter the
 contract. Capturing a binding or using a native entry does not weaken it.
@@ -269,12 +316,26 @@ contract. Capturing a binding or using a native entry does not weaken it.
 
 Structural contracts validate declared fields, including nested shapes, at the
 boundary. Missing fields read as `null`, so a missing value-type field fails.
-A reference field may be null. Recursive shapes support cyclic object graphs.
+A reference field may be null. Validation follows field declaration order,
+descending into a child before reading the next field. Each boundary checks
+a given object and declaration together once. For example, when two fields
+refer to the same child under the same type, both fields are read but the
+child's getters run once. A different type or a new boundary checks it again.
+
+Validation uses an explicit work stack for nested objects. Cycles terminate
+without consuming additional call frames. To bound a getter that keeps
+creating fresh objects, a check allows 65,536 dynamic field lookups. These
+include accessors, missing fields and host lookups. Direct reads of ordinary
+own data fields do not count. Exceeding the limit raises a script error.
+
 Checks do not freeze, copy, or attach permanent write rules to the object.
-After `var p = value as Point; var n = p.x;`, ordinary own data fields can reuse
-the assertion. Possible writes, calls, getters and control-flow joins invalidate
-that proof; subsequent typed reads check again. A getter cannot establish an
-unchecked proof for later reads.
+After `var p = value as Point;`, both `p.x` and `p["x"]` read the current
+value once and check it against the field declaration. They leave unrelated
+fields alone. An alias or a getter on another property can change `x` at any time.
+
+A local callback copied to another local with the same signature declaration
+keeps its checked target. Passing it to dynamic code still exposes a callable
+that checks arguments and results.
 
 `int32` requires a finite integral Number in `-2147483648..2147483647`;
 `uint32` requires `0..4294967295`. Both reject negative zero. Assertions do not
@@ -316,8 +377,11 @@ missing and nullable are not new type annotations. There is no `T?` syntax.
 is `"int64"` and `typeof 1UL` is `"uint64"`. Same-kind `+`, `-`, `*`, `/`,
 `%`, shifts, bitwise ops, and increments wrap like CLR `long`/`ulong`.
 Unlike `int32`, same-kind `/` is integer division (`MinValue / -1L` wraps
-to `MinValue`). Mixing with `Number` or the other 64-bit signedness produces
-`Number`, so `1L + 1UL` and `max + 0` are doubles. `>>>` on `int64` yields
+to `MinValue`). Mixed arithmetic with `Number` or the other 64-bit signedness
+produces `Number`, so `1L + 1UL` and `max + 0` are doubles. Numeric comparisons
+preserve the exact integer operand even when the other operand is a double.
+For example, `9007199254740993UL > 9007199254740992` is true.
+`>>>` on `int64` yields
 `uint64`. Checked `int64`/`uint64` boundaries accept the matching kind, a
 Number that is an exact in-range integer, or the other 64-bit kind when the
 magnitude fits; a `Number` parameter rejects an `int64` argument. Object
@@ -452,10 +516,24 @@ declare var ONLINE_TOTAL;
 declare func HOST_LOG(message);
 ```
 
-Native host types use `declare type`. A type containing only static members is
-a non-constructible Type; adding a `constructor` describes a Type that supports
-`new`. These names are for editor assistance only; they do not change compiler
-inference. Do not use structural `type` declarations for host types.
+Native host types use `declare type`. For a registered native instance type,
+the linker checks the declared subset of constructors, fields and methods
+against the actual exports. Registration determines whether `new` and direct
+member access are available. A declaration alone cannot grant either.
+Declarations for unregistered dynamic host objects serve as editor metadata.
+
+For a registered `Vec2` with an exported constructor, write
+`var Vec2 v = new Vec2(1, 2);`. An ordinary object literal creates a script
+object even in a typed assignment. `var Vec2 v = { x: 1, y: 2 };` fails the
+native type check. Passing the literal to a typed parameter or applying
+`as Vec2` also cannot construct a host instance. Script structural types
+continue to accept compatible object literals.
+
+A global callable type such as `declare type Handler(Number n) Number;`
+defines a signature shared by modules. A global function such as
+`declare func echo(Number n) Number;` describes an externally supplied value.
+The typed function checks arguments and results even when called through an
+alias. A typed global like `declare var Number rate;` checks reads and writes.
 
 ```as
 @global();
@@ -549,7 +627,7 @@ declare type Stats {
 
 `declare` is compile-time only and is only valid inside `@global()` files. A global declaration file must start with `@global();` after only comments or blank lines, cannot also use `@module`, cannot be imported or included, and is not compiled as a module. The compiler scans resolver-visible project `.as` files and loads these optional declarations before module analysis when they exist. Host-provided globals still work at runtime without an `@global()` file; the file exists to improve editor assistance and static diagnostics.
 
-Global declarations create compiler symbols for binding, duplicate checks, and `const` assignment checks, but do not emit module initialization code or create runtime module properties. `declare var/const` must use one simple name and cannot have an initializer or destructuring pattern. Reads and writes of declared external variables resolve through the script domain `global` unless a local variable shadows the name. Duplicate global names across `@global()` files are rejected; functions do not support overloads. `declare type` member signatures are not used for type inference.
+Global declarations create compiler symbols for binding, duplicate checks, and `const` assignment checks, but do not emit module initialization code or create runtime module properties. `declare var/const` must use one simple name and cannot have an initializer or destructuring pattern. Reads and writes of declared external variables resolve through the script domain `global` unless a local variable shadows the name. Duplicate global names across `@global()` files are rejected; functions do not support overloads. For native instance members, the registered exports supply the compiler's type information.
 
 ## Scope
 
@@ -665,7 +743,7 @@ typeof new HashMap();          // "HashMap"
 typeof new Path("mem://app");  // "Path"
 ```
 
-`value as Number` (and other builtin native type names) is a runtime assertion and is not a substitute for `typeof`. `value as Point` validates its structural contract; field facts are reused only while the proof remains valid. Host code should call `ScriptDatum.TypeOf` / `GetTypeName` for the same names; `ValueKind` is only the datum storage tag.
+`value as Number` (and other builtin native type names) is a runtime assertion and is not a substitute for `typeof`. `value as Point` validates its structural contract; later typed reads validate the field they access. Host code should call `ScriptDatum.TypeOf` / `GetTypeName` for the same names; `ValueKind` is only the datum storage tag.
 
 ## Templates
 

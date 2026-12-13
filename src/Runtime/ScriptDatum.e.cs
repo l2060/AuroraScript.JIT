@@ -79,7 +79,7 @@ namespace AuroraScript.Runtime
             dst.SetBoolean(value);
         }
 
-        /// <summary> Writes a numeric value (keeping existing Kind) into the destination. </summary>
+        /// <summary> Writes a Double and sets the kind to Number. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void WriteNumber(ref ScriptDatum dst, double value)
         {
@@ -114,7 +114,7 @@ namespace AuroraScript.Runtime
             return CreateNumber(value);
         }
 
-        /// <summary> Creates a new numeric datum from an Int64 without widening at the call site. </summary>
+        /// <summary> Converts an Int64 to a Double. Use FromInt64 to keep all integer bits. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum FromNumber(long value)
         {
@@ -517,9 +517,7 @@ namespace AuroraScript.Runtime
                 case ValueKind.Boolean:
                     return d.Boolean;
                 case ValueKind.Number:
-                    // All numeric writers canonicalize NaN, so decoding is unnecessary.
-                    return d.payload != EncodedPositiveZero &&
-                        d.payload != NegativeZeroPayload && d.payload != EncodedNaN;
+                    return d.Number != 0d && !double.IsNaN(d.Number);
                 case ValueKind.Int64:
                     return d.Int64 != 0;
                 case ValueKind.UInt64:
@@ -535,27 +533,7 @@ namespace AuroraScript.Runtime
         /// Evaluates the falsiness of the datum.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool IsFalse(ScriptDatum d)
-        {
-            switch (d.Kind)
-            {
-                case ValueKind.Null:
-                    return true;
-                case ValueKind.Boolean:
-                    return !d.Boolean;
-                case ValueKind.Number:
-                    return d.payload == EncodedPositiveZero ||
-                        d.payload == NegativeZeroPayload || d.payload == EncodedNaN;
-                case ValueKind.Int64:
-                    return d.Int64 == 0;
-                case ValueKind.UInt64:
-                    return d.UInt64 == 0;
-                case ValueKind.String:
-                    return string.IsNullOrEmpty(d.StringText);
-                default:
-                    return d.Object == ScriptObject.Null;
-            }
-        }
+        public static bool IsFalse(ScriptDatum d) => !IsTrue(d);
 
         /// <summary>
         /// Returns the script type name of the datum.

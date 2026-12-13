@@ -109,8 +109,13 @@ public sealed class ArrayNativeTests
             }
             export func overrides() {
                 var value=[];
-                func argument() { value.push=x=>'own'; return 1; }
-                return [value.push(argument()), value.length];
+                var calls = 0;
+                func argument() {
+                    calls++;
+                    try { value.push=x=>'own'; } catch { return 7; }
+                    return 1;
+                }
+                return [value.push(argument()), value.length, value[0], calls];
             }
             export func shadow() {
                 var Array={withCapacity: x=>x+1};
@@ -124,7 +129,7 @@ public sealed class ArrayNativeTests
             """, mode);
         ScriptAssert.Equal(new object?[] { new object[] { 2,3 }, null, new object[] { 3,4 }, 0, true, false, false, 8, 0, 0 }, TestWorkspace.Execute(domain, "staticMembers"));
         ScriptAssert.Equal(new object[] { "ce", 0 }, TestWorkspace.Execute(domain, "order"));
-        ScriptAssert.Equal(new object[] { "own", 0 }, TestWorkspace.Execute(domain, "overrides"));
+        ScriptAssert.Equal(new object[] { 1, 1, 7, 1 }, TestWorkspace.Execute(domain, "overrides"));
         ScriptAssert.Equal(4, TestWorkspace.Execute(domain, "shadow"));
         ScriptAssert.Equal(new object[] { 8, 0 }, TestWorkspace.Execute(domain, "aliases"));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "forbidden"));
@@ -225,11 +230,12 @@ public sealed class ArrayNativeTests
         ScriptAssert.Equal(new object[] { "iv", 3 }, TestWorkspace.Execute(domain, "order"));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "read", arguments: [ScriptDatum.FromNumber(1), ScriptDatum.FromNumber(0)]));
         var overridden = new ScriptArray();
-        overridden.Define("push", ScriptDatum.FromBonding((ScriptContext ctx, ScriptObject self, Span<ScriptDatum> args, ref ScriptDatum result) =>
-            result = ScriptDatum.FromNumber(60)));
+        Assert.Throws<AuroraRuntimeException>(() => overridden.Define("push", ScriptDatum.FromBonding(
+            (ScriptContext ctx, ScriptObject self, Span<ScriptDatum> args, ref ScriptDatum result) =>
+                result = ScriptDatum.FromNumber(60))));
         var overriddenDatum = ScriptDatum.FromArray(overridden);
-        ScriptAssert.Equal(60, TestWorkspace.Execute(domain, "dynamicPush", arguments: [overriddenDatum]));
-        ScriptAssert.Equal(1, TestWorkspace.Execute(domain, "nativePush", arguments: [overriddenDatum]));
+        ScriptAssert.Equal(1, TestWorkspace.Execute(domain, "dynamicPush", arguments: [overriddenDatum]));
+        ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "nativePush", arguments: [overriddenDatum]));
 #if NET9_0_OR_GREATER
         if (mode == CompilationMode.Persistence)
         {
@@ -447,13 +453,18 @@ public sealed class ArrayNativeTests
                 var invoke = method.CreateDelegate<Func<ScriptContext, ScriptArray, int>>();
                 var context = new ScriptContext(domain);
                 const int iterations = 10_000;
-                var array = ScriptArray.CreateEmptyWithCapacity(values.Length * (iterations + 100));
-                for (var i = 0; i < 100; i++) invoke(context, array);
-                var before = GC.GetAllocatedBytesForCurrentThread();
-                for (var i = 0; i < iterations; i++) invoke(context, array);
-                var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-                Assert.Equal(0L, allocated);
-                Assert.Equal(values.Length * (iterations + 100), array.Length);
+                // Warm the same loop and delegate before measuring the steady-state batch.
+                var array = ScriptArray.CreateEmptyWithCapacity(values.Length * iterations * 2);
+                long RunBatch()
+                {
+                    var before = GC.GetAllocatedBytesForCurrentThread();
+                    for (var i = 0; i < iterations; i++) invoke(context, array);
+                    return GC.GetAllocatedBytesForCurrentThread() - before;
+                }
+
+                RunBatch();
+                Assert.Equal(0L, RunBatch());
+                Assert.Equal(values.Length * iterations * 2, array.Length);
             }
         }
 #endif

@@ -71,13 +71,13 @@ namespace AuroraScript.Compiler.Backend
                 owner.FactoryMemberName != null && TryGetGlobal(name, owner.FactoryMemberName, out factory);
         }
 
-        private void AddNativeObjects(Assembly assembly, Type selectedType)
+        private void AddNativeObjects(Assembly assembly, HashSet<Type> selectedTypes)
         {
-            var pending = new List<HostNativeObjectDescriptor>();
+            var hasObjects = false;
             foreach (var attribute in
                 assembly.GetCustomAttributes<AuroraGeneratedNativeObjectAttribute>())
             {
-                if (selectedType != null && attribute.ObjectType != selectedType)
+                if (selectedTypes != null && !selectedTypes.Contains(attribute.ObjectType))
                 {
                     continue;
                 }
@@ -117,10 +117,10 @@ namespace AuroraScript.Compiler.Backend
                 }
                 if (!_nativeObjectsByClrType.TryAdd(descriptor.ClrType, descriptor))
                     throw new InvalidOperationException($"Duplicate generated Aurora native receiver '{descriptor.ClrType}'.");
-                pending.Add(descriptor);
+                hasObjects = true;
             }
 
-            if (pending.Count == 0)
+            if (!hasObjects)
             {
                 return;
             }
@@ -128,7 +128,7 @@ namespace AuroraScript.Compiler.Backend
             foreach (var attribute in
                 assembly.GetCustomAttributes<AuroraGeneratedNativeFieldAttribute>())
             {
-                if (selectedType != null && attribute.DeclaringType != selectedType)
+                if (selectedTypes != null && !selectedTypes.Contains(attribute.DeclaringType))
                 {
                     continue;
                 }
@@ -160,7 +160,7 @@ namespace AuroraScript.Compiler.Backend
             foreach (var attribute in
                 assembly.GetCustomAttributes<AuroraGeneratedNativeMethodAttribute>())
             {
-                if (selectedType != null && attribute.DeclaringType != selectedType)
+                if (selectedTypes != null && !selectedTypes.Contains(attribute.DeclaringType))
                 {
                     continue;
                 }
@@ -316,9 +316,8 @@ namespace AuroraScript.Compiler.Backend
             Constructor = constructor;
             ConstructorParameterKinds = constructorParameterKinds ??
                 throw new ArgumentNullException(nameof(constructorParameterKinds));
-            RequiredConstructorParameterCount = constructor == null
-                ? 0
-                : CountRequiredParameters(constructor.GetParameters(), 0);
+            ConstructorParameters = constructor?.GetParameters() ?? Array.Empty<ParameterInfo>();
+            RequiredConstructorParameterCount = CountRequiredParameters(ConstructorParameters, 0);
             _fields = new Dictionary<string, HostNativeFieldDescriptor>(StringComparer.Ordinal);
             _methods = new Dictionary<string, HostNativeMethodDescriptor>(StringComparer.Ordinal);
             _getters = new Dictionary<string, HostNativeMethodDescriptor>(StringComparer.Ordinal);
@@ -342,8 +341,13 @@ namespace AuroraScript.Compiler.Backend
         public MethodInfo IndexSetter { get; }
         public string FactoryMemberName { get; internal set; }
         public ConstructorInfo Constructor { get; }
+        internal ParameterInfo[] ConstructorParameters { get; }
         public AuroraExportValueKind[] ConstructorParameterKinds { get; }
         public int RequiredConstructorParameterCount { get; }
+
+        internal IEnumerable<HostNativeFieldDescriptor> Fields => _fields.Values;
+        internal IEnumerable<HostNativeMethodDescriptor> Getters => _getters.Values;
+        internal IEnumerable<HostNativeMethodDescriptor> Methods => _methods.Values;
 
         public bool TryGetField(string name, out HostNativeFieldDescriptor field)
         {
@@ -555,6 +559,7 @@ namespace AuroraScript.Compiler.Backend
         public bool UseDynamicForExtraArguments { get; }
         public Type ReceiverType => IsValueReceiver ? _parameters[TakesContext ? 1 : 0].ParameterType : null;
         internal HostNativeMethodDescriptor NextOverload { get; set; }
+        internal ParameterInfo[] Parameters => _parameters;
         private readonly ParameterInfo[] _parameters;
         private int ParameterOffset => (TakesContext ? 1 : 0) + (IsValueReceiver ? 1 : 0);
         public int RequiredScriptParameterCount { get; }

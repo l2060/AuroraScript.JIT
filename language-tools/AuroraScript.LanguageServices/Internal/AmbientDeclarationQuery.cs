@@ -21,86 +21,30 @@ namespace AuroraScript.LanguageServices.Internal;
 
 internal sealed class AmbientContractCatalog
 {
-    public static readonly AmbientContractCatalog Empty = new(
-        GlobalDeclarationIndex.Empty,
-        new Dictionary<string, AmbientDeclaration>(StringComparer.Ordinal),
-        new Dictionary<string, FunctionTypeDeclaration>(StringComparer.Ordinal));
+    public static readonly AmbientContractCatalog Empty = new(GlobalDeclarationIndex.Empty);
 
-    private readonly GlobalDeclarationIndex _index;
-    private readonly Dictionary<string, AmbientDeclaration> _containers;
-    private readonly Dictionary<string, FunctionTypeDeclaration> _functionTypes;
+    public AmbientContractCatalog(GlobalDeclarationIndex index) => Index = index;
 
-    private AmbientContractCatalog(
-        GlobalDeclarationIndex index,
-        Dictionary<string, AmbientDeclaration> containers,
-        Dictionary<string, FunctionTypeDeclaration> functionTypes)
-    {
-        _index = index;
-        _containers = containers;
-        _functionTypes = functionTypes;
-    }
-
-    public GlobalDeclarationIndex Index => _index;
-
-    public static AmbientContractCatalog Build(
-        GlobalDeclarationIndex index,
-        AuroraWorkspaceSnapshot? snapshot,
-        AuroraParseService? parseService)
-    {
-        var containers = new Dictionary<string, AmbientDeclaration>(StringComparer.Ordinal);
-        var functionTypes = new Dictionary<string, FunctionTypeDeclaration>(StringComparer.Ordinal);
-        if (snapshot != null && parseService != null)
-        {
-            foreach (var document in snapshot.Documents.Values)
-            {
-                if (!GlobalDeclarationScanner.IsGlobalFile(document.Text))
-                {
-                    continue;
-                }
-
-                var parsed = parseService.ParseText(document.Path, document.Text, snapshot.BaseDirectory, snapshot);
-                if (parsed.Module == null)
-                {
-                    continue;
-                }
-
-                for (var i = 0; i < parsed.Module.AmbientDeclarations.Count; i++)
-                {
-                    var ambient = parsed.Module.AmbientDeclarations[i];
-                    if (ambient.Name != null)
-                    {
-                        containers[ambient.Name.Value] = ambient;
-                    }
-                }
-                for (var i = 0; i < parsed.Module.FunctionTypes.Count; i++)
-                {
-                    var functionType = parsed.Module.FunctionTypes[i];
-                    if (functionType.IsDeclare)
-                    {
-                        functionTypes[functionType.Name.Value] = functionType;
-                    }
-                }
-            }
-        }
-
-        return new AmbientContractCatalog(index, containers, functionTypes);
-    }
+    public GlobalDeclarationIndex Index { get; }
 
     public bool TryGetRoot(string name, out GlobalDeclarationInfo declaration)
     {
-        return _index.TryGet(name, out declaration);
+        return Index.TryGet(name, out declaration);
     }
 
     public bool TryGetContainer(string name, out AmbientDeclaration declaration)
     {
-        return _containers.TryGetValue(name, out declaration!);
+        declaration = null!;
+        if (!Index.TryGet(name, out var info) || info.Symbol is not AmbientDeclaration type) return false;
+        declaration = type;
+        return true;
     }
 
     public bool TryGetFunctionType(
         string name,
         out FunctionTypeDeclaration declaration)
     {
-        return _functionTypes.TryGetValue(name, out declaration!);
+        return Index.CallableTypes.TryGetValue(name, out declaration!);
     }
 
     public bool TryGetMember(
@@ -132,33 +76,6 @@ internal sealed class AmbientContractCatalog
             {
                 member = candidate;
                 return true;
-            }
-        }
-
-        if (_index.TryGet(ownerName, out var info))
-        {
-            for (var i = 0; i < info.Members.Count; i++)
-            {
-                var scannerMember = info.Members[i];
-                if (!MatchesRequestedSpace(scannerMember.IsStatic, instanceMembers))
-                {
-                    continue;
-                }
-
-                if (StringComparer.Ordinal.Equals(scannerMember.Name, memberName) &&
-                    !StringComparer.Ordinal.Equals(scannerMember.Name, "constructor"))
-                {
-                    member = new AmbientMemberDeclaration(
-                        scannerMember.Kind == GlobalDeclarationKind.Const
-                            ? AmbientMemberKind.Const
-                            : scannerMember.Kind == GlobalDeclarationKind.Function
-                                ? AmbientMemberKind.Function
-                                : AmbientMemberKind.Var,
-                        CreateName(scannerMember.Name, scannerMember.NameRange),
-                        scannerMember.IsStatic);
-                    member.Range = scannerMember.NameRange;
-                    return true;
-                }
             }
         }
 
@@ -204,41 +121,7 @@ internal sealed class AmbientContractCatalog
                 }
             }
 
-            yield break;
         }
-
-        if (_index.TryGet(ownerName, out var info))
-        {
-            for (var i = 0; i < info.Members.Count; i++)
-            {
-                var scannerMember = info.Members[i];
-                if (StringComparer.Ordinal.Equals(scannerMember.Name, "constructor") ||
-                    !MatchesRequestedSpace(scannerMember.IsStatic, instanceMembers))
-                {
-                    continue;
-                }
-
-                var member = new AmbientMemberDeclaration(
-                    scannerMember.Kind == GlobalDeclarationKind.Const
-                        ? AmbientMemberKind.Const
-                        : scannerMember.Kind == GlobalDeclarationKind.Function
-                            ? AmbientMemberKind.Function
-                            : AmbientMemberKind.Var,
-                    CreateName(scannerMember.Name, scannerMember.NameRange),
-                    scannerMember.IsStatic);
-                member.Range = scannerMember.NameRange;
-                yield return member;
-            }
-        }
-    }
-
-    private static IdentifierToken CreateName(string name, SourceSpan range)
-    {
-        return new IdentifierToken
-        {
-            Value = name,
-            Range = range
-        };
     }
 
     private static bool MatchesRequestedSpace(bool isStatic, bool instanceMembers)
@@ -408,11 +291,10 @@ internal static class AmbientDeclarationQuery
 
     public static SignatureHelpResult? TryGetSignatureHelp(
         AmbientContractCatalog catalog,
-        AuroraModuleIndex? module,
+        AuroraModuleIndex module,
         AstQueryContext context,
         TextPosition position,
-        AuroraWorkspaceIndex? index = null,
-        BuiltinApiCatalog? builtins = null)
+        ExpressionTypeResolver typeResolver)
     {
         var call = context.Call;
         if (call == null)
@@ -421,14 +303,12 @@ internal static class AmbientDeclarationQuery
         }
 
         AmbientMemberDeclaration? callable = null;
-        string ownerName;
         string callableName;
         if (context.NewExpression != null &&
             call.Target is NameExpression constructorName &&
             catalog.TryGetConstructor(constructorName.Identifier.Value, out var constructor))
         {
             callable = constructor;
-            ownerName = constructorName.Identifier.Value;
             callableName = constructorName.Identifier.Value;
         }
         else if (call.Target is GetPropertyExpression
@@ -438,26 +318,15 @@ internal static class AmbientDeclarationQuery
         })
         {
             var owner = receiver as NameExpression;
-            var typeResolver = module == null
-                ? null
-                : new ExpressionTypeResolver(
-                    module.Module,
-                    builtins: builtins,
-                    ambient: catalog,
-                    workspace: index,
-                    modulePath: module.Path);
             if (owner != null &&
-                (typeResolver == null ||
-                    !typeResolver.IsSourceDefinedReference(owner)) &&
+                !typeResolver.IsSourceDefinedReference(owner) &&
                 catalog.TryGetMember(owner.Identifier.Value, member.Identifier.Value, instanceMembers: false, out var staticMember) &&
                 staticMember.Kind == AmbientMemberKind.Function)
             {
                 callable = staticMember;
-                ownerName = owner.Identifier.Value;
                 callableName = member.Identifier.Value;
             }
-            else if (typeResolver != null &&
-                typeResolver.TryResolve(
+            else if (typeResolver.TryResolve(
                         receiver,
                         out var resolvedType,
                         out _,
@@ -467,17 +336,14 @@ internal static class AmbientDeclarationQuery
                 resolvedMember.Kind == AmbientMemberKind.Function)
             {
                 callable = resolvedMember;
-                ownerName = resolvedType.Name;
                 callableName = member.Identifier.Value;
             }
-            else if (module != null &&
-                owner != null &&
+            else if (owner != null &&
                 TryGetConstructedClassName(module, owner.Identifier.Value, position, out var className) &&
                 catalog.TryGetMember(className, member.Identifier.Value, instanceMembers: true, out var instanceMember) &&
                 instanceMember.Kind == AmbientMemberKind.Function)
             {
                 callable = instanceMember;
-                ownerName = className;
                 callableName = member.Identifier.Value;
             }
             else
@@ -487,35 +353,19 @@ internal static class AmbientDeclarationQuery
         }
         else if (call.Target is NameExpression functionName &&
             catalog.TryGetRoot(functionName.Identifier.Value, out var root) &&
-            root.Kind == GlobalDeclarationKind.Function)
+            root.FunctionSignature is { } signature &&
+            !typeResolver.IsSourceDefinedReference(functionName))
         {
-            return FormatBareFunction(root, call, position);
+            return CallableDisplay.Help("declare func", root.Name, signature, call, position);
         }
         else
         {
             return null;
         }
 
-        if (callable == null)
-        {
-            return null;
-        }
-
-        var label = callable.Kind == AmbientMemberKind.Constructor
-            ? FormatConstructor(callable)
-            : FormatFunction(callableName, callable);
-        var parameters = new List<SignatureParameter>(callable.Parameters.Count);
-        for (var i = 0; i < callable.Parameters.Count; i++)
-        {
-            parameters.Add(new SignatureParameter(
-                FormatParameter(callable.Parameters[i]),
-                callable.Parameters[i].DeclaredType?.DisplayName ?? string.Empty));
-        }
-
-        return new SignatureHelpResult(
-            new[] { new SignatureInformation(label, WrapCode(label), parameters) },
-            0,
-            BuiltinQuery.GetActiveParameter(call, position));
+        return callable.Kind == AmbientMemberKind.Constructor
+            ? CallableDisplay.Help("constructor", string.Empty, callable.Signature, call, position)
+            : CallableDisplay.Help("func", callableName, callable.Signature, call, position);
     }
 
     public static bool TryGetConstructedClassName(
@@ -716,30 +566,9 @@ internal static class AmbientDeclarationQuery
     private static string FormatRoot(GlobalDeclarationInfo root, AmbientContractCatalog catalog)
     {
         if (catalog.TryGetFunctionType(root.Name, out var functionType))
-        {
-            var builder = new StringBuilder("declare type ");
-            builder.Append(functionType.Name.Value).Append('(');
-            for (var i = 0; i < functionType.Parameters.Count; i++)
-            {
-                if (i > 0)
-                {
-                    builder.Append(", ");
-                }
-                var parameter = functionType.Parameters[i];
-                if (parameter.DeclaredType != null)
-                {
-                    builder.Append(parameter.DeclaredType.DisplayName).Append(' ');
-                }
-                builder.Append(parameter.Name.Value);
-            }
-            builder.Append(')');
-            if (functionType.ReturnType != null)
-            {
-                builder.Append(' ').Append(functionType.ReturnType.DisplayName);
-            }
-            builder.Append(';');
-            return WrapCode(builder.ToString());
-        }
+            return WrapCode(CallableDisplay.Format("declare type", root.Name, functionType.Signature) + ";");
+        if (root.FunctionSignature is { } signature)
+            return WrapCode(CallableDisplay.Format("declare func", root.Name, signature) + ";");
 
         if (catalog.TryGetContainer(root.Name, out var container))
         {
@@ -759,7 +588,7 @@ internal static class AmbientDeclarationQuery
     {
         if (member.Kind == AmbientMemberKind.Constructor)
         {
-            var constructor = FormatConstructor(member);
+            var constructor = CallableDisplay.Format("constructor", string.Empty, member.Signature);
             if (string.IsNullOrEmpty(ownerName))
             {
                 return WrapCode(constructor);
@@ -771,7 +600,7 @@ internal static class AmbientDeclarationQuery
         if (member.Kind == AmbientMemberKind.Function)
         {
             var prefix = member.IsStatic ? "static " : string.Empty;
-            return WrapCode(prefix + FormatFunction(member.Name.Value, member));
+            return WrapCode(prefix + CallableDisplay.Format("func", member.Name.Value, member.Signature));
         }
 
         var builder = new StringBuilder();
@@ -788,76 +617,6 @@ internal static class AmbientDeclarationQuery
 
         builder.Append(member.Name.Value);
         return WrapCode(builder.ToString());
-    }
-
-    private static string FormatFunction(string name, AmbientMemberDeclaration member)
-    {
-        var builder = new StringBuilder();
-        builder.Append("func ").Append(name).Append('(');
-        for (var i = 0; i < member.Parameters.Count; i++)
-        {
-            if (i > 0)
-            {
-                builder.Append(", ");
-            }
-
-            builder.Append(FormatParameter(member.Parameters[i]));
-        }
-
-        builder.Append(')');
-        if (member.ReturnType != null)
-        {
-            builder.Append(' ').Append(member.ReturnType.DisplayName);
-        }
-
-        return builder.ToString();
-    }
-
-    private static string FormatConstructor(AmbientMemberDeclaration member)
-    {
-        var builder = new StringBuilder();
-        builder.Append("constructor(");
-        for (var i = 0; i < member.Parameters.Count; i++)
-        {
-            if (i > 0)
-            {
-                builder.Append(", ");
-            }
-
-            builder.Append(FormatParameter(member.Parameters[i]));
-        }
-
-        builder.Append(')');
-        return builder.ToString();
-    }
-
-    private static string FormatParameter(ParameterDeclaration parameter)
-    {
-        var builder = new StringBuilder();
-        if (parameter.DeclaredType != null)
-        {
-            builder.Append(parameter.DeclaredType.DisplayName).Append(' ');
-        }
-
-        if (parameter.IsSpreadOperator)
-        {
-            builder.Append("...");
-        }
-
-        builder.Append(parameter.Name?.Value ?? string.Empty);
-        return builder.ToString();
-    }
-
-    private static SignatureHelpResult? FormatBareFunction(
-        GlobalDeclarationInfo root,
-        FunctionCallExpression call,
-        TextPosition position)
-    {
-        var label = "declare func " + root.Name;
-        return new SignatureHelpResult(
-            new[] { new SignatureInformation(label, WrapCode(label), Array.Empty<SignatureParameter>()) },
-            0,
-            BuiltinQuery.GetActiveParameter(call, position));
     }
 
     private static string WrapCode(string signature)

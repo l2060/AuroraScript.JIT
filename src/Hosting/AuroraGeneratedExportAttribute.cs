@@ -62,6 +62,9 @@ namespace AuroraScript.Hosting
 
         /// <summary>True when surplus script arguments must use the dynamic adapter.</summary>
         public bool UseDynamicForExtraArguments { get; set; }
+
+        /// <summary>Exposes a script signature without granting direct-call eligibility.</summary>
+        public bool DeclarationOnly { get; set; }
     }
 
     /// <summary>

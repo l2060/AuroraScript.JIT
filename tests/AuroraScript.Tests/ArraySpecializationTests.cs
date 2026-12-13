@@ -89,20 +89,21 @@ public sealed class ArraySpecializationTests
                 reserved[mark(0)] = mark(7);
 
                 var overridden = [];
-                overridden.push = (value) => value * 10;
-                var overrideResult = overridden.push(6);
+                var rejected = false;
+                try { overridden.push = (value) => value * 10; } catch { rejected = true; }
+                var pushResult = overridden.push(6);
 
                 return [
                     trace[0], trace[1], trace[2], trace[3], trace[4], trace[5],
                     empty.length, sized.length, sized[0],
-                    reserved.length, reserved[0], overrideResult, overridden.length
+                    reserved.length, reserved[0], rejected, pushResult, overridden.length
                 ];
             }
             """,
             mode);
 
         ScriptAssert.Equal(
-            new object?[] { 1, 2, 4, 5, 0, 7, 0, 3, null, 1, 7, 1, 1 },
+            new object?[] { 1, 2, 4, 5, 0, 7, 0, 3, null, 1, 7, true, 1, 1 },
             TestWorkspace.Execute(domain, "run"));
     }
 

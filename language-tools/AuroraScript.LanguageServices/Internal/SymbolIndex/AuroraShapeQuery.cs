@@ -30,19 +30,7 @@ internal static class AuroraShapeQuery
             return new CompletionResult(Array.Empty<CompletionItem>());
         }
 
-        var items = new List<CompletionItem>(shape.Fields.Count);
-        for (var i = 0; i < shape.Fields.Count; i++)
-        {
-            var field = shape.Fields[i];
-            items.Add(new CompletionItem(
-                field.Name.Value,
-                CompletionItemKind.Property,
-                field.Type.DisplayName,
-                documentation: null,
-                readOnly: false));
-        }
-
-        return new CompletionResult(items);
+        return GetFieldCompletions(shape);
     }
 
     public static CompletionResult GetFieldCompletionsForName(
@@ -62,20 +50,25 @@ internal static class AuroraShapeQuery
             return new CompletionResult(Array.Empty<CompletionItem>());
         }
 
-        var items = new List<CompletionItem>(shape.Fields.Count);
-        for (var i = 0; i < shape.Fields.Count; i++)
-        {
-            var field = shape.Fields[i];
-            items.Add(new CompletionItem(
-                field.Name.Value,
-                CompletionItemKind.Property,
-                field.Type.DisplayName,
-                documentation: null,
-                readOnly: false));
-        }
+        return GetFieldCompletions(shape);
+    }
 
+    private static CompletionResult GetFieldCompletions(TypeDeclaration shape)
+    {
+        var items = new List<CompletionItem>(shape.Fields.Count);
+        foreach (var field in shape.Fields)
+        {
+            var method = field.Method;
+            items.Add(new CompletionItem(field.Name.Value,
+                method == null ? CompletionItemKind.Property : CompletionItemKind.Method,
+                method == null ? field.Type.DisplayName : FormatMethod(method),
+                documentation: null, readOnly: false));
+        }
         return new CompletionResult(items);
     }
+
+    private static string FormatMethod(FunctionTypeDeclaration method) =>
+        CallableDisplay.Format("func", method.Name.Value, method.Signature);
 
     public static bool TryGetFieldHover(
         ModuleDeclaration module,
@@ -101,9 +94,7 @@ internal static class AuroraShapeQuery
         var builder = new StringBuilder();
         builder
             .Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n')
-            .Append(field.Type.DisplayName)
-            .Append(' ')
-            .Append(field.Name.Value)
+            .Append(field.Method != null ? FormatMethod(field.Method) : field.Type.DisplayName + " " + field.Name.Value)
             .Append("\n```");
         hover = new HoverResult(builder.ToString(), range);
         return true;
@@ -169,39 +160,21 @@ internal static class AuroraShapeQuery
         out TypeDeclaration declaration)
     {
         declaration = null!;
-        if (reference == null)
-        {
-            return false;
-        }
+        return reference != null && TryResolveScope(reference, index, ref module, ref modulePath) &&
+            module.TryGetType(reference.Name, out declaration) &&
+            (reference.Qualifier == null || declaration.Access == MemberAccess.Export);
+    }
 
-        if (reference.Qualifier == null)
-        {
-            return module.TryGetType(reference.Name, out declaration);
-        }
-
-        if (index == null || string.IsNullOrEmpty(modulePath))
-        {
-            return false;
-        }
-
-        var indexedModule = index.TryGetModule(modulePath);
-        if (indexedModule == null ||
-            !indexedModule.ImportsByAlias.TryGetValue(
-                reference.QualifierName,
-                out var import))
-        {
-            return false;
-        }
-
-        var target = index.TryGetModule(import.TargetPath);
-        if (target == null ||
-            !target.Module.TryGetType(reference.Name, out declaration) ||
-            declaration.Access != MemberAccess.Export)
-        {
-            declaration = null!;
-            return false;
-        }
-
+    internal static bool TryResolveScope(TypeReference reference, AuroraWorkspaceIndex? index,
+        ref ModuleDeclaration module, ref string? path)
+    {
+        if (reference.Qualifier == null) return true;
+        if (index == null || string.IsNullOrEmpty(path)) return false;
+        var source = index.TryGetModule(path);
+        if (source == null || !source.ImportsByAlias.TryGetValue(reference.QualifierName, out var import) ||
+            index.TryGetModule(import.TargetPath) is not { } target) return false;
+        module = target.Module;
+        path = target.Path;
         return true;
     }
 
@@ -251,25 +224,7 @@ internal static class AuroraShapeQuery
             return false;
         }
 
-        return TryFindField(shape, property.Identifier.Value, out field);
-    }
-
-    private static bool TryFindField(
-        TypeDeclaration shape,
-        string name,
-        out TypeFieldDeclaration field)
-    {
-        for (var i = 0; i < shape.Fields.Count; i++)
-        {
-            if (StringComparer.Ordinal.Equals(shape.Fields[i].Name.Value, name))
-            {
-                field = shape.Fields[i];
-                return true;
-            }
-        }
-
-        field = null!;
-        return false;
+        return shape.TryGetField(property.Identifier.Value, out field);
     }
 
     private static bool TryGetTypeReference(
@@ -319,7 +274,7 @@ internal static class AuroraShapeQuery
                         index,
                         usePath,
                         out var owner) ||
-                    !TryFindField(owner, property.Identifier.Value, out var field))
+                    !owner.TryGetField(property.Identifier.Value, out var field))
                 {
                     return false;
                 }
