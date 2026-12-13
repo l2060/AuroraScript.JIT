@@ -118,8 +118,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         private Dictionary<int, int> _capturedLocalBySlot;
         private LocalBuilder _capturedUpvalues;
         private LocalBuilder _contextUpvalues;
-        private bool[] _numericCacheNeeded;
-        private bool[] _booleanCacheNeeded;
         private bool _hasArgumentBufferCleanup;
         private List<(LocalBuilder Arguments, LocalBuilder Count)> _argumentBuffers;
         private string _typedDocumentPath;
@@ -337,6 +335,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             ILGenerator il,
             DirectParameterType parameter)
         {
+            // Weak arguments require the same conversion as a direct call.
+            // Reading the numeric/boolean payload only works for checked values.
+            if (parameter.Coercion is NativeCoercionKind.ArithmeticNumber or NativeCoercionKind.Boolean)
+            {
+                il.Emit(OpCodes.Call, parameter.Coercion == NativeCoercionKind.Boolean
+                    ? TypedRuntimeMetadata.ToBooleanDatum : TypedRuntimeMetadata.ToArithmeticNumber);
+                return;
+            }
             if (parameter.NativeObject is { } native)
             {
                 il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject)).MakeGenericMethod(native.ClrType));
@@ -346,7 +352,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (type == FlowValueType.Int32)
             {
                 il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToArithmeticNumber);
-                il.Emit(OpCodes.Conv_I4);
+                if (parameter.IsInt32Coercion) il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToInt32Bits);
+                else il.Emit(OpCodes.Conv_I4);
                 return;
             }
             if (type == FlowValueType.UInt32)
@@ -485,23 +492,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             _methodNativeReturn = nativeReturn;
             _localCount = 0;
             _capturedLocalBySlot = BuildCapturedLocalMap(function);
-            FindParameterCaches(code, out _numericCacheNeeded, out _booleanCacheNeeded);
             _locals = DeclareLocals();
-            _integerReadLocals = new LocalBuilder[_locals.Length];
-            var integerUses = new int[_locals.Length];
-            foreach (var pair in code.GetPredictionFacts().Types)
-                if (pair.Key is NameExpression name && pair.Value == FlowValueType.Int32 &&
-                    code.GetName(name) is var binding && binding.IsLocal &&
-                    code.GetLocalType(binding.Local) == FlowValueType.Number &&
-                    !(name.Parent is AssignmentExpression assignment && ReferenceEquals(assignment.Left, name)) &&
-                    !(name.Parent is UnaryExpression mutation &&
-                        (mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement ||
-                            mutation.Operator == Operator.PreDecrement || mutation.Operator == Operator.PostDecrement)))
-                    integerUses[binding.Local.Value]++;
-            for (var slot = 0; slot < integerUses.Length; slot++)
-                if (integerUses[slot] > 1 && !TryGetCapturedIndex(new LocalSlotId(slot), out _))
-                    _integerReadLocals[slot] = DeclareLocal(typeof(int));
-            PrepareModuleReadRegions();
+            DeclareIntegerReads(code);
             try
             {
                 var body = function.Declaration.Body as Statement;
@@ -611,7 +603,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il = null;
                 _locals = null;
                 _integerReadLocals = null;
-                _hasRepeatedModuleReads = false;
+                _modulePositions?.Clear();
                 _parameterNumbers = null;
                 _parameterNumberValid = null;
                 _parameterBooleans = null;
@@ -626,8 +618,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _capturedLocalBySlot = null;
                 _capturedUpvalues = null;
                 _contextUpvalues = null;
-                _numericCacheNeeded = null;
-                _booleanCacheNeeded = null;
                 _hasArgumentBufferCleanup = false;
                 _argumentBuffers = null;
                 _typedDocumentPath = null;
@@ -641,14 +631,18 @@ namespace AuroraScript.Compiler.Backend.Emission
         private LocalBuilder[] DeclareLocals()
         {
             var result = new LocalBuilder[_function.LocalSlots.Length];
-            _parameterNumbers = new LocalBuilder[result.Length];
-            _parameterNumberValid = new LocalBuilder[result.Length];
-            _parameterBooleans = new LocalBuilder[result.Length];
+            // Only generic dynamic slots can use these conversion caches.
+            ParameterCacheCollector caches = null;
+            if (!_directMode && Array.IndexOf(_code.LocalTypes, FlowValueType.Dynamic) >= 0)
+            {
+                caches = new ParameterCacheCollector(_module, _code, _directMethods);
+                caches.Visit(_function.Declaration?.Body);
+            }
             for (var i = 0; i < result.Length; i++)
             {
                 var nativeObject = _capturedLocalBySlot == null ||
                     !_capturedLocalBySlot.ContainsKey(i)
-                        ? _code.LocalNativeObjectTypes[i]
+                        ? _code.GetLocalNativeObjectType(_function.LocalSlots[i].Id)
                         : null;
                 var type = nativeObject?.ClrType
                     ?? (IsUntypedContextObjectLocal(i)
@@ -677,47 +671,37 @@ namespace AuroraScript.Compiler.Backend.Emission
                         });
                 result[i] = DeclareLocal(type);
                 _session.Builder.SetLocalSymInfo(result[i], _function.LocalSlots[i].Name);
-                if (!_directMode &&
-                    _numericCacheNeeded[i] &&
-                    (_capturedLocalBySlot == null || !_capturedLocalBySlot.ContainsKey(i)) &&
-                    _code.LocalTypes[i] == FlowValueType.Dynamic)
+                if (caches == null || _code.LocalTypes[i] != FlowValueType.Dynamic ||
+                    _capturedLocalBySlot?.ContainsKey(i) == true) continue;
+
+                if (caches.NumericUses[i] >= (_function.LocalSlots[i].IsParameter ? 1 : 2))
                 {
-                    _parameterNumbers[i] = DeclareLocal(typeof(double));
-                    _parameterNumberValid[i] = DeclareLocal(typeof(bool));
+                    (_parameterNumbers ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(double));
+                    (_parameterNumberValid ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(bool));
                 }
-                if (!_directMode &&
-                    _function.LocalSlots[i].IsParameter &&
-                    _booleanCacheNeeded[i] &&
-                    (_capturedLocalBySlot == null || !_capturedLocalBySlot.ContainsKey(i)) &&
-                    !_code.WrittenLocals[i] &&
-                    _code.LocalTypes[i] == FlowValueType.Dynamic)
-                {
-                    _parameterBooleans[i] = DeclareLocal(typeof(bool));
-                }
+                if (caches.BooleanUses[i] && !_code.WrittenLocals[i])
+                    (_parameterBooleans ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(bool));
             }
             return result;
         }
 
-        private void FindParameterCaches(
-            TypedFunctionCode code,
-            out bool[] numeric,
-            out bool[] boolean)
+        private void DeclareIntegerReads(TypedFunctionCode code)
         {
-            var numericUses = new int[code.LocalTypes.Length];
-            boolean = new bool[code.LocalTypes.Length];
-            var collector = new ParameterCacheCollector(
-                _module,
-                code,
-                _directMethods,
-                numericUses,
-                boolean);
-            collector.Visit(code.Function.Declaration?.Body);
-            numeric = new bool[code.LocalTypes.Length];
-            for (var i = 0; i < numeric.Length; i++)
-            {
-                var threshold = code.Function.LocalSlots[i].IsParameter ? 1 : 2;
-                numeric[i] = numericUses[i] >= threshold;
-            }
+            if (Array.IndexOf(code.LocalTypes, FlowValueType.Number) < 0) return;
+            Span<int> integerUses = _locals.Length <= 256 ? stackalloc int[_locals.Length] : new int[_locals.Length];
+            integerUses.Clear();
+            foreach (var pair in code.Expressions.Entries)
+                if (pair.Key is NameExpression name && pair.Value.Type == FlowValueType.Int32 &&
+                    code.GetName(name) is var binding && binding.IsLocal &&
+                    code.GetLocalType(binding.Local) == FlowValueType.Number &&
+                    !(name.Parent is AssignmentExpression assignment && ReferenceEquals(assignment.Left, name)) &&
+                    !(name.Parent is UnaryExpression mutation &&
+                        (mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement ||
+                            mutation.Operator == Operator.PreDecrement || mutation.Operator == Operator.PostDecrement)))
+                    integerUses[binding.Local.Value]++;
+            for (var slot = 0; slot < integerUses.Length; slot++)
+                if (integerUses[slot] > 1 && !TryGetCapturedIndex(new LocalSlotId(slot), out _))
+                    (_integerReadLocals ??= new LocalBuilder[_locals.Length])[slot] = DeclareLocal(typeof(int));
         }
 
         private static Dictionary<int, int> BuildCapturedLocalMap(FunctionPlan function)
@@ -851,11 +835,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             // Keep both representations current on every write. The integer
             // view is read only where range analysis proves an exact int32;
             // other paths retain the original Number, including overflow/NaN.
-            if (_integerReadLocals[slot.Value] is { } integerView)
+            if (_integerReadLocals?[slot.Value] is { } integerView)
             {
                 _il.Emit(OpCodes.Dup);
                 if (kind == StackValueKind.NumberInt64) _il.Emit(OpCodes.Conv_I4);
-                else ConvertStackToInt32(kind, truncateThroughInt64: false);
+                else ConvertStackToInt32(kind);
                 _il.Emit(OpCodes.Stloc, integerView);
             }
             if (_code.UsesWideIntegerStorage(slot)) ConvertStackToIntegerNumber(kind);
@@ -865,7 +849,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private bool HasNumericCache(LocalSlotId slot)
         {
-            return slot.IsValid &&
+            return _parameterNumbers != null && slot.IsValid &&
                 (uint)slot.Value < (uint)_parameterNumbers.Length &&
                 _parameterNumbers[slot.Value] != null;
         }
@@ -1008,7 +992,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             switch (_code.GetLocalType(slot))
             {
                 case FlowValueType.Int32:
-                    ConvertStackToInt32(StackValueKind.Datum, truncateThroughInt64: false);
+                    ConvertStackToInt32(StackValueKind.Datum);
                     return;
                 case FlowValueType.UInt32:
                     ConvertStackToUInt32(StackValueKind.Datum);
@@ -1048,7 +1032,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
                 ConvertArgumentToLocalStorage(slot.Id);
                 EmitStoreLocalFromStack(slot.Id);
-                if (_parameterBooleans[slot.Id.Value] != null)
+                if (_parameterBooleans?[slot.Id.Value] != null)
                 {
                     EmitLoadLocal(slot.Id);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToBooleanDatum);
@@ -1102,7 +1086,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         InitializeBlockCapturedLocals(block);
                         for (var i = 0; i < block.Functions.Count; i++) EmitFunctionDeclaration(block.Functions[i]);
                         for (var i = 0; i < block.Statements.Count; i++)
-                            if (!TryEmitModuleReadRegion(block.Statements, ref i)) EmitStatement(block.Statements[i]);
+                            EmitStatement(block.Statements[i]);
                         return;
                     case FunctionDeclaration function:
                         EmitFunctionDeclaration(function);
@@ -1294,7 +1278,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (_methodReturnKind == kind) return;
             if (_methodReturnKind == StackValueKind.Int32)
             {
-                ConvertStackToInt32(kind, truncateThroughInt64: false);
+                ConvertStackToInt32(kind);
                 return;
             }
             if (_methodReturnKind == StackValueKind.UInt32)
@@ -1366,6 +1350,15 @@ namespace AuroraScript.Compiler.Backend.Emission
             var slot = _code.GetDeclarationSlot(variable);
             if (!slot.IsValid) throw new InvalidOperationException("Unbound local declaration.");
 
+            if (variable.DeclaredType != null)
+            {
+                // A for-in binding receives its first value at MoveNext.
+                if (variable.Initializer == null && variable.Parent is ForInStatement) return;
+                ConvertBoundaryToLocal(slot, EmitBoundary(variable.Initializer, variable.DeclaredType));
+                EmitStoreLocalFromStack(slot);
+                return;
+            }
+
             if (_function.DirectLambdaCalls != null)
             {
                 var initializer = variable.Initializer;
@@ -1386,7 +1379,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 case FlowValueType.Int32:
                     if (variable.Initializer == null) _il.Emit(OpCodes.Ldc_I4_0);
-                    else EmitInt32Operand(variable.Initializer, truncateThroughInt64: true);
+                    else EmitInt32Operand(variable.Initializer);
                     break;
                 case FlowValueType.UInt32:
                     if (variable.Initializer == null) _il.Emit(OpCodes.Ldc_I4_0);
@@ -1401,9 +1394,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                     else EmitUInt64Value(variable.Initializer);
                     break;
                 case FlowValueType.Number:
-                    if ((_integerReadLocals[slot.Value] != null || _code.UsesWideIntegerStorage(slot)) && variable.Initializer != null)
+                    if ((_integerReadLocals?[slot.Value] != null || _code.UsesWideIntegerStorage(slot)) && variable.Initializer != null)
                     {
-                        if (_code.UsesWideIntegerStorage(slot) && _integerReadLocals[slot.Value] == null)
+                        if (_code.UsesWideIntegerStorage(slot) && _integerReadLocals?[slot.Value] == null)
                         {
                             EmitIntegerNumber(variable.Initializer);
                             EmitStoreNumberLocal(slot, StackValueKind.NumberInt64);
@@ -1621,7 +1614,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void EmitForIn(ForInStatement statement)
         {
             EmitStatement(statement.Initializer);
-            EmitDatum(statement.Iterator.Right);
+            EmitObjectReference(statement.Iterator.Right);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetEnumerator);
             var iterator = DeclareLocal(typeof(ScriptEnumerator));
             _il.Emit(OpCodes.Stloc, iterator);
@@ -1635,7 +1628,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             try
             {
                 _il.MarkLabel(conditionLabel);
-                _il.Emit(OpCodes.Ldloc, iterator);
+                _il.Emit(OpCodes.Ldloca, iterator);
                 _il.Emit(OpCodes.Ldloca, current);
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.MoveNext);
                 _il.Emit(OpCodes.Brfalse, endLabel);
@@ -1677,49 +1670,31 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _protectedRegionDepth--;
             }
 
-            if (hasCatch)
+            // A try/finally without a catch consumes exceptions too. Control
+            // signals from nested finally blocks must still reach their handler.
+            _il.BeginCatchBlock(typeof(Exception));
+            if (_handlesFinallyReturn || _function.LoopsWithFinallyTransfer is { Count: > 0 })
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.PrepareCatch);
+            if (!string.IsNullOrEmpty(statement.CatchVariable))
             {
-                _il.BeginCatchBlock(typeof(Exception));
-                _protectedRegionDepth++;
-                try
-                {
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.PrepareCatch);
-                    _il.Emit(OpCodes.Ldarg_0);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToScriptError);
-                    if (!string.IsNullOrEmpty(statement.CatchVariable))
-                    {
-                        var slot = FindLocal(statement.CatchVariable, statement.CatchBody ?? statement);
-                        if (!slot.IsValid) throw new InvalidOperationException("Unbound catch variable.");
-                        EmitStoreLocalFromStack(slot);
-                    }
-                    else
-                    {
-                        _il.Emit(OpCodes.Pop);
-                    }
-                    EmitStatement(statement.CatchBody);
-                }
-                finally
-                {
-                    _protectedRegionDepth--;
-                }
+                var slot = FindLocal(statement.CatchVariable, statement.CatchBody ?? statement);
+                if (!slot.IsValid) throw new InvalidOperationException("Unbound catch variable.");
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToScriptError);
+                EmitStoreLocalFromStack(slot);
             }
-            else if (statement.FinallyBody != null)
+            else
             {
-                // AuroraScript's established try/finally semantics consume the script
-                // exception before running finally, even without an explicit catch.
-                _il.BeginCatchBlock(typeof(Exception));
+                _il.Emit(OpCodes.Pop);
+                // Abort may have captured frames. Do not leak them to the next error.
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ClearExceptionStack);
+            }
+            if (statement.CatchBody != null)
+            {
                 _protectedRegionDepth++;
-                try
-                {
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.PrepareCatch);
-                    _il.Emit(OpCodes.Ldarg_0);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToScriptError);
-                    _il.Emit(OpCodes.Pop);
-                }
-                finally
-                {
-                    _protectedRegionDepth--;
-                }
+                try { EmitStatement(statement.CatchBody); }
+                finally { _protectedRegionDepth--; }
             }
 
             if (statement.FinallyBody != null)
@@ -1839,7 +1814,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     case AssignmentExpression assignment:
                         return EmitAssignment(assignment);
                     case CompoundExpression compound:
-                        return EmitCompound(compound);
+                        return EmitCompound(compound, materializeVoid);
                     case UnaryExpression unary:
                         return EmitUnary(unary, materializeVoid);
                     case FunctionCallExpression call:
@@ -1957,11 +1932,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 // The range/integrality check still runs, but native double
                 // storage does not need to become a ScriptDatum to do it.
-                if (!TryEmitInt32BoundaryArithmetic(value))
-                {
-                    EmitNumber(value);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
-                }
+                EmitCheckedInt32(value);
                 kind = StackValueKind.Int32;
                 return true;
             }
@@ -2015,80 +1986,41 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitCheckedDatumConversion(FlowValueType type)
         {
-            var value = DeclareLocal(typeof(ScriptDatum));
-            _il.Emit(OpCodes.Stloc, value);
-            if (type == FlowValueType.Number)
-            {
-                _il.Emit(OpCodes.Ldloca, value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumNumber);
-                return StackValueKind.Number;
-            }
-            if (type == FlowValueType.Int32)
-            {
-                _il.Emit(OpCodes.Ldloca, value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumNumber);
-                _il.Emit(OpCodes.Conv_I4);
-                return StackValueKind.Int32;
-            }
-            if (type == FlowValueType.UInt32)
-            {
-                _il.Emit(OpCodes.Ldloca, value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumNumber);
-                _il.Emit(OpCodes.Conv_U4);
-                return StackValueKind.UInt32;
-            }
-            if (type == FlowValueType.Int64)
-            {
-                _il.Emit(OpCodes.Ldloca, value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumInt64);
-                return StackValueKind.Int64;
-            }
-            if (type == FlowValueType.UInt64)
-            {
-                _il.Emit(OpCodes.Ldloca, value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumUInt64);
-                return StackValueKind.UInt64;
-            }
-            if (type == FlowValueType.Boolean)
-            {
-                _il.Emit(OpCodes.Ldloca, value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumBoolean);
-                return StackValueKind.Boolean;
-            }
+            if (type is FlowValueType.Null or FlowValueType.Object) return StackValueKind.Datum;
             if (type == FlowValueType.String)
             {
-                _il.Emit(OpCodes.Ldloc, value);
                 _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetStringValue)));
                 return StackValueKind.String;
             }
-            if (type == FlowValueType.Null)
-            {
-                _il.Emit(OpCodes.Ldloc, value);
-                return StackValueKind.Datum;
-            }
-            if (type == FlowValueType.Object)
-            {
-                _il.Emit(OpCodes.Ldloc, value);
-                return StackValueKind.Datum;
-            }
-
             if (FlowValueTypeFacts.IsPackedArray(type))
             {
-                if (_directMode)
-                {
-                    _il.Emit(OpCodes.Ldloc, value);
-                    _il.Emit(
-                        OpCodes.Call,
-                        GetPackedToStorageMethod(type, typeof(ScriptDatum)));
-                    return TypedRuntimeMetadata.PackedArray(type).BufferKind;
-                }
-                _il.Emit(OpCodes.Ldloc, value);
-                _il.Emit(
-                    OpCodes.Call,
-                    GetPackedToWrapperMethod(type, typeof(ScriptDatum)));
-                return TypedRuntimeMetadata.PackedArray(type).WrapperKind;
+                _il.Emit(OpCodes.Call, _directMode
+                    ? GetPackedToStorageMethod(type, typeof(ScriptDatum))
+                    : GetPackedToWrapperMethod(type, typeof(ScriptDatum)));
+                return GetPackedLocalStackKind(type);
             }
-            throw new NotSupportedException("Unsupported check flow type.");
+
+            // Only instance getters need the address of a temporary datum.
+            var value = DeclareLocal(typeof(ScriptDatum));
+            _il.Emit(OpCodes.Stloc, value);
+            return EmitScalarDatumGetter(type, value);
+        }
+
+        private StackValueKind EmitScalarDatumGetter(FlowValueType type, LocalBuilder value)
+        {
+            var getter = type switch
+            {
+                FlowValueType.Number or FlowValueType.Int32 or FlowValueType.UInt32 => TypedRuntimeMetadata.DatumNumber,
+                FlowValueType.Int64 => TypedRuntimeMetadata.DatumInt64,
+                FlowValueType.UInt64 => TypedRuntimeMetadata.DatumUInt64,
+                FlowValueType.Boolean => TypedRuntimeMetadata.DatumBoolean,
+                _ => throw new NotSupportedException("Unsupported check flow type.")
+            };
+            _il.Emit(OpCodes.Ldloca, value);
+            _il.Emit(OpCodes.Call, getter);
+            if (type == FlowValueType.Int32) _il.Emit(OpCodes.Conv_I4);
+            if (type == FlowValueType.UInt32) _il.Emit(OpCodes.Conv_U4);
+            return GetCallableReturnKind(new DirectParameterType(type));
         }
 
         private StackValueKind EmitGetProperty(GetPropertyExpression expression, bool materializeCallable = true)
@@ -2213,7 +2145,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (fieldType == FlowValueType.Int32)
             {
-                ConvertStackToInt32(StackValueKind.Datum, truncateThroughInt64: false);
+                ConvertStackToInt32(StackValueKind.Datum);
                 return StackValueKind.Int32;
             }
             if (fieldType == FlowValueType.UInt32)
@@ -2395,6 +2327,11 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             EmitPackedArrayStorage(receiver, arrayType);
             EmitPackedIndex(index);
+            return EmitPackedElementLoad(arrayType);
+        }
+
+        private StackValueKind EmitPackedElementLoad(FlowValueType arrayType)
+        {
             switch (arrayType)
             {
                 case FlowValueType.Int32Array:
@@ -2505,27 +2442,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 ConvertStackToBoolean(storedKind);
                 _il.Emit(OpCodes.Stelem_I1);
             }
-            else if (arrayType is FlowValueType.UInt8Array or FlowValueType.Int8Array)
-            {
-                ConvertStackToNarrowElement(storedKind);
-                _il.Emit(OpCodes.Conv_I1);
-                _il.Emit(OpCodes.Stelem_I1);
-            }
-            else if (arrayType is FlowValueType.Int16Array or FlowValueType.UInt16Array)
-            {
-                ConvertStackToNarrowElement(storedKind);
-                _il.Emit(OpCodes.Conv_I2);
-                _il.Emit(OpCodes.Stelem_I2);
-            }
-            else if (arrayType == FlowValueType.UInt32Array)
-            {
-                if (storedKind is not (StackValueKind.Int32 or StackValueKind.UInt32))
-                {
-                    ConvertStackToNumber(storedKind);
-                    _il.Emit(OpCodes.Conv_U4);
-                }
-                _il.Emit(OpCodes.Stelem_I4);
-            }
             else if (arrayType is FlowValueType.Int64Array or FlowValueType.UInt64Array)
             {
                 if (arrayType == FlowValueType.Int64Array)
@@ -2540,11 +2456,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             else
             {
-                ConvertStackToInt32(storedKind, truncateThroughInt64: false);
-                if (arrayType == FlowValueType.Int8Array) _il.Emit(OpCodes.Conv_I1);
-                _il.Emit(arrayType == FlowValueType.Int8Array
-                    ? OpCodes.Stelem_I1
-                    : OpCodes.Stelem_I4);
+                ConvertStackToBits(storedKind);
+                _il.Emit(arrayType switch
+                {
+                    FlowValueType.Int8Array or FlowValueType.UInt8Array => OpCodes.Stelem_I1,
+                    FlowValueType.Int16Array or FlowValueType.UInt16Array => OpCodes.Stelem_I2,
+                    FlowValueType.Int32Array or FlowValueType.UInt32Array => OpCodes.Stelem_I4,
+                    _ => throw new NotSupportedException("Unknown packed-array storage type.")
+                });
             }
         }
 
@@ -2555,37 +2474,27 @@ namespace AuroraScript.Compiler.Backend.Emission
             // conversion is needed. Values outside this range could wrap into
             // a valid index (e.g. 2^32 -> 0) and retain the normal conversion.
             if (_code.GetExpressionType(expression) == FlowValueType.Number &&
-                _code.IntegerRanges != null && _code.IntegerRanges.TryGetValue(expression, out var range) &&
+                _code.TryGetIntegerRange(expression, out var range) &&
                 range.Min >= int.MinValue && range.Max <= uint.MaxValue)
             {
                 if (TryEmitSavedOperand(expression, out var savedKind))
                 {
-                    ConvertStackToInt32(savedKind, truncateThroughInt64: savedKind == StackValueKind.NumberInt64);
+                    if (savedKind == StackValueKind.NumberInt64) _il.Emit(OpCodes.Conv_I4);
+                    else ConvertStackToInt32(savedKind);
                     return;
                 }
                 if (expression is NameExpression name && _code.GetName(name) is var binding && binding.IsLocal &&
-                    _integerReadLocals[binding.Local.Value] is { } integerView)
+                    _integerReadLocals?[binding.Local.Value] is { } integerView)
                 {
                     _il.Emit(OpCodes.Ldloc, integerView);
                     return;
                 }
                 var kind = EmitExpression(expression);
                 if (kind == StackValueKind.NumberInt64) _il.Emit(OpCodes.Conv_I4);
-                else ConvertStackToInt32(kind, truncateThroughInt64: false);
+                else ConvertStackToInt32(kind);
                 return;
             }
             EmitInt32Value(expression);
-        }
-
-        /// <summary>
-        /// Prepares a value for a byte or short element store. Truncating the
-        /// low bits gives the same result from an <c>int</c> as from the double
-        /// it would widen to, so the round trip is skipped.
-        /// </summary>
-        private void ConvertStackToNarrowElement(StackValueKind kind)
-        {
-            if (kind is StackValueKind.Int32 or StackValueKind.UInt32) return;
-            ConvertStackToNumber(kind);
         }
 
         private StackValueKind EmitArrayLiteral(ArrayLiteralExpression expression)
@@ -3420,7 +3329,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             var kind = EmitExpression(expression);
             if (kind == StackValueKind.String) return;
             ConvertToDatum(kind);
-            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumToString);
+            _il.Emit(OpCodes.Call, _code.GetExpressionType(expression) is FlowValueType.String or FlowValueType.Null
+                ? typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetStringValue))
+                : TypedRuntimeMetadata.DatumToString);
         }
 
         private void EmitDatumOrNull(Expression expression)
@@ -3444,9 +3355,53 @@ namespace AuroraScript.Compiler.Backend.Emission
             var argumentCount = call.Arguments.Count;
             var commonCount = Math.Min(parameterCount, argumentCount);
             _il.Emit(OpCodes.Ldarg_0);
+            // Only a later observable evaluation requires delaying a failing
+            // contract. Plain local reads and literals cannot throw or write.
+            var lastEffect = argumentCount - 1;
+            while (lastEffect > 0 && (call.Arguments[lastEffect] is LiteralExpression ||
+                call.Arguments[lastEffect] is NameExpression name && _code.GetName(name).IsLocal &&
+                OperationEffects.IsPrimitive(_code.GetExpressionType(name))))
+                lastEffect--;
+
+            // Keep the first unchecked value on the IL stack. Only the following
+            // arguments need temporaries, even when surplus arguments have effects.
+            MethodInfo firstCheck = null;
+            (LocalBuilder Value, MethodInfo Check)[] pending = null;
+            var start = commonCount;
             for (var i = 0; i < commonCount; i++)
             {
-                EmitDirectArgument(call.Arguments[i], prepared.ParameterTypes[i]);
+                var argument = call.Arguments[i];
+                var parameter = prepared.ParameterTypes[i];
+                Type source = null;
+                var check = firstCheck != null || i < lastEffect
+                    ? GetArgumentCheck(argument, parameter, out source) : null;
+                if (check == null) EmitDirectArgument(argument, parameter);
+                else if (source == typeof(double)) EmitNumber(argument);
+                else EmitDatum(argument);
+
+                if (firstCheck == null)
+                {
+                    if (check != null)
+                    {
+                        firstCheck = check;
+                        start = i + 1;
+                    }
+                    continue;
+                }
+                pending ??= new (LocalBuilder, MethodInfo)[commonCount - start];
+                var local = DeclareLocal(check == null ? GetNativeParameterType(parameter) : source);
+                _il.Emit(OpCodes.Stloc, local);
+                pending[i - start] = (local, check);
+            }
+            for (var i = parameterCount; i < argumentCount; i++)
+                EmitExpressionDiscarded(call.Arguments[i]);
+
+            if (firstCheck != null) _il.Emit(OpCodes.Call, firstCheck);
+            for (var i = start; i < commonCount; i++)
+            {
+                var (local, check) = pending[i - start];
+                _il.Emit(OpCodes.Ldloc, local);
+                if (check != null) _il.Emit(OpCodes.Call, check);
             }
 
             for (var i = commonCount; i < parameterCount; i++)
@@ -3469,13 +3424,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
             }
 
-            // Script calls still evaluate surplus arguments, in source order, even
-            // though the statically bound callee does not receive them.
-            for (var i = parameterCount; i < argumentCount; i++)
-            {
-                EmitExpressionDiscarded(call.Arguments[i]);
-            }
-
             _il.Emit(OpCodes.Call, prepared.Method);
             if (prepared.ReturnKind == StackValueKind.Void &&
                 materializeVoid)
@@ -3493,16 +3441,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             entry = null;
             if (_function.DirectLambdaCalls?.TryGetValue(call, out function) == true)
             {
-                // A weak lambda may concatenate strings on its ordinary entry. Only select the
-                // numeric specialization when every actual operand is already proven numeric.
                 entry = _directMethods[function.ModuleIndex].Entry;
-                if (entry == null) return false;
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    var actual = _code.GetExpressionType(call.Arguments[i]);
-                    if (!FlowValueTypeFacts.CanPassScalarLambdaArgument(entry.ParameterTypes[i], actual)) return false;
-                }
-                return true;
+                return entry != null &&
+                    FlowValueTypeFacts.CanPassArguments(call, function, entry.ParameterTypes, _code, scalarLambda: true);
             }
             if (_function.ImportedNativeCalls.TryGetValue(call, out function))
             {
@@ -3510,26 +3451,39 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return false;
                 entry = function.NativeEntry;
             }
-            else if (call.Target is NameExpression name && !HasSpread(call.Arguments))
+            else if (call.Target is NameExpression name && !call.HasSpread)
             {
                 var index = _module.GetFunctionIndex(_code.GetName(name).DirectFunction);
                 if (index < 0) return false;
                 function = _module.Functions[index];
                 entry = _directMethods[index].Entry;
             }
-            if (entry == null) return false;
-            for (var i = 0; i < entry.ParameterTypes.Length; i++)
+            return entry != null && FlowValueTypeFacts.CanPassArguments(call, function, entry.ParameterTypes, _code);
+        }
+
+        private MethodInfo GetArgumentCheck(Expression argument, DirectParameterType parameter, out Type source)
+        {
+            source = typeof(ScriptDatum);
+            if (parameter.NativeObject is { } native)
+                return ReferenceEquals(_code.GetNativeObjectType(argument), native) ? null :
+                    typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject)).MakeGenericMethod(native.ClrType);
+            if (parameter.IsCoercion || parameter.Type is not
+                (FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Int64 or FlowValueType.UInt64))
+                return null;
+            var actual = _code.GetExpressionType(argument);
+            if (actual == parameter.Type) return null;
+            // Keep exact 64-bit operands out of the double conversion path.
+            if (actual == FlowValueType.Int64) return TypedRuntimeMetadata.CheckUInt64Value;
+            if (actual == FlowValueType.UInt64) return TypedRuntimeMetadata.CheckInt64Value;
+            source = typeof(double);
+            return parameter.Type switch
             {
-                var parameter = entry.ParameterTypes[i];
-                if (!FlowValueTypeFacts.IsNativeDirectParameter(parameter)) continue;
-                if (i >= call.Arguments.Count)
-                {
-                    if (function.Declaration.Parameters[i].Initializer == null) return false;
-                }
-                else if (!FlowValueTypeFacts.CanPassNativeArgument(parameter, _code.GetExpressionType(call.Arguments[i])))
-                    return false;
-            }
-            return true;
+                FlowValueType.Int32 => TypedRuntimeMetadata.CheckInt32Number,
+                FlowValueType.UInt32 => TypedRuntimeMetadata.CheckUInt32Number,
+                FlowValueType.Int64 when actual == FlowValueType.Number => TypedRuntimeMetadata.CheckInt64Number,
+                FlowValueType.UInt64 when actual != FlowValueType.UInt32 => TypedRuntimeMetadata.CheckUInt64Number,
+                _ => null // Widening conversions cannot fail.
+            };
         }
 
         private void EmitDirectArgument(
@@ -3547,13 +3501,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
                 return;
             }
-            if (parameter.Coercion == NativeCoercionKind.Int32Bitwise)
+            if (parameter.IsInt32Coercion)
             {
-                EmitInt32Operand(argument, truncateThroughInt64: true);
-            }
-            else if (parameter.Coercion == NativeCoercionKind.Int32Shift)
-            {
-                EmitInt32Operand(argument, truncateThroughInt64: false);
+                EmitInt32Operand(argument);
             }
             else if (parameter.Type == FlowValueType.Int32)
             {
@@ -3565,11 +3515,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     // The declared int32 boundary rejects fractions and
                     // out-of-range values instead of truncating them.
-                    if (!TryEmitInt32BoundaryArithmetic(argument))
-                    {
-                        EmitNumber(argument);
-                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
-                    }
+                    EmitCheckedInt32(argument);
                 }
             }
             else if (parameter.Type == FlowValueType.UInt32)
@@ -3602,14 +3548,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             else if (parameter.Type == FlowValueType.String)
             {
-                var kind = EmitExpression(argument);
-                if (kind != StackValueKind.String)
-                {
-                    ConvertToDatum(kind);
-                    _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetStringValue)));
-                }
+                EmitString(argument);
             }
-
             else if (FlowValueTypeFacts.IsPackedArray(parameter.Type))
             {
                 EmitPackedArrayStorage(argument, parameter.Type);
@@ -3624,7 +3564,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             var target = call.Target;
             while (target is GroupExpression group) target = group.Expression;
-            if (target is GetElementExpression) return HasSpread(call.Arguments) || call.Arguments.Count > 7;
+            if (target is GetElementExpression) return call.HasSpread || call.Arguments.Count > 7;
             if (TryGetNativeCall(call, out _, out _))
             {
                 return false;
@@ -3636,13 +3576,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 return false;
             }
-            return HasSpread(call.Arguments) || call.Arguments.Count > 7;
+            return call.HasSpread || call.Arguments.Count > 7;
         }
 
         private bool ConstructorUsesArgumentBuffer(NewExpression expression)
         {
             var call = expression.Expression;
-            var hasSpread = HasSpread(call.Arguments);
+            var hasSpread = call.HasSpread;
             var resultType = _code.GetExpressionType(expression);
             if (FlowValueTypeFacts.IsPackedArray(resultType) &&
                 call.Arguments.Count <= 1 &&
@@ -3686,7 +3626,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return EmitPropertyCall(call, property.Object, name, materializeVoid);
             }
 
-            var hasSpread = HasSpread(call.Arguments);
+            var hasSpread = call.HasSpread;
             if (!hasSpread && call.Arguments.Count <= 7)
             {
                 EmitCallTarget(call.Target, contract);
@@ -3763,7 +3703,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitDatum(element.Index);
             _il.Emit(OpCodes.Call, typeof(CallOps).GetMethod(nameof(CallOps.ResolveElementCall)));
             _il.Emit(OpCodes.Stloc, target);
-            if (!HasSpread(call.Arguments) && call.Arguments.Count <= 7)
+            if (!call.HasSpread && call.Arguments.Count <= 7)
             {
                 var values = new LocalBuilder[call.Arguments.Count];
                 for (var i = 0; i < values.Length; i++)
@@ -3867,7 +3807,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return GetNativeStackKind(valueBinding.ReturnKind);
             }
 
-            var hasSpread = HasSpread(call.Arguments);
+            var hasSpread = call.HasSpread;
             if (!hasSpread && call.Arguments.Count <= 7)
             {
                 EmitDatum(receiver);
@@ -3979,7 +3919,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var binding = receiver is NameExpression global
                 ? _code.GetName(global)
                 : BoundName.Unbound;
-            if (HasSpread(call.Arguments) ||
+            if (call.HasSpread ||
                 receiver is not NameExpression owner ||
                 !_session.CompileSession.HostExports.TryResolveExportOwner(
                     binding,
@@ -4016,33 +3956,33 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitObjectReference(descriptor.ImportedNative ? call.Target : receiver);
             }
 
-            var methodParameters = descriptor.Method.GetParameters();
-            var scriptStart = 0;
-            if (descriptor.TakesContext)
-            {
-                scriptStart++;
-            }
-            if (descriptor.TakesThisObject)
-            {
-                scriptStart++;
-            }
             for (var i = 0; i < descriptor.ParameterKinds.Length; i++)
             {
-                if (i < call.Arguments.Count)
+                var parameter = descriptor.GetScriptParameter(i);
+                var kind = descriptor.ParameterKinds[i];
+                Expression argument;
+                if (i < call.Arguments.Count) argument = call.Arguments[i];
+                else if (descriptor.RuntimeDefaults != null)
                 {
-                    EmitHostExportArgument(
-                        call.Arguments[i],
-                        descriptor.ParameterKinds[i],
-                        methodParameters[scriptStart + i].ParameterType);
+                    var value = descriptor.RuntimeDefaults[i - descriptor.RequiredScriptParameterCount];
+                    // Null is a CLR null reference at a native boundary, never the
+                    // string "null" or the script's NullValue sentinel.
+                    if (value.Kind == ValueKind.Null && kind is AuroraExportValueKind.Object or AuroraExportValueKind.String)
+                    {
+                        _il.Emit(OpCodes.Ldnull);
+                        continue;
+                    }
+                    argument = ModuleConstInliningAnalyzer.CreateLiteralExpression(value, call.Range);
                 }
                 else
                 {
-                    if (descriptor.RuntimeDefaults != null)
-                        EmitHostExportArgument(ModuleConstInliningAnalyzer.CreateLiteralExpression(
-                            descriptor.RuntimeDefaults[i - descriptor.RequiredScriptParameterCount], call.Range),
-                            descriptor.ParameterKinds[i], methodParameters[scriptStart + i].ParameterType);
-                    else EmitHostExportDefault(methodParameters[scriptStart + i]);
+                    EmitHostExportDefault(parameter);
+                    continue;
                 }
+                if (descriptor.ImportedNative && kind == AuroraExportValueKind.Object &&
+                    _session.CompileSession.HostExports.TryGetNativeObject(parameter.ParameterType, out var native))
+                    EmitNativeObjectReference(argument, native);
+                else EmitHostExportArgument(argument, kind, parameter.ParameterType);
             }
 
             // Script calls evaluate surplus arguments before invoking the target.
@@ -4237,7 +4177,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (FlowValueTypeFacts.IsPackedArray(resultType) &&
                 call.Arguments.Count <= 1 &&
-                !HasSpread(call.Arguments))
+                !call.HasSpread)
             {
                 if (call.Arguments.Count == 0)
                 {
@@ -4263,7 +4203,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return GetPackedLocalStackKind(resultType);
             }
 
-            var hasSpread = HasSpread(call.Arguments);
+            var hasSpread = call.HasSpread;
             if (!hasSpread && call.Arguments.Count <= 2)
             {
                 EmitDatum(call.Target);
@@ -4431,19 +4371,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
 
                 if (TryEmitModuleCachedRead(expression, out var cachedKind)) return cachedKind;
-                if (TryEmitSharedModuleRead(expression)) return StackValueKind.Datum;
 
-                MarkModuleStateUse(binding);
                 _il.Emit(OpCodes.Ldarg_0);
                 _session.Builder.LoadStringConstant(_il, binding.Name);
-                _il.Emit(OpCodes.Call, IsModuleBinding(binding)
-                    ? TypedRuntimeMetadata.GetModule
-                    : TypedRuntimeMetadata.GetGlobal);
-                return StackValueKind.Datum;
+                EmitScopeAccess(binding, write: false);
+                // An early call, a host replacement or a getter may bypass a script store.
+                return GetBindingContract(binding) is { } contract
+                    ? EmitDatumBoundaryValue(contract, materializeCallable) : StackValueKind.Datum;
             }
 
             if (_code.GetExpressionType(expression) == FlowValueType.Int32 &&
-                _integerReadLocals[binding.Local.Value] is { } integerView)
+                _integerReadLocals?[binding.Local.Value] is { } integerView)
             {
                 _il.Emit(OpCodes.Ldloc, integerView);
                 return StackValueKind.Int32;
@@ -4534,27 +4472,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         private StackValueKind EmitBinary(BinaryExpression binary)
         {
             var op = binary.Operator;
-            if (_code.IsIntegerNumber(binary) &&
-                TypedFunctionBuilder.TryGetExactIntegerQuotient(binary, out var numerator, out var divisor) &&
-                _code.IsExactIntegerNumber(numerator) && CanEmitIntegerNumber(numerator))
-            {
-                if (_code.GetExpressionType(numerator) == FlowValueType.Int32)
-                {
-                    EmitInt32Value(numerator);
-                    EmitInt32(divisor);
-                    _il.Emit(OpCodes.Div);
-                    return StackValueKind.Int32;
-                }
-                EmitIntegerNumber(numerator);
-                _il.Emit(OpCodes.Ldc_I8, (long)divisor);
-                _il.Emit(OpCodes.Div);
-                if (_code.GetExpressionType(binary) == FlowValueType.Int32)
-                {
-                    _il.Emit(OpCodes.Conv_I4);
-                    return StackValueKind.Int32;
-                }
-                return StackValueKind.NumberInt64;
-            }
             if (op == Operator.LogicalAnd || op == Operator.LogicalOr)
             {
                 return EmitLogical(binary, op == Operator.LogicalOr);
@@ -4565,82 +4482,57 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return StackValueKind.String;
             }
 
-            if ((op == Operator.Add || op == Operator.Subtract ||
-                    op == Operator.Multiply || op == Operator.Modulo) &&
-                _code.GetExpressionType(binary) == FlowValueType.UInt32)
+            if (FlowValueTypeFacts.IsArithmetic(op))
             {
-                EmitUInt32Value(binary.Left);
-                EmitUInt32Value(binary.Right);
-                EmitUInt32ArithmeticOperator(op);
-                return StackValueKind.UInt32;
-            }
-            if ((op == Operator.Add || op == Operator.Subtract ||
-                    op == Operator.Multiply || op == Operator.Modulo) &&
-                _code.GetExpressionType(binary) == FlowValueType.Int32 &&
-                _code.GetExpressionType(binary.Left) == FlowValueType.Int32 &&
-                _code.GetExpressionType(binary.Right) == FlowValueType.Int32)
-            {
-                EmitInt32Value(binary.Left);
-                EmitInt32Value(binary.Right);
-                EmitInt32ArithmeticOperator(op);
-                return StackValueKind.Int32;
-            }
-            if ((op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply || op == Operator.Modulo) &&
-                _code.IsExactIntegerNumber(binary) && CanEmitIntegerNumber(binary.Left) && CanEmitIntegerNumber(binary.Right))
-            {
-                EmitIntegerNumber(binary.Left);
-                EmitIntegerNumber(binary.Right);
-                _il.Emit(op == Operator.Add ? OpCodes.Add : op == Operator.Subtract ? OpCodes.Sub :
-                    op == Operator.Multiply ? OpCodes.Mul : OpCodes.Rem);
-                if (_code.GetExpressionType(binary) == FlowValueType.Int32)
+                var result = _code.GetExpressionType(binary);
+                var left = binary.Left;
+                var right = binary.Right;
+                if (op == Operator.Divide && _code.ReducedDividends?.TryGetValue(binary, out var reduced) == true &&
+                    !_savedOperands.ContainsKey(left)) left = reduced;
+
+                if (result == FlowValueType.UInt32 && op != Operator.Divide)
                 {
+                    EmitUInt32Binary(op, left, right);
+                    return StackValueKind.UInt32;
+                }
+                if (result == FlowValueType.Int32 && _code.GetExpressionType(left) == FlowValueType.Int32 &&
+                    _code.GetExpressionType(right) == FlowValueType.Int32 &&
+                    (op != Operator.Divide || _code.IsIntegerNumber(binary)))
+                {
+                    EmitInt32Value(left);
+                    EmitInt32Value(right);
+                    EmitInt32ArithmeticOperator(op);
+                    return StackValueKind.Int32;
+                }
+                if (_code.IsExactIntegerNumber(binary) && CanEmitIntegerNumber(left) && CanEmitIntegerNumber(right))
+                {
+                    EmitIntegerNumber(left);
+                    EmitIntegerNumber(right);
+                    EmitArithmeticOperator(op);
+                    if (result != FlowValueType.Int32) return StackValueKind.NumberInt64;
                     _il.Emit(OpCodes.Conv_I4);
                     return StackValueKind.Int32;
                 }
-                return StackValueKind.NumberInt64;
-            }
-            if (IsArithmetic(op) &&
-                _code.GetExpressionType(binary.Left) == FlowValueType.Int64 &&
-                _code.GetExpressionType(binary.Right) == FlowValueType.Int64)
-            {
-                EmitInt64Binary(op, binary.Left, binary.Right);
-                return StackValueKind.Int64;
-            }
-            if (IsArithmetic(op) &&
-                _code.GetExpressionType(binary.Left) == FlowValueType.UInt64 &&
-                _code.GetExpressionType(binary.Right) == FlowValueType.UInt64)
-            {
-                EmitUInt64Binary(op, binary.Left, binary.Right);
-                return StackValueKind.UInt64;
+                var leftType = _code.GetExpressionType(left);
+                if (leftType is FlowValueType.Int64 or FlowValueType.UInt64 && _code.GetExpressionType(right) == leftType)
+                    return EmitExact64Binary(op, left, right, leftType);
+                if (result == FlowValueType.Number)
+                {
+                    // Only integer division may omit a proven redundant remainder.
+                    EmitArithmeticNumber(binary.Left);
+                    EmitArithmeticNumber(right);
+                    EmitArithmeticOperator(op);
+                    return StackValueKind.Number;
+                }
             }
 
-            if (op == Operator.Add && _code.GetExpressionType(binary) == FlowValueType.Number)
-            {
-                EmitArithmeticNumber(binary.Left);
-                EmitArithmeticNumber(binary.Right);
-                _il.Emit(OpCodes.Add);
-                return StackValueKind.Number;
-            }
-
-            if ((op == Operator.Subtract || op == Operator.Multiply ||
-                    op == Operator.Divide || op == Operator.Modulo) &&
-                _code.GetExpressionType(binary) == FlowValueType.Number)
-            {
-                EmitArithmeticNumber(binary.Left);
-                EmitArithmeticNumber(binary.Right);
-                _il.Emit(op == Operator.Subtract ? OpCodes.Sub :
-                    op == Operator.Multiply ? OpCodes.Mul :
-                    op == Operator.Divide ? OpCodes.Div : OpCodes.Rem);
-                return StackValueKind.Number;
-            }
-
-            if (IsComparison(op))
+            if (FlowValueTypeFacts.IsComparison(op))
             {
                 EmitComparison(binary);
                 return StackValueKind.Boolean;
             }
 
-            if (IsBitwise(op))
+            if (FlowValueTypeFacts.IsBitwise(op))
             {
                 return EmitBitwise(binary);
             }
@@ -4878,7 +4770,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             FlowValueType rightType)
         {
             var op = binary.Operator;
-            if (!IsRelationalComparison(op) &&
+            if (!FlowValueTypeFacts.IsRelationalComparison(op) &&
                 op != Operator.Equal &&
                 op != Operator.NotEqual)
             {
@@ -4992,9 +4884,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (expression is NameExpression name && !_savedOperands.ContainsKey(expression))
             {
                 var binding = _code.GetName(name);
-                if (binding.IsLocal &&
-                    (uint)binding.Local.Value < (uint)_parameterNumbers.Length &&
-                    _parameterNumbers[binding.Local.Value] != null)
+                if (binding.IsLocal && HasNumericCache(binding.Local))
                 {
                     value = _parameterNumbers[binding.Local.Value];
                     valid = _parameterNumberValid[binding.Local.Value];
@@ -5022,7 +4912,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (expression is NameExpression name && !_savedOperands.ContainsKey(expression))
             {
                 var binding = _code.GetName(name);
-                if (binding.IsLocal &&
+                if (binding.IsLocal && _parameterBooleans != null &&
                     (uint)binding.Local.Value < (uint)_parameterBooleans.Length &&
                     _parameterBooleans[binding.Local.Value] != null)
                 {
@@ -5194,33 +5084,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             var op = binary.Operator;
             var leftType = _code.GetExpressionType(binary.Left);
             var rightType = _code.GetExpressionType(binary.Right);
-            if (leftType == FlowValueType.Int64 && rightType == FlowValueType.Int64)
+            if (leftType == rightType && leftType is FlowValueType.Int64 or FlowValueType.UInt64)
+                return EmitExact64Binary(op, binary.Left, binary.Right, leftType);
+            if (FlowValueTypeFacts.IsNumeric(leftType) && FlowValueTypeFacts.IsNumeric(rightType))
             {
-                EmitInt64Bitwise(op, binary.Left, binary.Right);
-                return op == Operator.UnSignedRightShift
-                    ? StackValueKind.UInt64
-                    : StackValueKind.Int64;
-            }
-            if (leftType == FlowValueType.UInt64 && rightType == FlowValueType.UInt64)
-            {
-                EmitUInt64Bitwise(op, binary.Left, binary.Right);
-                return StackValueKind.UInt64;
-            }
-            if (FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(binary.Left)) &&
-                FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(binary.Right)))
-            {
-                var truncateThroughInt64 = op == Operator.BitwiseAnd ||
-                    op == Operator.BitwiseOr || op == Operator.BitwiseXor;
-                EmitNumberBitwiseOperand(binary.Left, truncateThroughInt64);
-                EmitNumberBitwiseOperand(binary.Right, truncateThroughInt64);
+                EmitInt32Operand(binary.Left);
+                EmitInt32Operand(binary.Right);
+                EmitBitwiseOperator(op);
                 var resultType = _code.GetExpressionType(binary);
-                _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                    op == Operator.BitwiseOr ? OpCodes.Or :
-                    op == Operator.BitwiseXor ? OpCodes.Xor :
-                    op == Operator.LeftShift ? OpCodes.Shl :
-                    op == Operator.SignedRightShift && resultType != FlowValueType.UInt32
-                        ? OpCodes.Shr
-                        : OpCodes.Shr_Un);
                 if (resultType == FlowValueType.UInt32)
                 {
                     return StackValueKind.UInt32;
@@ -5257,38 +5128,34 @@ namespace AuroraScript.Compiler.Backend.Emission
             return StackValueKind.Datum;
         }
 
-        private void EmitInt32Operand(Expression expression, bool truncateThroughInt64)
+        private void EmitInt32Operand(Expression expression)
         {
             if (TryEmitSavedOperand(expression, out var savedKind))
-            {
-                ConvertStackToInt32(savedKind, truncateThroughInt64);
-                return;
-            }
-            if (TryEmitInt32AdditiveCoercion(expression))
-            {
-                return;
-            }
-            if (TryEmitCachedNumber(expression) || TryEmitAddAsNumber(expression))
-            {
-                ConvertStackToInt32(StackValueKind.Number, truncateThroughInt64);
-                return;
-            }
-            var kind = EmitExpression(expression);
-            ConvertStackToInt32(kind, truncateThroughInt64);
+                ConvertStackToBits(savedKind);
+            else if (!TryEmitInt32AdditiveCoercion(expression))
+                ConvertStackToBits(TryEmitCachedNumber(expression) || TryEmitAddAsNumber(expression)
+                    ? StackValueKind.Number : EmitExpression(expression));
         }
 
-        private void EmitNumberBitwiseOperand(
-            Expression expression,
-            bool truncateThroughInt64)
+        private void ConvertStackToBits(StackValueKind kind)
         {
-            if (_code.GetExpressionType(expression) is
-                FlowValueType.Int64 or FlowValueType.UInt64)
+            if (kind is StackValueKind.Int32 or StackValueKind.UInt32 or StackValueKind.Boolean) return;
+            if (kind == StackValueKind.NumberInt64)
             {
-                EmitNumber(expression);
-                ConvertStackToInt32(StackValueKind.Number, truncateThroughInt64);
+                _il.Emit(OpCodes.Conv_I4);
                 return;
             }
-            EmitInt32Operand(expression, truncateThroughInt64);
+            ConvertStackToNumber(kind);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToInt32Bits);
+        }
+
+        private void EmitBitwiseOperator(Operator op, bool unsigned = false)
+        {
+            _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
+                op == Operator.BitwiseOr ? OpCodes.Or :
+                op == Operator.BitwiseXor ? OpCodes.Xor :
+                op == Operator.LeftShift ? OpCodes.Shl :
+                op == Operator.SignedRightShift && !unsigned ? OpCodes.Shr : OpCodes.Shr_Un);
         }
 
         private StackValueKind EmitAssignment(AssignmentExpression assignment)
@@ -5299,43 +5166,31 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             var binding = _code.GetName(name);
             var contract = GetBindingContract(binding);
-            if (contract != null)
-            {
-                var checkedKind = EmitBoundary(assignment.Right, contract);
-                if (binding.IsLocal)
-                {
-                    ConvertBoundaryToLocal(binding.Local, checkedKind);
-                    _il.Emit(OpCodes.Dup);
-                    EmitStoreLocalFromStack(binding.Local);
-                    return GetLocalStackKind(binding.Local);
-                }
-                ConvertToDatum(checkedKind);
-                var checkedValue = DeclareLocal(typeof(ScriptDatum));
-                _il.Emit(OpCodes.Stloc, checkedValue);
-                EmitStoreUpvalue(binding.Upvalue, checkedValue);
-                _il.Emit(OpCodes.Ldloc, checkedValue);
-                return StackValueKind.Datum;
-            }
             if (!binding.IsLocal)
             {
+                if (!binding.Upvalue.IsValid)
+                {
+                    _il.Emit(OpCodes.Ldarg_0);
+                    _session.Builder.LoadStringConstant(_il, binding.Name);
+                }
+                if (contract == null) EmitDatum(assignment.Right);
+                else ConvertToDatum(EmitBoundary(assignment.Right, contract));
                 if (binding.Upvalue.IsValid)
                 {
                     var value = DeclareLocal(typeof(ScriptDatum));
-                    EmitDatum(assignment.Right);
                     _il.Emit(OpCodes.Stloc, value);
                     EmitStoreUpvalue(binding.Upvalue, value);
                     _il.Emit(OpCodes.Ldloc, value);
-                    return StackValueKind.Datum;
                 }
-                MarkModuleStateUse(binding);
-                _il.Emit(OpCodes.Ldarg_0);
-                _session.Builder.LoadStringConstant(_il, binding.Name);
-                EmitDatum(assignment.Right);
-                _il.Emit(OpCodes.Call, IsModuleBinding(binding)
-                    ? TypedRuntimeMetadata.SetModule
-                    : TypedRuntimeMetadata.SetGlobal);
-                EmitModuleCacheWrite(binding);
+                else EmitScopeAccess(binding, write: true);
                 return StackValueKind.Datum;
+            }
+            if (contract != null)
+            {
+                ConvertBoundaryToLocal(binding.Local, EmitBoundary(assignment.Right, contract));
+                _il.Emit(OpCodes.Dup);
+                EmitStoreLocalFromStack(binding.Local);
+                return GetLocalStackKind(binding.Local);
             }
 
             var localType = _code.GetLocalType(binding.Local);
@@ -5349,7 +5204,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (localType == FlowValueType.Int32)
             {
-                EmitInt32Operand(assignment.Right, truncateThroughInt64: true);
+                EmitInt32Operand(assignment.Right);
                 _il.Emit(OpCodes.Dup);
                 _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
                 return StackValueKind.Int32;
@@ -5377,7 +5232,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (localType == FlowValueType.Number)
             {
-                if (_integerReadLocals[binding.Local.Value] != null || _code.UsesWideIntegerStorage(binding.Local))
+                if (_integerReadLocals?[binding.Local.Value] != null || _code.UsesWideIntegerStorage(binding.Local))
                 {
                     var valueKind = EmitExpression(assignment.Right);
                     _il.Emit(OpCodes.Dup);
@@ -5451,95 +5306,61 @@ namespace AuroraScript.Compiler.Backend.Emission
             return StackValueKind.Datum;
         }
 
-        private StackValueKind EmitCompound(CompoundExpression expression)
+        private StackValueKind EmitCompound(CompoundExpression expression, bool resultUsed)
         {
             var op = expression.Operator.SimplerOperator;
             if (expression.Left is NameExpression name)
             {
                 var binding = _code.GetName(name);
                 if (TryEmitContractCompound(expression, binding, out var contractKind)) return contractKind;
-                if (op == Operator.Add && binding.IsLocal &&
-                    _code.GetLocalType(binding.Local) == FlowValueType.String)
+                var localType = binding.IsLocal ? _code.GetLocalType(binding.Local) : FlowValueType.None;
+                var resultType = _code.GetExpressionType(expression);
+                if (op == Operator.Add && localType == FlowValueType.String)
                 {
                     EmitStringAddition(name, expression.Right);
                     _il.Emit(OpCodes.Dup);
                     _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
                     return StackValueKind.String;
                 }
-                if (binding.IsLocal &&
-                    _code.GetLocalType(binding.Local) == FlowValueType.Int32 &&
-                    _code.GetExpressionType(expression) == FlowValueType.Int32)
+                if (localType == resultType && localType is FlowValueType.Int32 or FlowValueType.UInt32)
                 {
-                    EmitInt32Binary(op, name, expression.Right);
+                    if (localType == FlowValueType.Int32) EmitInt32Binary(op, name, expression.Right);
+                    else EmitUInt32Binary(op, name, expression.Right);
                     _il.Emit(OpCodes.Dup);
                     _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
-                    return StackValueKind.Int32;
+                    return localType == FlowValueType.Int32 ? StackValueKind.Int32 : StackValueKind.UInt32;
                 }
-                if (binding.IsLocal &&
-                    _code.GetLocalType(binding.Local) == FlowValueType.UInt32 &&
-                    _code.GetExpressionType(expression) == FlowValueType.UInt32)
+                if (localType == resultType && localType is FlowValueType.Int64 or FlowValueType.UInt64)
                 {
-                    EmitUInt32Binary(op, name, expression.Right);
-                    _il.Emit(OpCodes.Dup);
-                    _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
-                    return StackValueKind.UInt32;
-                }
-                if (binding.IsLocal &&
-                    _code.GetLocalType(binding.Local) == FlowValueType.Int64 &&
-                    _code.GetExpressionType(expression) == FlowValueType.Int64)
-                {
-                    if (_code.GetExpressionType(expression.Right) == FlowValueType.Int64)
-                    {
-                        EmitInt64Binary(op, name, expression.Right);
-                        if (op == Operator.UnSignedRightShift)
-                        {
-                            ConvertStackToInt64(StackValueKind.UInt64);
-                        }
-                    }
+                    var signed = localType == FlowValueType.Int64;
+                    if (_code.GetExpressionType(expression.Right) == localType)
+                        EmitExact64Binary(op, name, expression.Right, localType);
                     else
                     {
                         EmitNumericBinary(op, name, expression.Right);
-                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt64Number);
+                        _il.Emit(OpCodes.Call, signed ? TypedRuntimeMetadata.CheckInt64Number : TypedRuntimeMetadata.CheckUInt64Number);
                     }
                     _il.Emit(OpCodes.Dup);
                     _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
-                    return StackValueKind.Int64;
+                    return signed ? StackValueKind.Int64 : StackValueKind.UInt64;
                 }
-                if (binding.IsLocal &&
-                    _code.GetLocalType(binding.Local) == FlowValueType.UInt64 &&
-                    _code.GetExpressionType(expression) == FlowValueType.UInt64)
+                if (localType == FlowValueType.Number)
                 {
-                    if (_code.GetExpressionType(expression.Right) == FlowValueType.UInt64)
-                    {
-                        EmitUInt64Binary(op, name, expression.Right);
-                    }
-                    else
-                    {
-                        EmitNumericBinary(op, name, expression.Right);
-                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckUInt64Number);
-                    }
-                    _il.Emit(OpCodes.Dup);
-                    _il.Emit(OpCodes.Stloc, _locals[binding.Local.Value]);
-                    return StackValueKind.UInt64;
-                }
-                if (binding.IsLocal && _code.GetLocalType(binding.Local) == FlowValueType.Number)
-                {
-                    if ((_integerReadLocals[binding.Local.Value] != null || _code.UsesWideIntegerStorage(binding.Local)) &&
-                        _code.GetExpressionType(expression) == FlowValueType.Int32)
+                    if ((_integerReadLocals?[binding.Local.Value] != null || _code.UsesWideIntegerStorage(binding.Local)) &&
+                        resultType == FlowValueType.Int32)
                     {
                         EmitInt32Binary(op, name, expression.Right);
                         _il.Emit(OpCodes.Dup);
                         EmitStoreNumberLocal(binding.Local, StackValueKind.Int32);
                         return StackValueKind.Int32;
                     }
-                    if ((op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply || op == Operator.Modulo) &&
+                    if (FlowValueTypeFacts.IsArithmetic(op) && op != Operator.Divide &&
                         _code.UsesWideIntegerStorage(binding.Local) && _code.IsExactIntegerNumber(expression) &&
                         CanEmitIntegerNumber(name) && CanEmitIntegerNumber(expression.Right))
                     {
                         EmitIntegerNumber(name);
                         EmitIntegerNumber(expression.Right);
-                        _il.Emit(op == Operator.Add ? OpCodes.Add : op == Operator.Subtract ? OpCodes.Sub :
-                            op == Operator.Multiply ? OpCodes.Mul : OpCodes.Rem);
+                        EmitArithmeticOperator(op);
                         _il.Emit(OpCodes.Dup);
                         EmitStoreNumberLocal(binding.Local, StackValueKind.NumberInt64);
                         return StackValueKind.NumberInt64;
@@ -5623,7 +5444,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(element.Index)) &&
                     FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(expression)))
                 {
-                    return EmitPackedCompound(expression, element, arrayType, op);
+                    return EmitPackedCompound(expression, element, arrayType, op, resultUsed);
                 }
 
                 var receiver = DeclareLocal(typeof(ScriptDatum));
@@ -5669,7 +5490,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var op = expression.Operator.SimplerOperator;
             var right = _code.GetExpressionType(expression.Right);
             if (left is StackValueKind.Number or StackValueKind.Int32 or StackValueKind.UInt32 &&
-                FlowValueTypeFacts.IsNumberCompatible(right) && (IsArithmetic(op) || IsBitwise(op)))
+                FlowValueTypeFacts.IsNumberCompatible(right) && FlowValueTypeFacts.IsArithmetic(op))
             {
                 ConvertStackToNumber(left);
                 EmitNumericBinaryRight(op, expression.Right);
@@ -5682,15 +5503,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                 else ConvertToDatum(StackValueKind.Number);
                 return;
             }
-            if (left == StackValueKind.Int64 && right == FlowValueType.Int64 && IsArithmetic(op))
+            if (FlowValueTypeFacts.IsArithmetic(op) && MatchesExact64(left, right))
             {
-                EmitInt64BinaryRight(op, expression.Right);
-                ConvertToDatum(left);
-                return;
-            }
-            if (left == StackValueKind.UInt64 && right == FlowValueType.UInt64 && IsArithmetic(op))
-            {
-                EmitUInt64BinaryRight(op, expression.Right);
+                EmitExact64BinaryRight(op, expression.Right, right);
                 ConvertToDatum(left);
                 return;
             }
@@ -5701,156 +5516,49 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private StackValueKind EmitPackedCompound(CompoundExpression expression,
-            GetElementExpression element, FlowValueType arrayType, Operator op)
+            GetElementExpression element, FlowValueType arrayType, Operator op, bool resultUsed)
         {
-            var kind = GetPackedUpdateKind(arrayType, _code.GetExpressionType(expression));
-            if (kind == StackValueKind.UInt32 && op == Operator.Divide) kind = StackValueKind.Number;
-            EmitPackedUpdateTarget(element, arrayType, kind, out var receiver, out var index);
-            if (kind == StackValueKind.Number)
+            var kind = EmitPackedUpdateTarget(element, arrayType, out var receiver, out var index);
+            var right = _code.GetExpressionType(expression.Right);
+            if (MatchesExact64(kind, right))
+                EmitExact64BinaryRight(op, expression.Right, right);
+            else if (!resultUsed && (op == Operator.Add || op == Operator.Subtract) &&
+                kind is StackValueKind.Int32 or StackValueKind.UInt32 &&
+                right is FlowValueType.Int32 or FlowValueType.UInt32)
             {
-                EmitNumericBinaryRight(op, expression.Right);
-            }
-            else if (kind == StackValueKind.UInt32)
-            {
-                EmitUInt32BinaryRight(op, expression.Right);
-            }
-            else if (kind == StackValueKind.Int64 && _code.GetExpressionType(expression.Right) == FlowValueType.Int64)
-            {
-                EmitInt64BinaryRight(op, expression.Right);
-                if (op == Operator.UnSignedRightShift) ConvertStackToInt64(StackValueKind.UInt64);
-            }
-            else if (kind == StackValueKind.UInt64 && _code.GetExpressionType(expression.Right) == FlowValueType.UInt64)
-            {
-                EmitUInt64BinaryRight(op, expression.Right);
+                // Only the stored low bits are observed. Two 32-bit operands
+                // add/subtract exactly in Number, so native wrapping is safe.
+                EmitInt32Value(expression.Right);
+                _il.Emit(op == Operator.Add ? OpCodes.Add : OpCodes.Sub);
             }
             else
             {
-                _il.Emit(kind == StackValueKind.Int64 ? OpCodes.Conv_R8 : OpCodes.Conv_R_Un);
+                ConvertStackToNumber(kind);
                 EmitNumericBinaryRight(op, expression.Right);
-                _il.Emit(OpCodes.Call, kind == StackValueKind.Int64
-                    ? TypedRuntimeMetadata.CheckInt64Number : TypedRuntimeMetadata.CheckUInt64Number);
+                kind = StackValueKind.Number;
             }
-            var result = DeclareLocal(GetStackClrType(kind));
-            _il.Emit(OpCodes.Stloc, result);
-            EmitPackedUpdateStore(arrayType, kind, receiver, index, result);
-            _il.Emit(OpCodes.Ldloc, result);
-            return kind;
-        }
-
-        private void EmitPackedNumericElement(
-            LocalBuilder receiver,
-            LocalBuilder index,
-            FlowValueType arrayType)
-        {
-            _il.Emit(OpCodes.Ldloc, receiver);
-            _il.Emit(OpCodes.Ldloc, index);
-            _il.Emit(arrayType switch
-            {
-                FlowValueType.Int32Array => OpCodes.Ldelem_I4,
-                FlowValueType.Int8Array => OpCodes.Ldelem_I1,
-                FlowValueType.Float32Array => OpCodes.Ldelem_R4,
-                FlowValueType.Float64Array => OpCodes.Ldelem_R8,
-                FlowValueType.BooleanArray => OpCodes.Ldelem_U1,
-                FlowValueType.UInt8Array => OpCodes.Ldelem_U1,
-                FlowValueType.Int16Array => OpCodes.Ldelem_I2,
-                FlowValueType.UInt16Array => OpCodes.Ldelem_U2,
-                FlowValueType.UInt32Array => OpCodes.Ldelem_U4,
-                FlowValueType.Int64Array => OpCodes.Ldelem_I8,
-                FlowValueType.UInt64Array => OpCodes.Ldelem_I8,
-                _ => throw new NotSupportedException("Unknown packed-array element type.")
-            });
-            if (arrayType == FlowValueType.Int64Array)
-            {
-                _il.Emit(OpCodes.Conv_R8);
-            }
-            else if (arrayType == FlowValueType.UInt64Array)
-            {
-                _il.Emit(OpCodes.Conv_R_Un);
-            }
-            else if (arrayType == FlowValueType.UInt32Array)
-            {
-                _il.Emit(OpCodes.Conv_R_Un);
-            }
-            else if (arrayType != FlowValueType.Float64Array)
-            {
-                _il.Emit(OpCodes.Conv_R8);
-            }
-        }
-
-        private void EmitNumericBinaryRight(Operator op, Expression right)
-        {
-            if (op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply ||
-                op == Operator.Divide || op == Operator.Modulo)
-            {
-                EmitNumber(right);
-                _il.Emit(op == Operator.Add ? OpCodes.Add :
-                    op == Operator.Subtract ? OpCodes.Sub :
-                    op == Operator.Multiply ? OpCodes.Mul :
-                    op == Operator.Divide ? OpCodes.Div : OpCodes.Rem);
-                return;
-            }
-            if (IsBitwise(op))
-            {
-                var truncateThroughInt64 = op == Operator.BitwiseAnd ||
-                    op == Operator.BitwiseOr || op == Operator.BitwiseXor;
-                if (truncateThroughInt64) _il.Emit(OpCodes.Conv_I8);
-                _il.Emit(OpCodes.Conv_I4);
-                EmitNumberBitwiseOperand(right, truncateThroughInt64);
-                _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                    op == Operator.BitwiseOr ? OpCodes.Or :
-                    op == Operator.BitwiseXor ? OpCodes.Xor :
-                    op == Operator.LeftShift ? OpCodes.Shl :
-                    op == Operator.SignedRightShift ? OpCodes.Shr : OpCodes.Shr_Un);
-                if (op == Operator.UnSignedRightShift)
-                {
-                    _il.Emit(OpCodes.Conv_U4);
-                    _il.Emit(OpCodes.Conv_R_Un);
-                }
-                else
-                {
-                    _il.Emit(OpCodes.Conv_R8);
-                }
-                return;
-            }
-            throw new NotSupportedException("Native packed-array compound operator.");
+            return EmitPackedUpdateStore(arrayType, kind, receiver, index, resultUsed);
         }
 
         private void EmitNumericBinary(Operator op, Expression left, Expression right)
         {
-            if (op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply ||
-                op == Operator.Divide || op == Operator.Modulo)
-            {
-                EmitNumber(left);
-                EmitNumber(right);
-                _il.Emit(op == Operator.Add ? OpCodes.Add :
-                    op == Operator.Subtract ? OpCodes.Sub :
-                    op == Operator.Multiply ? OpCodes.Mul :
-                    op == Operator.Divide ? OpCodes.Div : OpCodes.Rem);
-                return;
-            }
-            if (IsBitwise(op))
-            {
-                var truncateThroughInt64 = op == Operator.BitwiseAnd ||
-                    op == Operator.BitwiseOr || op == Operator.BitwiseXor;
-                EmitNumberBitwiseOperand(left, truncateThroughInt64);
-                EmitNumberBitwiseOperand(right, truncateThroughInt64);
-                _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                    op == Operator.BitwiseOr ? OpCodes.Or :
-                    op == Operator.BitwiseXor ? OpCodes.Xor :
-                    op == Operator.LeftShift ? OpCodes.Shl :
-                    op == Operator.SignedRightShift ? OpCodes.Shr : OpCodes.Shr_Un);
-                if (op == Operator.UnSignedRightShift)
-                {
-                    _il.Emit(OpCodes.Conv_U4);
-                    _il.Emit(OpCodes.Conv_R_Un);
-                }
-                else
-                {
-                    _il.Emit(OpCodes.Conv_R8);
-                }
-                return;
-            }
-            throw new NotSupportedException("Native compound operator.");
+            EmitNumber(left);
+            EmitNumericBinaryRight(op, right);
+        }
+
+        private void EmitNumericBinaryRight(Operator op, Expression right)
+        {
+            EmitNumber(right);
+            EmitArithmeticOperator(op);
+        }
+
+        private void EmitArithmeticOperator(Operator op)
+        {
+            _il.Emit(op == Operator.Add ? OpCodes.Add :
+                op == Operator.Subtract ? OpCodes.Sub :
+                op == Operator.Multiply ? OpCodes.Mul :
+                op == Operator.Divide ? OpCodes.Div :
+                op == Operator.Modulo ? OpCodes.Rem : throw new NotSupportedException("Native arithmetic operator."));
         }
 
         /// <summary>
@@ -5865,8 +5573,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ModuloInt32);
                 return;
             }
-            _il.Emit(op == Operator.Add ? OpCodes.Add :
-                op == Operator.Subtract ? OpCodes.Sub : OpCodes.Mul);
+            EmitArithmeticOperator(op);
         }
 
         private void EmitUInt32ArithmeticOperator(Operator op)
@@ -5876,35 +5583,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ModuloUInt32);
                 return;
             }
-            _il.Emit(op == Operator.Add ? OpCodes.Add :
-                op == Operator.Subtract ? OpCodes.Sub : OpCodes.Mul);
+            EmitArithmeticOperator(op);
         }
 
         private void EmitUInt32Binary(Operator op, Expression left, Expression right)
         {
             EmitUInt32Value(left);
-            EmitUInt32BinaryRight(op, right);
-        }
-
-        private void EmitUInt32BinaryRight(Operator op, Expression right)
-        {
-            if (op == Operator.Add || op == Operator.Subtract ||
-                op == Operator.Multiply || op == Operator.Modulo)
+            if (FlowValueTypeFacts.IsArithmetic(op) && op != Operator.Divide)
             {
                 EmitUInt32Value(right);
                 EmitUInt32ArithmeticOperator(op);
-                return;
-            }
-            if (op == Operator.BitwiseAnd || op == Operator.BitwiseOr ||
-                op == Operator.BitwiseXor || op == Operator.LeftShift ||
-                op == Operator.SignedRightShift ||
-                op == Operator.UnSignedRightShift)
-            {
-                EmitInt32Operand(right, truncateThroughInt64: false);
-                _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                    op == Operator.BitwiseOr ? OpCodes.Or :
-                    op == Operator.BitwiseXor ? OpCodes.Xor :
-                    op == Operator.LeftShift ? OpCodes.Shl : OpCodes.Shr_Un);
                 return;
             }
             throw new NotSupportedException("Native UInt32 compound operator.");
@@ -5912,16 +5600,14 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitInt32Binary(Operator op, Expression left, Expression right)
         {
-            if (op == Operator.Add || op == Operator.Subtract ||
-                op == Operator.Multiply || op == Operator.Modulo)
+            if (FlowValueTypeFacts.IsArithmetic(op) && op != Operator.Divide)
             {
                 if ((_code.GetExpressionType(left) != FlowValueType.Int32 || _code.GetExpressionType(right) != FlowValueType.Int32) &&
                     _code.IsIntegerNumber(left) && _code.IsIntegerNumber(right))
                 {
                     EmitIntegerNumber(left);
                     EmitIntegerNumber(right);
-                    _il.Emit(op == Operator.Add ? OpCodes.Add : op == Operator.Subtract ? OpCodes.Sub :
-                        op == Operator.Multiply ? OpCodes.Mul : OpCodes.Rem);
+                    EmitArithmeticOperator(op);
                     _il.Emit(OpCodes.Conv_I4);
                     return;
                 }
@@ -5930,141 +5616,39 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitInt32ArithmeticOperator(op);
                 return;
             }
-            if (op == Operator.BitwiseAnd || op == Operator.BitwiseOr ||
-                op == Operator.BitwiseXor || op == Operator.LeftShift ||
-                op == Operator.SignedRightShift)
-            {
-                EmitInt32Operand(left, truncateThroughInt64: false);
-                EmitInt32Operand(right, truncateThroughInt64: false);
-                _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                    op == Operator.BitwiseOr ? OpCodes.Or :
-                    op == Operator.BitwiseXor ? OpCodes.Xor :
-                    op == Operator.LeftShift ? OpCodes.Shl : OpCodes.Shr);
-                return;
-            }
             throw new NotSupportedException("Native Int32 compound operator.");
         }
 
-        private void EmitInt64Binary(Operator op, Expression left, Expression right)
+        private static bool MatchesExact64(StackValueKind left, FlowValueType right) =>
+            left == StackValueKind.Int64 && right == FlowValueType.Int64 ||
+            left == StackValueKind.UInt64 && right == FlowValueType.UInt64;
+
+        private StackValueKind EmitExact64Binary(Operator op, Expression left, Expression right, FlowValueType type)
         {
-            EmitInt64Value(left);
-            EmitInt64BinaryRight(op, right);
+            if (type == FlowValueType.UInt64) EmitUInt64Value(left);
+            else EmitInt64Value(left);
+            EmitExact64BinaryRight(op, right, type);
+            return type == FlowValueType.UInt64 || op == Operator.UnSignedRightShift
+                ? StackValueKind.UInt64 : StackValueKind.Int64;
         }
 
-        private void EmitUInt64Binary(Operator op, Expression left, Expression right)
+        private void EmitExact64BinaryRight(Operator op, Expression right, FlowValueType type)
         {
-            EmitUInt64Value(left);
-            EmitUInt64BinaryRight(op, right);
-        }
+            var unsigned = type == FlowValueType.UInt64;
+            if (unsigned) EmitUInt64Value(right);
+            else EmitInt64Value(right);
 
-        private void EmitInt64BinaryRight(Operator op, Expression right)
-        {
-            EmitInt64Value(right);
-            if (IsArithmetic(op))
+            if (FlowValueTypeFacts.IsBitwise(op))
             {
-                EmitInt64ArithmeticOperator(op);
-                return;
+                if (op == Operator.LeftShift || op == Operator.SignedRightShift || op == Operator.UnSignedRightShift)
+                    _il.Emit(OpCodes.Conv_I4);
+                EmitBitwiseOperator(op, unsigned);
             }
-            EmitInt64BitwiseOperator(op);
-        }
-
-        private void EmitUInt64BinaryRight(Operator op, Expression right)
-        {
-            EmitUInt64Value(right);
-            if (IsArithmetic(op))
-            {
-                EmitUInt64ArithmeticOperator(op);
-                return;
-            }
-            EmitUInt64BitwiseOperator(op);
-        }
-
-        private void EmitInt64ArithmeticOperator(Operator op)
-        {
-            if (op == Operator.Divide)
-            {
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DivideInt64);
-                return;
-            }
-            if (op == Operator.Modulo)
-            {
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ModuloInt64);
-                return;
-            }
-            if (op != Operator.Add && op != Operator.Subtract &&
-                op != Operator.Multiply)
-            {
-                throw new NotSupportedException("Native Int64 arithmetic operator.");
-            }
-            _il.Emit(op == Operator.Add ? OpCodes.Add :
-                op == Operator.Subtract ? OpCodes.Sub : OpCodes.Mul);
-        }
-
-        private void EmitUInt64ArithmeticOperator(Operator op)
-        {
-            if (op == Operator.Divide)
-            {
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DivideUInt64);
-                return;
-            }
-            if (op == Operator.Modulo)
-            {
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ModuloUInt64);
-                return;
-            }
-            if (op != Operator.Add && op != Operator.Subtract &&
-                op != Operator.Multiply)
-            {
-                throw new NotSupportedException("Native UInt64 arithmetic operator.");
-            }
-            _il.Emit(op == Operator.Add ? OpCodes.Add :
-                op == Operator.Subtract ? OpCodes.Sub : OpCodes.Mul);
-        }
-
-        private void EmitInt64Bitwise(Operator op, Expression left, Expression right)
-        {
-            EmitInt64Value(left);
-            EmitInt64Value(right);
-            EmitInt64BitwiseOperator(op);
-        }
-
-        private void EmitInt64BitwiseOperator(Operator op)
-        {
-            if (op == Operator.LeftShift || op == Operator.SignedRightShift ||
-                op == Operator.UnSignedRightShift)
-            {
-                _il.Emit(OpCodes.Conv_I4);
-            }
-            _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                op == Operator.BitwiseOr ? OpCodes.Or :
-                op == Operator.BitwiseXor ? OpCodes.Xor :
-                op == Operator.LeftShift ? OpCodes.Shl :
-                op == Operator.SignedRightShift ? OpCodes.Shr :
-                op == Operator.UnSignedRightShift ? OpCodes.Shr_Un :
-                throw new NotSupportedException("Native Int64 bitwise operator."));
-        }
-
-        private void EmitUInt64Bitwise(Operator op, Expression left, Expression right)
-        {
-            EmitUInt64Value(left);
-            EmitUInt64Value(right);
-            EmitUInt64BitwiseOperator(op);
-        }
-
-        private void EmitUInt64BitwiseOperator(Operator op)
-        {
-            if (op == Operator.LeftShift || op == Operator.SignedRightShift ||
-                op == Operator.UnSignedRightShift)
-            {
-                _il.Emit(OpCodes.Conv_I4);
-            }
-            _il.Emit(op == Operator.BitwiseAnd ? OpCodes.And :
-                op == Operator.BitwiseOr ? OpCodes.Or :
-                op == Operator.BitwiseXor ? OpCodes.Xor :
-                op == Operator.LeftShift ? OpCodes.Shl :
-                op == Operator.SignedRightShift || op == Operator.UnSignedRightShift
-                    ? OpCodes.Shr_Un
-                    : throw new NotSupportedException("Native UInt64 bitwise operator."));
+            else if (op == Operator.Divide)
+                _il.Emit(OpCodes.Call, unsigned ? TypedRuntimeMetadata.DivideUInt64 : TypedRuntimeMetadata.DivideInt64);
+            else if (op == Operator.Modulo)
+                _il.Emit(OpCodes.Call, unsigned ? TypedRuntimeMetadata.ModuloUInt64 : TypedRuntimeMetadata.ModuloInt64);
+            else EmitArithmeticOperator(op);
         }
 
         private void EmitStoreBoundName(BoundName binding, LocalBuilder value)
@@ -6073,6 +5657,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (contract != null)
             {
                 _il.Emit(OpCodes.Ldloc, value);
+                if (binding.IsLocal)
+                {
+                    var kind = EmitDatumBoundaryValue(contract);
+                    _il.Emit(OpCodes.Dup);
+                    ConvertToDatum(kind);
+                    _il.Emit(OpCodes.Stloc, value);
+                    ConvertBoundaryToLocal(binding.Local, kind);
+                    EmitStoreLocalFromStack(binding.Local);
+                    return;
+                }
                 EmitDatumBoundary(contract);
                 _il.Emit(OpCodes.Stloc, value);
             }
@@ -6131,14 +5725,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitStoreUpvalue(binding.Upvalue, value);
                 return;
             }
-            MarkModuleStateUse(binding);
             _il.Emit(OpCodes.Ldarg_0);
             _session.Builder.LoadStringConstant(_il, binding.Name);
             _il.Emit(OpCodes.Ldloc, value);
-            _il.Emit(OpCodes.Call, IsModuleBinding(binding)
-                ? TypedRuntimeMetadata.SetModule
-                : TypedRuntimeMetadata.SetGlobal);
-            EmitModuleCacheWrite(binding);
+            EmitScopeAccess(binding, write: true);
             _il.Emit(OpCodes.Pop);
         }
 
@@ -6233,7 +5823,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     }
                     else
                     {
-                        EmitInt32Operand(unary.Expression, truncateThroughInt64: true);
+                        EmitInt32Operand(unary.Expression);
                     }
                     _il.Emit(OpCodes.Not);
                 }
@@ -6281,7 +5871,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (FlowValueTypeFacts.IsPackedArray(arrayType) &&
                     FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(element.Index)))
                 {
-                    return EmitPackedMutation(unary, element, arrayType);
+                    return EmitPackedMutation(unary, element, arrayType, resultUsed);
                 }
                 return EmitDynamicMutation(unary);
             }
@@ -6369,16 +5959,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             return resultUsed ? StackValueKind.Number : StackValueKind.Void;
         }
 
-        private static StackValueKind GetPackedUpdateKind(FlowValueType arrayType, FlowValueType resultType)
-        {
-            if (arrayType == FlowValueType.UInt32Array && resultType == FlowValueType.UInt32) return StackValueKind.UInt32;
-            if (arrayType == FlowValueType.Int64Array && resultType == FlowValueType.Int64) return StackValueKind.Int64;
-            if (arrayType == FlowValueType.UInt64Array && resultType == FlowValueType.UInt64) return StackValueKind.UInt64;
-            return StackValueKind.Number;
-        }
-
-        private void EmitPackedUpdateTarget(GetElementExpression element, FlowValueType arrayType,
-            StackValueKind kind, out LocalBuilder receiver, out LocalBuilder index)
+        private StackValueKind EmitPackedUpdateTarget(GetElementExpression element, FlowValueType arrayType,
+            out LocalBuilder receiver, out LocalBuilder index)
         {
             receiver = DeclareLocal(TypedRuntimeMetadata.PackedArray(arrayType).Items.FieldType);
             EmitPackedArrayStorage(element.Object, arrayType);
@@ -6386,106 +5968,64 @@ namespace AuroraScript.Compiler.Backend.Emission
             index = DeclareLocal(typeof(int));
             EmitPackedIndex(element.Index);
             _il.Emit(OpCodes.Stloc, index);
-            if (kind == StackValueKind.Number)
-            {
-                EmitPackedNumericElement(receiver, index, arrayType);
-            }
-            else
-            {
-                _il.Emit(OpCodes.Ldloc, receiver);
-                _il.Emit(OpCodes.Ldloc, index);
-                _il.Emit(kind == StackValueKind.UInt32 ? OpCodes.Ldelem_U4 : OpCodes.Ldelem_I8);
-            }
+            _il.Emit(OpCodes.Ldloc, receiver);
+            _il.Emit(OpCodes.Ldloc, index);
+            return EmitPackedElementLoad(arrayType);
         }
 
-        private void EmitPackedUpdateStore(FlowValueType arrayType, StackValueKind kind,
-            LocalBuilder receiver, LocalBuilder index, LocalBuilder value)
+        private StackValueKind EmitPackedUpdateStore(FlowValueType arrayType, StackValueKind kind,
+            LocalBuilder receiver, LocalBuilder index, bool resultUsed)
         {
+            var value = DeclareLocal(GetStackClrType(kind));
+            _il.Emit(OpCodes.Stloc, value);
             _il.Emit(OpCodes.Ldloc, receiver);
             _il.Emit(OpCodes.Ldloc, index);
             _il.Emit(OpCodes.Ldloc, value);
-            if (kind == StackValueKind.Number) EmitPackedNumberStore(arrayType);
-            else _il.Emit(kind == StackValueKind.UInt32 ? OpCodes.Stelem_I4 : OpCodes.Stelem_I8);
-        }
-
-        private StackValueKind EmitPackedMutation(UnaryExpression unary,
-            GetElementExpression element, FlowValueType arrayType)
-        {
-            var kind = GetPackedUpdateKind(arrayType, _code.GetExpressionType(unary));
-            EmitPackedUpdateTarget(element, arrayType, kind, out var receiver, out var index);
-            var previous = DeclareLocal(GetStackClrType(kind));
-            _il.Emit(OpCodes.Stloc, previous);
-            var current = DeclareLocal(GetStackClrType(kind));
-            _il.Emit(OpCodes.Ldloc, previous);
-            var increment = unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement;
-            if (kind == StackValueKind.Number)
-            {
-                _il.Emit(OpCodes.Ldc_R8, increment ? 1d : -1d);
-                _il.Emit(OpCodes.Add);
-            }
-            else
-            {
-                if (kind == StackValueKind.UInt32) _il.Emit(OpCodes.Ldc_I4_1);
-                else _il.Emit(OpCodes.Ldc_I8, 1L);
-                _il.Emit(increment ? OpCodes.Add : OpCodes.Sub);
-            }
-            _il.Emit(OpCodes.Stloc, current);
-            EmitPackedUpdateStore(arrayType, kind, receiver, index, current);
-            var postfix = unary.Operator == Operator.PostIncrement || unary.Operator == Operator.PostDecrement;
-            _il.Emit(OpCodes.Ldloc, postfix ? previous : current);
+            EmitPackedElementStore(arrayType, kind);
+            if (!resultUsed) return StackValueKind.Void;
+            _il.Emit(OpCodes.Ldloc, value);
             return kind;
         }
 
-        private void EmitPackedNumberStore(FlowValueType arrayType)
+        private StackValueKind EmitPackedMutation(UnaryExpression unary,
+            GetElementExpression element, FlowValueType arrayType, bool resultUsed)
         {
-            switch (arrayType)
+            var operand = EmitPackedUpdateTarget(element, arrayType, out var receiver, out var index);
+            var postfix = unary.Operator == Operator.PostIncrement || unary.Operator == Operator.PostDecrement;
+            var increment = unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement;
+            LocalBuilder previous = null;
+            if (resultUsed && postfix)
             {
-                case FlowValueType.Float32Array:
-                    _il.Emit(OpCodes.Conv_R4);
-                    _il.Emit(OpCodes.Stelem_R4);
-                    return;
-                case FlowValueType.Float64Array:
-                    _il.Emit(OpCodes.Stelem_R8);
-                    return;
-                case FlowValueType.BooleanArray:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToBooleanNumber);
-                    _il.Emit(OpCodes.Stelem_I1);
-                    return;
-                case FlowValueType.Int8Array:
-                    _il.Emit(OpCodes.Conv_I1);
-                    _il.Emit(OpCodes.Stelem_I1);
-                    return;
-                case FlowValueType.UInt8Array:
-                    _il.Emit(OpCodes.Conv_U1);
-                    _il.Emit(OpCodes.Stelem_I1);
-                    return;
-                case FlowValueType.Int16Array:
-                    _il.Emit(OpCodes.Conv_I2);
-                    _il.Emit(OpCodes.Stelem_I2);
-                    return;
-                case FlowValueType.UInt16Array:
-                    _il.Emit(OpCodes.Conv_U2);
-                    _il.Emit(OpCodes.Stelem_I2);
-                    return;
-                case FlowValueType.UInt32Array:
-                    _il.Emit(OpCodes.Conv_U4);
-                    _il.Emit(OpCodes.Stelem_I4);
-                    return;
-                case FlowValueType.Int64Array:
-                    _il.Emit(OpCodes.Conv_I8);
-                    _il.Emit(OpCodes.Stelem_I8);
-                    return;
-                case FlowValueType.UInt64Array:
-                    _il.Emit(OpCodes.Conv_U8);
-                    _il.Emit(OpCodes.Stelem_I8);
-                    return;
-                case FlowValueType.Int32Array:
-                    _il.Emit(OpCodes.Conv_I4);
-                    _il.Emit(OpCodes.Stelem_I4);
-                    return;
-                default:
-                    throw new NotSupportedException("Unknown packed-array storage type.");
+                previous = DeclareLocal(GetStackClrType(operand));
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Stloc, previous);
             }
+            var kind = operand;
+            if (operand is StackValueKind.Int64 or StackValueKind.UInt64)
+                _il.Emit(OpCodes.Ldc_I8, 1L);
+            else if (operand is StackValueKind.Int32 or StackValueKind.UInt32)
+            {
+                // A prefix result can exceed the element width by one. Widen only
+                // when the caller observes it, then store the low bits as usual.
+                if (resultUsed && !postfix)
+                {
+                    _il.Emit(operand == StackValueKind.UInt32 ? OpCodes.Conv_U8 : OpCodes.Conv_I8);
+                    _il.Emit(OpCodes.Ldc_I8, 1L);
+                    kind = StackValueKind.NumberInt64;
+                }
+                else _il.Emit(OpCodes.Ldc_I4_1);
+            }
+            else
+            {
+                ConvertStackToNumber(operand);
+                _il.Emit(OpCodes.Ldc_R8, 1d);
+                kind = StackValueKind.Number;
+            }
+            _il.Emit(increment ? OpCodes.Add : OpCodes.Sub);
+            var result = EmitPackedUpdateStore(arrayType, kind, receiver, index, resultUsed && !postfix);
+            if (previous == null) return result;
+            _il.Emit(OpCodes.Ldloc, previous);
+            return operand;
         }
 
         private StackValueKind EmitDynamicMutation(UnaryExpression unary)
@@ -6708,16 +6248,9 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void EmitObjectReference(Expression expression)
         {
             var kind = EmitExpression(expression);
-            if (kind == StackValueKind.Object)
-            {
-                return;
-            }
-            if (kind != StackValueKind.Datum)
-            {
-                ConvertToDatum(kind);
-            }
+            if (kind == StackValueKind.Object) return;
+            ConvertToDatum(kind);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumToObject);
-            _il.Emit(OpCodes.Castclass, typeof(ScriptObject));
         }
 
         private void EmitKnownNullEffects(Expression expression)
@@ -6833,7 +6366,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var binding = _code.GetName(name);
                 if (binding.IsLocal && GetLocalStackKind(binding.Local) == StackValueKind.Number)
                     return _code.GetExpressionType(name) == FlowValueType.Int32 &&
-                        _integerReadLocals[binding.Local.Value] != null;
+                        _integerReadLocals?[binding.Local.Value] != null;
             }
             if (_code.GetExpressionType(expression) != FlowValueType.Number) return true;
             if (!_code.IsExactIntegerNumber(expression)) return false;
@@ -7003,16 +6536,16 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (TryEmitSavedOperand(expression, out var savedKind))
             {
-                ConvertStackToInt32(savedKind, truncateThroughInt64: false);
+                ConvertStackToInt32(savedKind);
                 return;
             }
             if (TryEmitCachedNumber(expression) || TryEmitAddAsNumber(expression))
             {
-                ConvertStackToInt32(StackValueKind.Number, truncateThroughInt64: false);
+                ConvertStackToInt32(StackValueKind.Number);
                 return;
             }
             var kind = EmitExpression(expression);
-            ConvertStackToInt32(kind, truncateThroughInt64: false);
+            ConvertStackToInt32(kind);
         }
 
         private bool TryEmitInt32AdditiveCoercion(Expression expression)
@@ -7160,41 +6693,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private void ConvertStackToInt32(StackValueKind kind, bool truncateThroughInt64)
+        private void ConvertStackToInt32(StackValueKind kind)
         {
-            switch (kind)
-            {
-                case StackValueKind.Int32:
-                case StackValueKind.UInt32:
-                    return;
-                case StackValueKind.Int64:
-                case StackValueKind.UInt64:
-                    _il.Emit(OpCodes.Conv_I4);
-                    return;
-                case StackValueKind.Boolean:
-                    return;
-                case StackValueKind.NumberInt64:
-                    // Number-to-index/shift conversion must not wrap an invalid
-                    // wide value into an apparently valid int32 index.
-                    if (!truncateThroughInt64) _il.Emit(OpCodes.Conv_R8);
-                    _il.Emit(OpCodes.Conv_I4);
-                    return;
-                case StackValueKind.Number:
-                    if (truncateThroughInt64) _il.Emit(OpCodes.Conv_I8);
-                    _il.Emit(OpCodes.Conv_I4);
-                    return;
-                case StackValueKind.Datum:
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToArithmeticNumber);
-                    if (truncateThroughInt64) _il.Emit(OpCodes.Conv_I8);
-                    _il.Emit(OpCodes.Conv_I4);
-                    return;
-                default:
-                    ConvertToDatum(kind);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ToArithmeticNumber);
-                    if (truncateThroughInt64) _il.Emit(OpCodes.Conv_I8);
-                    _il.Emit(OpCodes.Conv_I4);
-                    return;
-            }
+            if (kind is StackValueKind.Int32 or StackValueKind.UInt32 or StackValueKind.Boolean) return;
+            // Index conversion must never wrap a wide Number into a valid index.
+            if (kind is not (StackValueKind.Int64 or StackValueKind.UInt64)) ConvertStackToNumber(kind);
+            _il.Emit(OpCodes.Conv_I4);
         }
 
         private void EmitLocation(AstNode node)
@@ -7408,33 +6912,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             _localCount++;
             return _il.DeclareLocal(type);
-        }
-
-        private static bool IsComparison(Operator op)
-        {
-            return op == Operator.Equal || op == Operator.NotEqual ||
-                op == Operator.LessThan || op == Operator.LessThanOrEqual ||
-                op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual;
-        }
-
-        private static bool IsArithmetic(Operator op)
-        {
-            return op == Operator.Add || op == Operator.Subtract ||
-                op == Operator.Multiply || op == Operator.Divide ||
-                op == Operator.Modulo;
-        }
-
-        private static bool IsRelationalComparison(Operator op)
-        {
-            return op == Operator.LessThan || op == Operator.LessThanOrEqual ||
-                op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual;
-        }
-
-        private static bool IsBitwise(Operator op)
-        {
-            return op == Operator.BitwiseAnd || op == Operator.BitwiseOr ||
-                op == Operator.BitwiseXor || op == Operator.LeftShift ||
-                op == Operator.SignedRightShift || op == Operator.UnSignedRightShift;
         }
 
         private static bool TryGetStaticPropertyName(Expression expression, out string name)
@@ -7729,21 +7206,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             private readonly ModulePlan _module;
             private readonly TypedFunctionCode _code;
             private readonly PreparedDirectMethod[] _directMethods;
-            private readonly int[] _numeric;
-            private readonly bool[] _boolean;
+            public readonly int[] NumericUses;
+            public readonly bool[] BooleanUses;
 
-            public ParameterCacheCollector(
-                ModulePlan module,
-                TypedFunctionCode code,
-                PreparedDirectMethod[] directMethods,
-                int[] numeric,
-                bool[] boolean)
+            public ParameterCacheCollector(ModulePlan module, TypedFunctionCode code, PreparedDirectMethod[] directMethods)
             {
                 _module = module;
                 _code = code;
                 _directMethods = directMethods;
-                _numeric = numeric;
-                _boolean = boolean;
+                NumericUses = new int[code.LocalTypes.Length];
+                BooleanUses = new bool[code.LocalTypes.Length];
             }
 
             public void Visit(AstNode node)
@@ -7751,8 +7223,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (node == null || node is FunctionDeclaration || node is LambdaExpression) return;
                 if (node is BinaryExpression binary)
                 {
-                    if (IsRelationalComparison(binary.Operator) ||
-                        IsNumericShadowOperator(binary.Operator))
+                    if (FlowValueTypeFacts.IsRelationalComparison(binary.Operator) ||
+                        FlowValueTypeFacts.IsCoercingArithmetic(binary.Operator))
                     {
                         MarkNumeric(binary.Left);
                         MarkNumeric(binary.Right);
@@ -7837,60 +7309,29 @@ namespace AuroraScript.Compiler.Backend.Emission
                 AstTraversal.VisitChildren(node, ref visitor);
             }
 
-            private static bool IsNumericShadowOperator(Operator op)
-            {
-                return op == Operator.Subtract || op == Operator.Multiply ||
-                    op == Operator.Divide || op == Operator.Modulo;
-            }
-
-            private static bool IsRelationalComparison(Operator op)
-            {
-                return op == Operator.LessThan ||
-                    op == Operator.LessThanOrEqual ||
-                    op == Operator.GreaterThan ||
-                    op == Operator.GreaterThanOrEqual;
-            }
-
             private void MarkNumeric(Expression expression)
             {
                 if (expression is not NameExpression name) return;
                 var binding = _code.GetName(name);
                 if (!binding.IsLocal ||
-                    (uint)binding.Local.Value >= (uint)_numeric.Length)
+                    (uint)binding.Local.Value >= (uint)NumericUses.Length)
                 {
                     return;
                 }
-                _numeric[binding.Local.Value]++;
+                NumericUses[binding.Local.Value]++;
             }
 
             private void MarkBoolean(Expression expression)
             {
-                if (expression is UnaryExpression unary &&
-                    unary.Operator == Operator.LogicalNot)
-                {
-                    MarkBoolean(unary.Expression);
-                    return;
-                }
-                if (expression is BinaryExpression binary &&
-                    (binary.Operator == Operator.LogicalAnd ||
-                        binary.Operator == Operator.LogicalOr))
-                {
-                    MarkBoolean(binary.Left);
-                    MarkBoolean(binary.Right);
-                    return;
-                }
-                Mark(expression, _boolean);
-            }
-
-            private void Mark(Expression expression, bool[] result)
-            {
+                // Visit already marks every logical left operand and each ! operand.
+                // Follow only the final value here, so long chains are linear.
+                while (expression is BinaryExpression binary &&
+                    (binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr))
+                    expression = binary.Right;
                 if (expression is not NameExpression name) return;
                 var binding = _code.GetName(name);
-                if (!binding.IsLocal || (uint)binding.Local.Value >= (uint)result.Length) return;
-                if (_code.Function.LocalSlots[binding.Local.Value].IsParameter)
-                {
-                    result[binding.Local.Value] = true;
-                }
+                if (binding.IsLocal && _code.Function.LocalSlots[binding.Local.Value].IsParameter)
+                    BooleanUses[binding.Local.Value] = true;
             }
 
             private readonly struct ChildVisitor : IAstChildVisitor
@@ -8121,7 +7562,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         return true;
                     case NewExpression @new:
                         if (FlowValueTypeFacts.IsPackedArray(code.GetExpressionType(@new)) &&
-                            !HasSpread(@new.Expression.Arguments) &&
+                            !@new.Expression.HasSpread &&
                             @new.Expression.Arguments.Count <= 1)
                         {
                             return @new.Expression.Arguments.Count == 0 ||
@@ -8225,13 +7666,8 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             private static bool GetDynamicBinaryOrComparisonSupported(Operator op)
             {
-                return op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply ||
-                    op == Operator.Divide || op == Operator.Modulo || op == Operator.Equal ||
-                    op == Operator.NotEqual || op == Operator.LessThan || op == Operator.LessThanOrEqual ||
-                    op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual ||
-                    op == Operator.BitwiseAnd || op == Operator.BitwiseOr || op == Operator.BitwiseXor ||
-                    op == Operator.LeftShift || op == Operator.SignedRightShift ||
-                    op == Operator.UnSignedRightShift || op == Operator.LogicalAnd || op == Operator.LogicalOr;
+                return FlowValueTypeFacts.IsArithmetic(op) || FlowValueTypeFacts.IsComparison(op) ||
+                    FlowValueTypeFacts.IsBitwise(op) || op == Operator.LogicalAnd || op == Operator.LogicalOr;
             }
         }
 

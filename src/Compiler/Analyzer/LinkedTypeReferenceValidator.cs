@@ -1,5 +1,6 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Core;
@@ -72,6 +73,16 @@ namespace AuroraScript.Compiler.Analyzer
             {
                 ValidateReference(node.Parameters[i].DeclaredType);
             }
+        }
+
+        protected override void VisitVarDeclaration(VariableDeclaration node)
+        {
+            ValidateReference(node.DeclaredType);
+            if (node.DeclaredType != null && node.Initializer == null && !node.IsDeclare &&
+                node.Parent is not ForInStatement)
+                throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
+                    "A typed variable requires an initializer.");
+            base.VisitVarDeclaration(node);
         }
 
         protected override void VisitCheckExpression(CheckExpression node)

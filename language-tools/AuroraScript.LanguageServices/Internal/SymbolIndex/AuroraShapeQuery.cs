@@ -516,6 +516,11 @@ internal static class AuroraShapeQuery
 
         switch (node)
         {
+            case VariableDeclaration { DeclaredType: { } type } typed when typed.Name?.Value == identifier:
+                found = type;
+                resolveModule = useModule;
+                resolvePath = usePath ?? string.Empty;
+                return;
             case VariableDeclaration variable
                 when variable.Name != null &&
                     StringComparer.Ordinal.Equals(variable.Name.Value, identifier) &&

@@ -7,7 +7,8 @@ namespace AuroraScript.Runtime.Types
     /// Represents an enumerator used for iterating over various collection types within AuroraScript.
     /// Supports iteration over <see cref="ScriptArray"/>, <see cref="ScriptDatum"/> arrays, and strings.
     /// </summary>
-    public sealed class ScriptEnumerator : ScriptObject
+    /// <remarks>Each loop owns its position. Pass by reference when advancing a caller's enumerator.</remarks>
+    public struct ScriptEnumerator
     {
         private enum IteratorKind
         {
@@ -77,7 +78,7 @@ namespace AuroraScript.Runtime.Types
         }
 
         /// <summary> Returns the current element without advancing the enumerator. </summary>
-        public ScriptDatum Value()
+        public readonly ScriptDatum Value()
         {
             return _kind switch
             {
@@ -105,7 +106,7 @@ namespace AuroraScript.Runtime.Types
         }
 
         /// <summary> Checks if there are more elements to iterate over. </summary>
-        public bool HasValue()
+        public readonly bool HasValue()
         {
             return _index < _length;
         }

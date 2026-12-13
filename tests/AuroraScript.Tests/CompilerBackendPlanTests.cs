@@ -30,6 +30,63 @@ namespace AuroraScript.Tests;
 
 public sealed class CompilerBackendPlanTests
 {
+    [Fact]
+    public void ModuleNumberIsAPredictionAndDoesNotNarrowTheReturnContract()
+    {
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
+        var module = Parse("""
+            @module(TEST);
+            var rate = 1;
+            export func setRate(value) { rate = value; }
+            export func read() { return rate + 1; }
+            """, Path.GetTempPath());
+        var plan = Assert.Single(new BackendCompiler(new DynamicBuilder(options), options)
+            .CreateModulePlans([module]).Modules);
+        var read = plan.Functions.Single(f => f.Name == "read");
+        var code = TypedModuleCode.Build(plan).GetGeneric(read.Id);
+        var name = Assert.Single(code.Expressions.Entries.Keys.OfType<NameExpression>());
+        Assert.Equal(FlowValueType.Number, code.Prediction?.GetExpressionType(name));
+        Assert.Equal(FlowValueType.Dynamic, code.GetExpressionType(name));
+        Assert.Equal(FlowValueType.Dynamic, code.ReturnType);
+        Assert.False(code.TryGetIntegerRange(name, out _));
+    }
+
+    [Theory]
+    [InlineData("var", "var", false)]
+    [InlineData("const", "const", false)]
+    [InlineData("var", "var", true)]
+    [InlineData("const", "const", true)]
+    public void ModuleArrayChecksRefineTheAliasButNotItsElements(string moduleKind, string localKind, bool check)
+    {
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic)
+            .WithOptimization(o => o.ModuleConstInlining = true);
+        var module = Parse($$"""
+            @module(TEST);
+            {{moduleKind}} _testCases = [];
+            export func main() {
+                {{localKind}} cases = _testCases {{(check ? "as Array" : "")}};
+                console.log(cases);
+                for (var _case in cases) {
+                    console.log("start Test Case", _case.name);
+                    _case.method();
+                }
+            }
+            """, Path.GetTempPath());
+        var plan = Assert.Single(new BackendCompiler(new DynamicBuilder(options), options)
+            .CreateModulePlans([module]).Modules);
+        var main = Assert.Single(plan.Functions);
+        var code = TypedModuleCode.Build(plan).GetGeneric(main.Id);
+        var source = code.Expressions.Entries.Keys.OfType<NameExpression>().Single(x => x.Identifier.Value == "_testCases");
+        Assert.Equal(FlowValueType.Dynamic, code.GetExpressionType(source));
+        Assert.Null(code.GetNativeObjectType(source));
+        var cases = main.LocalSlots.Single(x => x.Name == "cases").Id;
+        Assert.Equal(check ? FlowValueType.Object : FlowValueType.Dynamic, code.GetLocalType(cases));
+        Assert.Equal(check ? typeof(ScriptArray) : null, code.GetLocalNativeObjectType(cases)?.ClrType);
+        var element = main.LocalSlots.Single(x => x.Name == "_case").Id;
+        Assert.Equal(FlowValueType.Dynamic, code.GetLocalType(element));
+        Assert.Null(code.GetLocalNativeObjectType(element));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(20)]
@@ -98,6 +155,28 @@ public sealed class CompilerBackendPlanTests
         Assert.Equal(FlowValueType.Number, code.Prediction.Value.GetExpressionType(addition.Left));
         Assert.Equal(FlowValueType.Number, code.Prediction.Value.GetExpressionType(addition));
         Assert.All(plan.Functions, candidate => Assert.False(candidate.IsDirectCallCandidate));
+    }
+
+    [Fact]
+    public void NativeDatumEntrySharesBodyFactsAndPreservesTheDeclaredReturn()
+    {
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
+        var module = Parse("""
+            @module(TEST);
+            native func integer() Number { return 7; }
+            native func relay() Number { return integer(); }
+            """, Path.GetTempPath());
+        var plan = Assert.Single(new BackendCompiler(new DynamicBuilder(options), options)
+            .CreateModulePlans([module]).Modules);
+        var code = TypedModuleCode.Build(plan);
+        foreach (var function in plan.Functions)
+        {
+            var generic = code.GetGeneric(function.Id);
+            var direct = code.GetDirect(function.Id);
+            Assert.Same(direct.Expressions, generic.Expressions);
+            Assert.Equal(FlowValueType.Int32, direct.ReturnType);
+            Assert.Equal(FlowValueType.Number, generic.ReturnType);
+        }
     }
 
     [Fact]
@@ -384,6 +463,33 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
+    public void LongNativeForwardingChainsReachTheSameContractInBothOrders()
+    {
+        const int depth = 128;
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
+        foreach (var reversed in new[] { false, true })
+        {
+            var script = new System.Text.StringBuilder("@module(TEST); ");
+            for (int i = 0; i <= depth; i++)
+            {
+                var index = reversed ? depth - i : i;
+                var value = index == depth ? "x * 2" : $"step{index + 1}(x)";
+                script.Append($"native func step{index}(x) Number {{ return {value}; }} ");
+            }
+            script.Append("export func run(x) { return step0(x); }");
+            var module = Parse(script.ToString(), Path.GetTempPath());
+            var plan = Assert.Single(new BackendCompiler(new DynamicBuilder(options), options)
+                .CreateModulePlans([module]).Modules);
+            var code = TypedModuleCode.Build(plan);
+            foreach (var function in plan.Functions.Where(f => f.IsNativeDeclared))
+            {
+                Assert.Equal(NativeCoercionKind.ArithmeticNumber, Assert.Single(code.GetDirectParameters(function.Id)).Coercion);
+                Assert.Equal(FlowValueType.Number, code.GetDirect(function.Id).ReturnType);
+            }
+        }
+    }
+
+    [Fact]
     public void ParameterDemandsPropagateAcrossMultipleRoundsAndMixedUsesPreventCoercion()
     {
         var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
@@ -409,7 +515,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void InitializerOnlyAndConflictingArgumentEvidenceChooseDifferentNativeSignatures()
+    public void InitializerOnlyAndConflictingSamplesKeepWeakBitwiseParametersDynamic()
     {
         var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
         var module = Parse("""
@@ -424,7 +530,7 @@ public sealed class CompilerBackendPlanTests
         var plan = Assert.Single(session.Modules);
         var code = TypedModuleCode.Build(plan);
         var numeric = plan.Functions.Single(f => f.Name == "numeric");
-        Assert.True(Assert.Single(code.GetDirectParameters(numeric.Id)).IsInt32Coercion);
+        Assert.Equal(FlowValueType.Dynamic, Assert.Single(code.GetDirectParameters(numeric.Id)).Type);
         var mixed = plan.Functions.Single(f => f.Name == "mixed");
         Assert.Equal(FlowValueType.Dynamic, Assert.Single(code.GetDirectParameters(mixed.Id)).Type);
     }
@@ -502,12 +608,13 @@ public sealed class CompilerBackendPlanTests
             """
             @module(TEST);
             native func mix(Number left, Number right) Number {
-                return (left + right) | 0;
+                return ((left | 0) + (right | 0)) | 0;
             }
             export native func run(String text) Number {
                 var seed = 0x9E3779B9;
                 var shift = 7;
-                var copy = seed;
+                var intermediate = seed;
+                var copy = intermediate;
                 var total = text.length;
                 var values = new Int32Array(32);
                 for (var i = 0; i < total; i++) {
@@ -536,6 +643,7 @@ public sealed class CompilerBackendPlanTests
         // A literal wider than Int32 still narrows when every use truncates,
         // and the plain copy inherits that instead of pinning a wider storage.
         Assert.Equal(FlowValueType.Int32, LocalType("seed"));
+        Assert.Equal(FlowValueType.Int32, LocalType("intermediate"));
         Assert.Equal(FlowValueType.Int32, LocalType("copy"));
         Assert.Equal(FlowValueType.Int32, LocalType("shift"));
         Assert.Equal(FlowValueType.Int32, LocalType("total"));

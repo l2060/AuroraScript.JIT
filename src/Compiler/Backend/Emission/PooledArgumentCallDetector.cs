@@ -57,7 +57,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
                 if (node is NewExpression { Expression: FunctionCallExpression constructor } @new &&
                     (_constructorUsesBuffer?.Invoke(@new) ??
-                        (constructor.Arguments.Count > 2 || HasSpread(constructor))))
+                        (constructor.Arguments.Count > 2 || constructor.HasSpread)))
                 {
                     Found = true;
                     return;
@@ -66,22 +66,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (node is FunctionCallExpression call &&
                     node.Parent is not NewExpression &&
                     (_callUsesBuffer?.Invoke(call) ??
-                        (call.Arguments.Count > 7 || HasSpread(call))))
+                        (call.Arguments.Count > 7 || call.HasSpread)))
                 {
                     Found = true;
                     return;
                 }
 
                 AstTraversal.VisitChildren(node, ref this);
-            }
-
-            private static bool HasSpread(FunctionCallExpression call)
-            {
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    if (call.Arguments[i] is SpreadExpression) return true;
-                }
-                return false;
             }
         }
     }

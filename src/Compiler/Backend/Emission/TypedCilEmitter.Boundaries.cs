@@ -129,7 +129,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (target == null && operand is NameExpression moduleName &&
                 _code.GetName(moduleName).ModuleSymbol is var symbol && symbol.IsValid)
                 _module.TryGetFunction(_session.CompileSession.Symbols[symbol].Declaration, out target);
-            if (target == null || target.IsReassigned || HasSpread(call.Arguments)) return;
+            if (target == null || target.IsReassigned || call.HasSpread) return;
             var fixedCount = target.Declaration.Parameters.Count - (target.HasRestParameter ? 1 : 0);
             for (var i = 0; i < Math.Min(call.Arguments.Count, fixedCount); i++)
                 ValidateBoundary(call.Arguments[i], target.Declaration.Parameters[i].DeclaredType);
@@ -225,15 +225,19 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         // Only the final operation crosses an int32 contract. Do not push checked
         // arithmetic into a Number expression: an intermediate overflow may cancel.
-        private bool TryEmitInt32BoundaryArithmetic(Expression value)
+        private void EmitCheckedInt32(Expression value)
         {
+            // A compound assignment must perform its own store before this
+            // consumer checks the result, even if the check throws.
             while (value is GroupExpression group && group.Expressions.Count == 1) value = group.Expression;
-            var (left, right, op) = value switch
-            {
-                BinaryExpression binary => (binary.Left, binary.Right, binary.Operator),
-                CompoundExpression compound => (compound.Left, compound.Right, compound.Operator.SimplerOperator),
-                _ => (null, null, null)
-            };
+            if (value is BinaryExpression binary &&
+                TryEmitCheckedAddSubtract(binary.Operator, binary.Left, binary.Right)) return;
+            EmitNumber(value);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
+        }
+
+        private bool TryEmitCheckedAddSubtract(Operator op, Expression left, Expression right)
+        {
             if ((op != Operator.Add && op != Operator.Subtract) ||
                 _code.GetExpressionType(left) != FlowValueType.Int32 ||
                 _code.GetExpressionType(right) != FlowValueType.Int32) return false;
@@ -252,7 +256,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             switch (_code.GetLocalType(slot))
             {
-                case FlowValueType.Int32: ConvertStackToInt32(kind, false); break;
+                case FlowValueType.Int32: ConvertStackToInt32(kind); break;
                 case FlowValueType.UInt32: ConvertStackToUInt32(kind); break;
                 case FlowValueType.Int64: ConvertStackToInt64(kind); break;
                 case FlowValueType.UInt64: ConvertStackToUInt64(kind); break;
@@ -290,40 +294,48 @@ namespace AuroraScript.Compiler.Backend.Emission
             ValidateBoundary(expression, contract);
             var expected = FlowValueTypeFacts.FromCheckedTypeName(contract.Name);
             var right = _code.GetExpressionType(expression.Right);
-            if (binding.IsLocal && !TryGetCapturedIndex(binding.Local, out _) &&
-                expected is FlowValueType.Number or FlowValueType.Int32 &&
-                _code.GetLocalType(binding.Local) == FlowValueType.Int32 &&
-                IsBitwise(expression.Operator.SimplerOperator) &&
-                expression.Operator.SimplerOperator != Operator.UnSignedRightShift &&
-                FlowValueTypeFacts.IsNumberCompatible(right)) return false;
-            if (binding.IsLocal && !TryGetCapturedIndex(binding.Local, out _) &&
-                expected is FlowValueType.Int64 or FlowValueType.UInt64 && right == expected)
+            var direct = binding.IsLocal && _code.GetLocalType(binding.Local) == expected &&
+                !TryGetCapturedIndex(binding.Local, out _);
+            if (direct && expected is FlowValueType.Int64 or FlowValueType.UInt64 && right == expected)
                 return false;
-            if (binding.IsLocal && !TryGetCapturedIndex(binding.Local, out _) &&
-                FlowValueTypeFacts.IsNumberCompatible(right) &&
+            if ((direct || IsModuleBinding(binding)) && FlowValueTypeFacts.IsNumberCompatible(right) &&
                 expected is FlowValueType.Number or FlowValueType.Int32 or FlowValueType.UInt32)
             {
-                if (expected == FlowValueType.Int32 && TryEmitInt32BoundaryArithmetic(expression))
+                if (!direct)
                 {
+                    _il.Emit(OpCodes.Ldarg_0);
+                    _session.Builder.LoadStringConstant(_il, binding.Name);
+                }
+                if (expected == FlowValueType.Int32 &&
+                    TryEmitCheckedAddSubtract(expression.Operator.SimplerOperator, expression.Left, expression.Right))
                     kind = StackValueKind.Int32;
+                else
+                {
+                    EmitNumericBinary(expression.Operator.SimplerOperator, expression.Left, expression.Right);
+                    kind = StackValueKind.Number;
+                    if (expected == FlowValueType.Int32)
+                    {
+                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
+                        kind = StackValueKind.Int32;
+                    }
+                    else if (expected == FlowValueType.UInt32)
+                    {
+                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckUInt32Number);
+                        kind = StackValueKind.UInt32;
+                    }
+                }
+                if (direct)
+                {
                     _il.Emit(OpCodes.Dup);
-                    EmitStoreLocalFromStack(binding.Local);
-                    return true;
+                    if (expected == FlowValueType.Number) EmitStoreNumberLocal(binding.Local, kind);
+                    else EmitStoreLocalFromStack(binding.Local);
                 }
-                EmitNumericBinary(expression.Operator.SimplerOperator, expression.Left, expression.Right);
-                kind = StackValueKind.Number;
-                if (expected == FlowValueType.Int32)
+                else
                 {
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
-                    kind = StackValueKind.Int32;
+                    ConvertToDatum(kind);
+                    EmitScopeAccess(binding, write: true);
+                    kind = StackValueKind.Datum;
                 }
-                else if (expected == FlowValueType.UInt32)
-                {
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckUInt32Number);
-                    kind = StackValueKind.UInt32;
-                }
-                _il.Emit(OpCodes.Dup);
-                EmitStoreLocalFromStack(binding.Local);
                 return true;
             }
             var result = DeclareLocal(typeof(ScriptDatum));

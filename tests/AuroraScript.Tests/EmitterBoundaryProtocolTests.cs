@@ -24,6 +24,8 @@ public sealed class EmitterBoundaryProtocolTests
         Assert.True(TypedRuntimeMetadata.GetEnumerator.IsStatic);
         Assert.Equal(typeof(IterationOps), TypedRuntimeMetadata.MoveNext.DeclaringType);
         Assert.True(TypedRuntimeMetadata.MoveNext.IsStatic);
+        Assert.True(typeof(ScriptEnumerator).IsValueType);
+        Assert.Equal(typeof(ScriptEnumerator).MakeByRefType(), TypedRuntimeMetadata.MoveNext.GetParameters()[0].ParameterType);
         Assert.Equal(typeof(ScriptContext), TypedRuntimeMetadata.EnterModuleFrame.DeclaringType);
         Assert.Equal(typeof(ScriptContext), TypedRuntimeMetadata.LeaveFrame.DeclaringType);
         Assert.False(TypedRuntimeMetadata.EnterModuleFrame.IsStatic);
@@ -38,6 +40,36 @@ public sealed class EmitterBoundaryProtocolTests
         Assert.NotNull(typeof(IterationOps).GetMethod(nameof(IterationOps.MoveNext)));
         Assert.NotNull(typeof(CallFrameOps).GetMethod(nameof(CallFrameOps.EnterModule)));
         Assert.NotNull(typeof(CallFrameOps).GetMethod(nameof(CallFrameOps.Leave)));
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task NestedForInUsesIndependentPositionsAndEvaluatesEachSourceOnce(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            export func run(values) {
+                var pairs = [];
+                for (var outer in values) {
+                    for (var inner in values) {
+                        if (inner == outer) continue;
+                        pairs.push(outer * 10 + inner);
+                    }
+                }
+                return pairs;
+            }
+            """, mode);
+        using var scope = domain;
+        var values = new CustomEnumerable();
+        ScriptAssert.Equal(new object[] { 12, 13, 14, 15, 21, 23, 24, 25, 31, 32, 34, 35,
+            41, 42, 43, 45, 51, 52, 53, 54 },
+            TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(values)]));
+        Assert.Equal(6, values.Calls);
     }
 
     [Fact]

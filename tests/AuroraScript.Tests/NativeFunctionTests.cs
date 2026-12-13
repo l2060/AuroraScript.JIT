@@ -20,6 +20,48 @@ public sealed class NativeFunctionTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
+    public async Task ReferenceDefaultsAcceptNullAcrossCallBoundaries(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("worker.as", """
+            export native func empty(Array items = null, String label = null,
+                                     Int32Array packed = null, Object options = null) Boolean {
+                return items == null && label == null && packed == null && options == null;
+            }
+            export native func fallback(String text = 'default') String { return text; }
+            export native func textDefault(String text = null) String { return text; }
+            export native func arrayDefault(Array values = null) Boolean { return values == null; }
+            export func local() { return empty(); }
+            """);
+        workspace.WriteSource("main.as", """
+            @module(TEST);
+            import worker from './worker';
+            export func run() {
+                var alias = worker.empty;
+                return [worker.local(), worker.empty(), alias(), worker.empty(null, null, null, null),
+                        worker.empty([]), worker.fallback(), worker.fallback(null)];
+            }
+            """);
+        var engine = workspace.CreateEngine(mode, assemblyOut: mode == CompilationMode.Persistence
+            ? Path.Combine(workspace.Root, "test-output.dll") : null);
+        await engine.BuildAsync(["main.as"]);
+        using var domain = engine.CreateDomain();
+        ScriptAssert.Equal(new object?[] { true, true, true, true, false, "default", null },
+            TestWorkspace.Execute(domain, "run"));
+        using var block = engine.CompileBlock("""
+            import worker from './worker';
+            return [worker.fallback(), worker.fallback(null), worker.textDefault(), worker.arrayDefault(),
+                    worker.textDefault(null as String), worker.arrayDefault(null as Array)];
+            """, new CompileBlockOptions { Domain = domain });
+        ScriptAssert.Equal(new object?[] { "default", null, null, true, null, true }, block.Invoke(Array.Empty<ScriptDatum>()));
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
     public async Task ExportedNativeFunctionUsesDatumShell(
         CompilationMode mode)
     {
@@ -537,6 +579,13 @@ public sealed class NativeFunctionTests
             "default type 'String' does not match declared type 'Number'",
             mismatchedDefault.Message,
             StringComparison.Ordinal);
+
+        foreach (var type in new[] { "Boolean", "Number", "int32", "uint32", "int64", "uint64" })
+        {
+            var nullDefault = await Assert.ThrowsAsync<AuroraCompilationException>(
+                () => workspace.CompileModuleAsync($"native func value({type} x = null) void {{ }}"));
+            Assert.Contains($"default type 'Null' does not match declared type '{type}'", nullDefault.Message);
+        }
 
         var nonTrailingDefault = await Assert.ThrowsAsync<AuroraCompilationException>(
             () => workspace.CompileModuleAsync(

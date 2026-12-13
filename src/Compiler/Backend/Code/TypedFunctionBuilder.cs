@@ -18,72 +18,11 @@ namespace AuroraScript.Compiler.Backend.Code
 {
     internal static partial class TypedFunctionBuilder
     {
-        // (n - n % d) / d is exact truncating integer division for an exact integer n
-        // and a positive integer d. Restrict n to a name: repeated reads must
-        // not invoke getters or evaluate other side effects.
-        internal static bool TryGetExactIntegerQuotient(Expression expression,
-            out NameExpression value, out int divisor)
+        private static Expression UnwrapGroups(Expression expression)
         {
-            value = null;
-            divisor = 0;
-            static Expression Unwrap(Expression node)
-            {
-                while (node is GroupExpression group && group.Expressions.Count == 1) node = group.Expression;
-                return node;
-            }
-            if (Unwrap(expression) is not BinaryExpression divide || divide.Operator != Operator.Divide ||
-                Unwrap(divide.Right) is not LiteralExpression { Token: NumberToken denominator } ||
-                !TypeCheckOps.IsInt32(denominator.NumberValue) || denominator.NumberValue <= 0 ||
-                Unwrap(divide.Left) is not BinaryExpression subtract || subtract.Operator != Operator.Subtract ||
-                Unwrap(subtract.Left) is not NameExpression name ||
-                Unwrap(subtract.Right) is not BinaryExpression remainder || remainder.Operator != Operator.Modulo ||
-                Unwrap(remainder.Left) is not NameExpression repeated || name.Identifier.Value != repeated.Identifier.Value ||
-                Unwrap(remainder.Right) is not LiteralExpression { Token: NumberToken modulo } ||
-                modulo.NumberValue != denominator.NumberValue ||
-                denominator.Suffix is NumericLiteralSuffix.Int64 or NumericLiteralSuffix.UInt64 ||
-                modulo.Suffix is NumericLiteralSuffix.Int64 or NumericLiteralSuffix.UInt64)
-                return false;
-            value = name;
-            divisor = (int)denominator.NumberValue;
-            return true;
-        }
-
-        internal static FlowValueType GetGuardedBinaryType(BinaryExpression expression,
-            Func<Expression, FlowValueType> getType)
-        {
-            return TypeAnalyzer.AnalyzeBinary(null, expression.Operator,
-                expression.Left, expression.Right, getType(expression.Left), getType(expression.Right));
-        }
-
-        private static Fallthrough GetFallthrough(Statement statement)
-        {
-            switch (statement)
-            {
-                case ReturnStatement or ThrowStatement or BreakStatement or ContinueStatement:
-                    return Fallthrough.Never;
-                case BlockStatement block:
-                    var result = Fallthrough.Normal;
-                    foreach (var child in block.Statements)
-                    {
-                        var next = GetFallthrough(child);
-                        if (next == Fallthrough.Never) return next;
-                        if (next == Fallthrough.AfterImplicitCatch) result = next;
-                    }
-                    return result;
-                case IfStatement conditional:
-                    return Either(GetFallthrough(conditional.Body), GetFallthrough(conditional.Else));
-                case TryStatement guarded:
-                    var final = GetFallthrough(guarded.FinallyBody);
-                    if (final == Fallthrough.Never) return final;
-                    var handler = guarded.CatchBody == null
-                        ? Fallthrough.AfterImplicitCatch : GetFallthrough(guarded.CatchBody);
-                    var guardedExit = Either(GetFallthrough(guarded.Body), handler);
-                    return guardedExit < final ? guardedExit : final;
-                default:
-                    return Fallthrough.Normal;
-            }
-
-            static Fallthrough Either(Fallthrough left, Fallthrough right) => left > right ? left : right;
+            while (expression is GroupExpression { Expressions.Count: 1 } group)
+                expression = group.Expression;
+            return expression;
         }
 
         private static bool IsMutation(Operator op)
@@ -94,6 +33,7 @@ namespace AuroraScript.Compiler.Backend.Code
 
         internal readonly struct LocalDefinition(AstNode write)
         {
+            public AstNode Write => write;
             public bool IsMutation => write is UnaryExpression;
             public Expression Value => write switch
             {
@@ -113,6 +53,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 IReadOnlyList<ReturnStatement> returns,
                 IReadOnlyList<FunctionCallExpression> calls,
                 int bodyCallStart,
+                int expressionCount,
                 DirectParameterInference parameters)
             {
                 Module = module;
@@ -122,9 +63,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 Returns = returns;
                 Calls = calls;
                 BodyCallStart = bodyCallStart;
+                ExpressionCount = expressionCount;
                 Parameters = parameters;
+                LocalDefinitions = new FunctionLocalDefinitions(this);
                 HasDirectFunctionReference = function.DirectLambdaCalls != null;
-                function.BodyFallthrough = GetFallthrough(function.Declaration?.Body as Statement);
                 foreach (var binding in names.Values)
                 {
                     HasDirectFunctionReference |= binding.DirectFunction.IsValid;
@@ -139,10 +81,11 @@ namespace AuroraScript.Compiler.Backend.Code
             public IReadOnlyList<ReturnStatement> Returns { get; }
             public IReadOnlyList<FunctionCallExpression> Calls { get; }
             public int BodyCallStart { get; }
+            public int ExpressionCount { get; }
             public DirectParameterInference Parameters { get; }
             public bool HasDirectFunctionReference { get; }
             public bool HasUpvalueReference { get; }
-            public bool TryGetDirectCallee(FunctionCallExpression call, out FunctionId id, out bool scalarLambda)
+            public bool TryGetCallee(FunctionCallExpression call, out FunctionId id, out bool scalarLambda)
             {
                 if (Function.DirectLambdaCalls?.TryGetValue(call, out var lambda) == true)
                 {
@@ -156,8 +99,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 return id.IsValid;
             }
 
-            public FunctionLocalDefinitions LocalDefinitions { get; set; }
-            public bool[] UnobservedInitialNulls { get; set; }
+            public FunctionLocalDefinitions LocalDefinitions { get; }
         }
 
         public static TypedFunctionCode Build(
@@ -235,6 +177,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 binder.Returns ?? (IReadOnlyList<ReturnStatement>)Array.Empty<ReturnStatement>(),
                 binder.Calls ?? (IReadOnlyList<FunctionCallExpression>)Array.Empty<FunctionCallExpression>(),
                 binder.BodyCallStart,
+                binder.ExpressionCount,
                 binder.Parameters);
         }
 
@@ -287,7 +230,7 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             private readonly ModulePlan _module;
             private readonly FunctionPlan _function;
-            private readonly Stack<int> _scopes = new();
+            private int _scope;
             private readonly Dictionary<SymbolId, FunctionId> _directFunctions;
             private Statement _loop;
             private int _loopFinallyDepth;
@@ -295,6 +238,7 @@ namespace AuroraScript.Compiler.Backend.Code
             public List<ReturnStatement> Returns { get; private set; }
             public List<FunctionCallExpression> Calls { get; private set; }
             public int BodyCallStart { get; private set; }
+            public int ExpressionCount { get; private set; }
             public DirectParameterInference Parameters { get; private set; }
 
             public NameBinder(
@@ -328,22 +272,14 @@ namespace AuroraScript.Compiler.Backend.Code
                     return;
                 }
 
-                _scopes.Push(GetScopeId(declaration.Body ?? declaration, 0));
-                try
+                for (var i = 0; i < declaration.Parameters.Count; i++)
                 {
-                    for (var i = 0; i < declaration.Parameters.Count; i++)
-                    {
-                        BindExpression(declaration.Parameters[i].Initializer);
-                    }
-                    BodyCallStart = Calls?.Count ?? 0;
-                    if (_function.IsDirectCallCandidate && _function.ParameterCount > 0)
-                        Parameters = new DirectParameterInference(_module, _function);
-                    BindNode(declaration.Body);
+                    BindExpression(declaration.Parameters[i].Initializer);
                 }
-                finally
-                {
-                    _scopes.Pop();
-                }
+                BodyCallStart = Calls?.Count ?? 0;
+                if (_function.IsDirectCallCandidate && _function.ParameterCount > 0)
+                    Parameters = new DirectParameterInference(_module, _function);
+                BindNode(declaration.Body);
             }
 
             private void BindNode(AstNode node)
@@ -363,7 +299,11 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private void BindStatement(Statement statement)
             {
-                var pushed = EnterScope(statement);
+                var parent = _scope;
+                if (statement is BlockStatement or TryStatement &&
+                    _function.LocalScopeByNode != null &&
+                    _function.LocalScopeByNode.TryGetValue(statement, out var scope))
+                    _scope = scope;
                 try
                 {
                     switch (statement)
@@ -433,7 +373,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
                 finally
                 {
-                    if (pushed) _scopes.Pop();
+                    _scope = parent;
                 }
             }
 
@@ -453,99 +393,93 @@ namespace AuroraScript.Compiler.Backend.Code
                     return;
                 }
 
-                var pushed = EnterScope(expression);
-                try
+                ExpressionCount++;
+                // Expressions inherit the statement scope. A lambda has its own binder.
+                switch (expression)
                 {
-                    switch (expression)
-                    {
-                        case CheckExpression check:
-                            BindExpression(check.Value);
-                            break;
-                        case TypedDocumentExpression tdoc:
-                            BindExpression(tdoc.Value);
-                            break;
-                        case NameExpression name:
-                            var binding = Names[name] = ResolveName(name);
-                            if (binding.IsLocal)
-                                Parameters?.RecordUse(_module, name, binding.Local.Value - _function.FirstParameterSlot, Names);
-                            break;
-                        case BinaryExpression binary:
-                            BindExpression(binary.Left);
-                            BindExpression(binary.Right);
-                            break;
-                        case AssignmentExpression assignment:
-                            BindExpression(assignment.Left);
-                            BindExpression(assignment.Right);
-                            break;
-                        case CompoundExpression compound:
-                            BindExpression(compound.Left);
-                            BindExpression(compound.Right);
-                            break;
-                        case UnaryExpression unary:
-                            BindExpression(unary.Expression);
-                            break;
-                        case GroupExpression group:
-                            for (var i = 0; i < group.Expressions.Count; i++) BindExpression(group.Expressions[i]);
-                            break;
-                        case FunctionCallExpression call:
-                            (Calls ??= new()).Add(call);
-                            BindExpression(call.Target);
-                            BindImportedCall(call);
-                            for (var i = 0; i < call.Arguments.Count; i++) BindExpression(call.Arguments[i]);
-                            break;
-                        case GetPropertyExpression property:
-                            BindExpression(property.Object);
-                            ValidateMemberName(property.Object, property.Property);
-                            BindConstantProperty(property);
-                            // A member name is a key, not a lexical name.
-                            if (property.Property is not NameExpression) BindExpression(property.Property);
-                            break;
-                        case SetPropertyExpression property:
-                            BindExpression(property.Object);
-                            ValidateMemberName(property.Object, property.Property);
-                            if (property.Property is not NameExpression) BindExpression(property.Property);
-                            BindExpression(property.Value);
-                            break;
-                        case GetElementExpression element:
-                            BindExpression(element.Object);
-                            BindExpression(element.Index);
-                            break;
-                        case SetElementExpression element:
-                            BindExpression(element.Object);
-                            BindExpression(element.Index);
-                            BindExpression(element.Value);
-                            break;
-                        case ArrayLiteralExpression array:
-                            for (var i = 0; i < array.Elements.Count; i++) BindExpression(array.Elements[i]);
-                            break;
-                        case MapExpression map:
-                            for (var i = 0; i < map.Entries.Count; i++) BindExpression(map.Entries[i]);
-                            break;
-                        case MapKeyValueExpression entry:
-                            BindExpression(entry.Value);
-                            break;
-                        case TemplateStringExpression template:
-                            for (var i = 0; i < template.Parts.Count; i++) BindExpression(template.Parts[i].Expression);
-                            break;
-                        case IncludedExpression included:
-                            BindExpression(included.Left);
-                            BindExpression(included.Right);
-                            break;
-                        case InExpression @in:
-                            BindExpression(@in.Left);
-                            BindExpression(@in.Right);
-                            break;
-                        case NewExpression @new:
-                            BindExpression(@new.Expression);
-                            break;
-                        case SpreadExpression spread:
-                            BindExpression(spread.Expression);
-                            break;
-                    }
-                }
-                finally
-                {
-                    if (pushed) _scopes.Pop();
+                    case CheckExpression check:
+                        BindExpression(check.Value);
+                        break;
+                    case TypedDocumentExpression tdoc:
+                        BindExpression(tdoc.Value);
+                        break;
+                    case NameExpression name:
+                        var binding = Names[name] = ResolveName(name);
+                        if (binding.IsLocal)
+                            Parameters?.RecordUse(_module, name, binding.Local.Value - _function.FirstParameterSlot, Names);
+                        break;
+                    case BinaryExpression binary:
+                        BindExpression(binary.Left);
+                        BindExpression(binary.Right);
+                        break;
+                    case AssignmentExpression assignment:
+                        BindExpression(assignment.Left);
+                        BindExpression(assignment.Right);
+                        break;
+                    case CompoundExpression compound:
+                        BindExpression(compound.Left);
+                        BindExpression(compound.Right);
+                        break;
+                    case UnaryExpression unary:
+                        BindExpression(unary.Expression);
+                        break;
+                    case GroupExpression group:
+                        for (var i = 0; i < group.Expressions.Count; i++) BindExpression(group.Expressions[i]);
+                        break;
+                    case FunctionCallExpression call:
+                        (Calls ??= new()).Add(call);
+                        BindExpression(call.Target);
+                        BindImportedCall(call);
+                        for (var i = 0; i < call.Arguments.Count; i++) BindExpression(call.Arguments[i]);
+                        break;
+                    case GetPropertyExpression property:
+                        BindExpression(property.Object);
+                        ValidateMemberName(property.Object, property.Property);
+                        BindConstantProperty(property);
+                        // A member name is a key, not a lexical name.
+                        if (property.Property is not NameExpression) BindExpression(property.Property);
+                        break;
+                    case SetPropertyExpression property:
+                        BindExpression(property.Object);
+                        ValidateMemberName(property.Object, property.Property);
+                        if (property.Property is not NameExpression) BindExpression(property.Property);
+                        BindExpression(property.Value);
+                        break;
+                    case GetElementExpression element:
+                        BindExpression(element.Object);
+                        BindExpression(element.Index);
+                        break;
+                    case SetElementExpression element:
+                        BindExpression(element.Object);
+                        BindExpression(element.Index);
+                        BindExpression(element.Value);
+                        break;
+                    case ArrayLiteralExpression array:
+                        for (var i = 0; i < array.Elements.Count; i++) BindExpression(array.Elements[i]);
+                        break;
+                    case MapExpression map:
+                        for (var i = 0; i < map.Entries.Count; i++) BindExpression(map.Entries[i]);
+                        break;
+                    case MapKeyValueExpression entry:
+                        BindExpression(entry.Value);
+                        break;
+                    case TemplateStringExpression template:
+                        for (var i = 0; i < template.Parts.Count; i++) BindExpression(template.Parts[i].Expression);
+                        break;
+                    case IncludedExpression included:
+                        BindExpression(included.Left);
+                        BindExpression(included.Right);
+                        break;
+                    case InExpression @in:
+                        BindExpression(@in.Left);
+                        BindExpression(@in.Right);
+                        break;
+                    case NewExpression @new:
+                        BindExpression(@new.Expression);
+                        break;
+                    case SpreadExpression spread:
+                        BindExpression(spread.Expression);
+                        break;
                 }
             }
 
@@ -556,8 +490,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     !_module.TryGetImportedModule(binding.ModuleSymbol, out var imported) ||
                     !imported.TryGetExportedFunction(member.Identifier.Value, out var target) || !target.IsNativeDeclared)
                     return;
-                foreach (var argument in call.Arguments)
-                    if (argument is SpreadExpression) return;
+                if (call.HasSpread) return;
                 _function.ImportedNativeCalls[call] = target;
             }
 
@@ -594,7 +527,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     return default;
                 }
 
-                var local = _function.ResolveLocal(name, _scopes.Count == 0 ? 0 : _scopes.Peek());
+                var local = _function.ResolveLocal(name, _scope);
                 var upvalue = local.IsValid ? UpvalueSlotId.Invalid : _function.ResolveUpvalue(name);
                 // Initializer variables have local storage and an observable module
                 // binding. A local slot alone does not prove that a read can use it.
@@ -629,30 +562,9 @@ namespace AuroraScript.Compiler.Backend.Code
                     isContext: _function.IsModuleInitializer && _module.Declaration.TryGetContext(name, out _));
             }
 
-            private bool EnterScope(AstNode node)
-            {
-                var current = _scopes.Count == 0 ? -1 : _scopes.Peek();
-                var scope = GetScopeId(node, current);
-                if (scope < 0 || scope == current)
-                {
-                    return false;
-                }
-                _scopes.Push(scope);
-                return true;
-            }
-
-            private int GetScopeId(AstNode node, int fallback)
-            {
-                return node != null &&
-                    _function.LocalScopeByNode != null &&
-                    _function.LocalScopeByNode.TryGetValue(node, out var scope)
-                        ? scope
-                        : fallback;
-            }
-
         }
 
-        private sealed partial class TypeAnalyzer
+        private sealed partial class TypeAnalyzer : IExpressionTypes
         {
             private readonly FunctionBinding _binding;
             private readonly ModulePlan _module;
@@ -661,46 +573,47 @@ namespace AuroraScript.Compiler.Backend.Code
             private readonly Dictionary<VariableDeclaration, LocalSlotId> _declarations;
             private readonly HostExportCatalog _hostExports;
             private readonly ClrTypeCatalog _clrCatalog;
-            private readonly Dictionary<Expression, FlowValueType> _expressionTypes;
+            private readonly ExpressionFacts _expressions;
             private Dictionary<FunctionCallExpression, HostNativeMethodDescriptor> _nativeCalls;
             private Dictionary<FunctionCallExpression, HostExportDescriptor> _hostCalls;
             private Func<Expression, FlowValueType> _hostArgumentType;
             private Func<Expression, Type> _hostArgumentClrType;
-            private Func<Expression, FlowValueType> HostArgumentType => _hostArgumentType ??=
-                argument => _expressionTypes.TryGetValue(argument, out var type) ? type : FlowValueType.Dynamic;
+            private Func<Expression, FlowValueType> HostArgumentType => _hostArgumentType ??= GetExpressionType;
+            private Func<Expression, Type> _clrArgumentType;
             private Func<Expression, Type> HostArgumentClrType => _hostArgumentClrType ??=
-                argument => _nativeObjectTypes.TryGetValue(argument, out var native) ? native.ClrType : null;
-            private readonly Dictionary<Expression, TypeDeclaration> _structuralTypes;
-            private readonly Dictionary<Expression, HostNativeObjectDescriptor> _nativeObjectTypes;
+                argument => _nativeObjectTypes?.GetValueOrDefault(argument)?.ClrType;
+            private Dictionary<Expression, TypeDeclaration> _structuralTypes;
+            private Dictionary<Expression, HostNativeObjectDescriptor> _nativeObjectTypes;
             private readonly FlowValueType[] _locals;
-            private readonly TypeDeclaration[] _localStructuralTypes;
-            private readonly HostNativeObjectDescriptor[] _localNativeObjectTypes;
-            private readonly Dictionary<Expression, Type> _clrTypes;
-            private readonly Type[] _localClrTypes;
+            private Dictionary<Expression, Type> _clrTypes;
             private Dictionary<FunctionCallExpression, MethodBase> _clrCalls;
             private Dictionary<Expression, MemberInfo> _clrMembers;
-            private List<ShapeSnapshot> _shapeSnapshots;
-            private int _shapeSnapshotCount;
-            private readonly FlowValueType[] _forcedLocalTypes;
-            private readonly bool[] _writtenLocals;
-            private bool[] _unobservedInitialNulls;
-            private readonly DirectParameterType[] _parameterTypes;
+            private readonly LocalShape[] _entryShapes;
+            private LocalShape[] _localShapes;
+            private Stack<LocalShape[]> _freeShapes;
+            private enum ReadDependency : byte { None, Type, Range }
+
+            private struct LocalState
+            {
+                public FlowValueType FixedStorage;
+                public NativeCoercionKind Demand;
+                public bool CannotCoerce;
+                public ReadDependency Dependency;
+                public bool IsBoundedCounter;
+            }
+
+            private readonly LocalState[] _slotStates;
+            private readonly bool[] _unobservedInitialNulls;
             private readonly IReadOnlyDictionary<FunctionId, FlowValueType> _directReturnTypes;
             private readonly IReadOnlyDictionary<FunctionId, FlowValueType> _universalReturnTypes;
             private readonly DirectParameterType[][] _directParameterTypes;
             private readonly FlowValueType[] _upvalueTypes;
-            private readonly HashSet<int> _safeInt32Mutations;
-            private readonly Dictionary<int, Dictionary<string, FlowValueType>> _localFields;
-            private readonly HashSet<int> _invalidLocalFields;
+            private LocalSlotId _activeInduction = LocalSlotId.Invalid;
             private readonly bool _optimisticDirect;
             private readonly Func<Expression, CallableReturnPrediction?> _callableReturnPrediction;
-            private List<LocalDefinition>[] _localDefinitions;
-            private bool[] _definitionCandidates;
-            private bool _changed;
-            private readonly Dictionary<int, (long Min, long Max)> _guardedIntegerRanges = new();
-            private readonly Dictionary<Expression, (long Min, long Max)> _expressionIntegerRanges = new(ReferenceEqualityComparer.Instance);
-            private readonly Dictionary<UnaryExpression, FlowValueType> _mutationWriteTypes = new(ReferenceEqualityComparer.Instance);
-            private readonly Dictionary<int, (long Min, long Max)> _invariantIntegerRanges = new();
+            private readonly List<LocalDefinition>[] _localDefinitions;
+            private readonly bool[] _definitionCandidates;
+            private bool _needsReanalysis;
             private FlowValueType _passReturnType;
             private bool _sawReturn;
 
@@ -725,25 +638,16 @@ namespace AuroraScript.Compiler.Backend.Code
                 _declarations = binding.Declarations;
                 _hostExports = hostExports;
                 _clrCatalog = hostExports.ClrTypes;
-                _expressionTypes = new Dictionary<Expression, FlowValueType>(ReferenceEqualityComparer.Instance);
-                _structuralTypes = new Dictionary<Expression, TypeDeclaration>(ReferenceEqualityComparer.Instance);
-                _nativeObjectTypes = new Dictionary<Expression, HostNativeObjectDescriptor>(
-                    ReferenceEqualityComparer.Instance);
+                _expressions = new(binding.ExpressionCount);
                 _locals = new FlowValueType[function.LocalSlots.Length];
-                _localStructuralTypes = new TypeDeclaration[function.LocalSlots.Length];
-                _localNativeObjectTypes = new HostNativeObjectDescriptor[function.LocalSlots.Length];
-                _clrTypes = new Dictionary<Expression, Type>(ReferenceEqualityComparer.Instance);
-                _localClrTypes = new Type[function.LocalSlots.Length];
-                _forcedLocalTypes = new FlowValueType[function.LocalSlots.Length];
-                _writtenLocals = new bool[function.LocalSlots.Length];
-                _parameterTypes = parameterTypes;
+                _slotStates = new LocalState[function.LocalSlots.Length];
+                _localDefinitions = binding.LocalDefinitions.Definitions;
+                _definitionCandidates = binding.LocalDefinitions.Candidates;
+                _unobservedInitialNulls = binding.LocalDefinitions.UnobservedInitialNulls;
                 _directReturnTypes = directReturnTypes;
                 _universalReturnTypes = universalReturnTypes;
                 _directParameterTypes = directParameterTypes;
                 _optimisticDirect = parameterTypes != null;
-                _safeInt32Mutations = new HashSet<int>();
-                _localFields = new Dictionary<int, Dictionary<string, FlowValueType>>();
-                _invalidLocalFields = new HashSet<int>();
 
                 var parameterIndex = 0;
                 for (var i = 0; i < function.LocalSlots.Length; i++)
@@ -779,7 +683,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         // bitwise Int32 must stay free to widen again.
                         if (checkedType != FlowValueType.None && _locals[i] == checkedType)
                         {
-                            _forcedLocalTypes[i] = checkedType;
+                            _slotStates[i].FixedStorage = checkedType;
                         }
                         if (function.LocalSlots[i].Declaration is
                                 ParameterDeclaration typedParameter &&
@@ -788,7 +692,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                 typedParameter.DeclaredType,
                                 out var parameterStructuralType))
                         {
-                            _localStructuralTypes[i] = parameterStructuralType;
+                            (_localShapes ??= new LocalShape[_locals.Length])[i].Structural = parameterStructuralType;
                         }
                         if (function.LocalSlots[i].Declaration is
                                 ParameterDeclaration nativeParameter &&
@@ -798,7 +702,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                 nativeParameter.DeclaredType,
                                 out var parameterNativeType))
                         {
-                            _localNativeObjectTypes[i] = parameterNativeType;
+                            (_localShapes ??= new LocalShape[_locals.Length])[i].Native = parameterNativeType;
                             if (_locals[i] == FlowValueType.None ||
                                 _locals[i] == FlowValueType.Dynamic)
                             {
@@ -812,95 +716,57 @@ namespace AuroraScript.Compiler.Backend.Code
                                 clrParameter.DeclaredType,
                                 out var parameterClrType))
                         {
-                            _localClrTypes[i] = parameterClrType;
+                            (_localShapes ??= new LocalShape[_locals.Length])[i].Clr = parameterClrType;
                             _locals[i] = FlowValueType.Object;
                         }
                         parameterIndex++;
                     }
                     else if (function.LocalSlots[i].Declaration is ContextDeclaration context)
                     {
+                        _locals[i] = FlowValueType.Object;
                         if (TypeReferenceFacts.TryGetNativeObject(
                             hostExports,
                             context.DeclaredType,
                             out var contextNative))
                         {
-                            _locals[i] = FlowValueType.Object;
-                            _localNativeObjectTypes[i] = contextNative;
-                        }
-                        else
-                        {
-                            _locals[i] = FlowValueType.Object;
+                            (_localShapes ??= new LocalShape[_locals.Length])[i].Native = contextNative;
                         }
                     }
-                    else if (IsCaptured(function.LocalSlots[i].Id))
+                    else if (function.LocalSlots[i].Declaration is VariableDeclaration { DeclaredType: { } declared } variable &&
+                        !IsCaptured(function.LocalSlots[i].Id) && (_definitionCandidates[i] || variable.Parent is ForInStatement))
+                    {
+                        _slotStates[i].FixedStorage = _locals[i] =
+                            TypeReferenceFacts.GetFlowType(module.Declaration, declared, hostExports);
+                    }
+                    else if (!_definitionCandidates[i])
                     {
                         _locals[i] = FlowValueType.Dynamic;
                     }
 
                 }
+                // The last assignment of a pass cannot seed the next pass.
+                _entryShapes = _localShapes;
+                _localShapes = null;
             }
 
             public TypedFunctionCode Analyze()
             {
-                var body = _function.Declaration?.Body;
-                _unobservedInitialNulls = _binding.UnobservedInitialNulls ??= new InitialNullReadAnalyzer(
-                    _function, _names, _declarations, IsCaptured).Analyze(body);
-                var definitions = _binding.LocalDefinitions ??= new FunctionLocalDefinitions(_binding, IsCaptured);
-                _localDefinitions = definitions.Definitions;
-                _definitionCandidates = definitions.Candidates;
-                var passLimit = Math.Max(4, _locals.Length + 2);
-                var needsFinalAnalysis = AnalyzeToFixedPoint(
-                    body as Statement,
-                    passLimit);
+                var body = _function.Declaration?.Body as Statement;
+                AnalyzeToFixedPoint(body);
+                if (PlanLocalStorage()) AnalyzeToFixedPoint(body);
 
-                var storageChanged = ApplyExactNumericStorage();
-                storageChanged |= ApplyLocalCoercionStorage(body);
-                if (storageChanged)
-                {
-                    needsFinalAnalysis = AnalyzeToFixedPoint(
-                        body as Statement,
-                        passLimit);
-                }
-
-                // A converged pass already contains the final expression facts.
-                // Preserve the historical extra pass only when the safety limit
-                // was exhausted while facts were still changing.
-                if (needsFinalAnalysis)
-                {
-                    PrepareAnalysisPass(clearObjectFacts: false);
-                    AnalyzeStatement(body as Statement);
-                }
-                // Derive invariants only from a completed, conservative analysis
-                // of every definition. This can narrow loop-carried copies of an
-                // index that has already passed an array bounds check.
-                for (var pass = 0; pass < passLimit && ApplyProvenIntegerRanges(); pass++)
-                    AnalyzeToFixedPoint(body as Statement, passLimit);
+                // The budget limits optional precision only. Each accepted invariant
+                // is proven against all definitions and gets a complete type pass.
+                var rangeBudget = Math.Max(4, _locals.Length + 2);
+                while (rangeBudget-- > 0 && ApplyProvenIntegerRanges())
+                    AnalyzeToFixedPoint(body);
                 var returnType = _sawReturn
                     ? _passReturnType
                     : FlowValueType.Null;
-                var sequentialReturn = new SequentialReturnTypeAnalyzer(
-                    _function,
-                    _names,
-                    _declarations,
-                    _expressionTypes,
-                    _mutationWriteTypes,
-                    _parameterTypes,
-                    IsCaptured).Analyze(body as Statement);
-                if (sequentialReturn != FlowValueType.None)
-                {
-                    returnType = sequentialReturn;
-                }
                 if (_function.BodyFallthrough != Fallthrough.Never)
                     returnType = FlowValueTypeFacts.Merge(returnType, FlowValueType.Null);
-                var declaredReturnType = FlowValueTypeFacts.FromCheckedTypeName(
-                    _function.Declaration?.ReturnType?.Name);
-                if (declaredReturnType == FlowValueType.None)
-                {
-                    declaredReturnType = TypeReferenceFacts.GetFlowType(
-                        _module.Declaration,
-                        _function.Declaration?.ReturnType,
-                        _hostExports);
-                }
+                var declaredReturnType = TypeReferenceFacts.GetFlowType(
+                    _module.Declaration, _function.Declaration?.ReturnType, _hostExports);
                 if (declaredReturnType != FlowValueType.None &&
                     !(_optimisticDirect &&
                         declaredReturnType == FlowValueType.Number &&
@@ -908,288 +774,261 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     returnType = declaredReturnType;
                 }
+                // Expression facts are flow-sensitive. A CLR local, however, must
+                // hold every write, including the initializer. Only declared native
+                // contracts can pin a reassigned slot to a specific CLR class.
+                var writtenLocals = _binding.LocalDefinitions.WrittenLocals;
+                HostNativeObjectDescriptor[] nativeLocals = null;
+                if (_localShapes != null)
+                {
+                    for (var i = 0; i < writtenLocals.Length; i++)
+                    {
+                        var native = writtenLocals[i] || !_definitionCandidates[i]
+                            ? _entryShapes?[i].Native : _localShapes[i].Native;
+                        if (native != null)
+                            (nativeLocals ??= new HostNativeObjectDescriptor[_locals.Length])[i] = native;
+                    }
+                }
+
                 return new TypedFunctionCode(
                     _function,
                     _names,
                     _declarations,
-                    _expressionTypes,
+                    _expressions,
                     _structuralTypes,
                     _nativeObjectTypes,
                     _locals,
-                    _localNativeObjectTypes,
-                    _writtenLocals,
+                    nativeLocals ?? Array.Empty<HostNativeObjectDescriptor>(),
+                    writtenLocals,
                     returnType,
                     _nativeCalls,
                     _hostCalls,
                     _clrTypes,
-                    _localClrTypes,
                     _clrCalls,
                     _clrMembers)
                 {
                     ModuleCachedReads = _moduleCachedReads,
-                    IntegerRanges = _expressionIntegerRanges,
+                    ReducedDividends = _reducedDividends,
                     LocalIntegerRanges = _invariantIntegerRanges
                 };
             }
 
-            private bool AnalyzeToFixedPoint(
-                Statement body,
-                int passLimit)
+            private void AnalyzeToFixedPoint(Statement body)
             {
-                for (var pass = 0; pass < passLimit; pass++)
+                // Within this phase MergeLocal can only widen a finite set of
+                // storage types. Never emit a pass with stale earlier reads.
+                do
                 {
-                    PrepareAnalysisPass(clearObjectFacts: true);
-                    AnalyzeStatement(body);
-                    if (!_changed)
-                    {
-                        return false;
-                    }
+                    PrepareAnalysisPass();
+                    _function.BodyFallthrough = AnalyzeStatement(body);
+                    if (_needsReanalysis && _binding.LocalDefinitions.HasCopies) PropagateCopyTypes();
                 }
-                return true;
+                while (_needsReanalysis);
             }
 
-            private void PrepareAnalysisPass(bool clearObjectFacts)
+            // A late write can widen a source after an earlier read. Pass that
+            // widening along direct copies before repeating the full body. This
+            // never substitutes for rechecking calls, guards and return types.
+            private void PropagateCopyTypes()
             {
-                _changed = false;
+                var definitions = _binding.LocalDefinitions;
+                var order = definitions.CopyOrder;
+                for (var i = 0; i < _locals.Length; i++)
+                {
+                    var slot = order?[i] ?? i;
+                    if (!_definitionCandidates[slot] || _slotStates[slot].FixedStorage != FlowValueType.None ||
+                        _locals[slot] == FlowValueType.Dynamic) continue;
+                    foreach (var definition in _localDefinitions[slot])
+                    {
+                        var source = definitions.CopySource(definition.Value);
+                        if (source < 0 || source == slot) continue;
+                        var type = _locals[source];
+                        // A guarded Number read can be narrower than its slot.
+                        if (type == FlowValueType.Number && _expressions.IsRefinedInt32(UnwrapGroups(definition.Value)))
+                            continue;
+                        _locals[slot] = FlowValueTypeFacts.Merge(_locals[slot], type);
+                    }
+                }
+            }
+
+            private void PrepareAnalysisPass()
+            {
+                ReleaseShapes(_localShapes);
+                _localShapes = CopyShapes(_entryShapes);
+                _needsReanalysis = false;
                 _passReturnType = FlowValueType.None;
                 _sawReturn = false;
-                _guardedIntegerRanges.Clear();
-                _expressionIntegerRanges.Clear();
-                _mutationWriteTypes.Clear();
-                _stringIndexBounds.Clear();
-                _indexWriteVersions.Clear();
+                _guardedIntegerRanges?.Clear();
+                _reducedDividends?.Clear();
+                _stringIndexBounds?.Clear();
                 _moduleValues?.Clear();
                 _moduleCachedReads?.Clear();
                 _moduleValueEpoch = 0;
-                _expressionTypes.Clear();
+                _expressions.Clear();
                 _nativeCalls?.Clear();
                 _hostCalls?.Clear();
                 _clrCalls?.Clear();
                 _clrMembers?.Clear();
-                if (clearObjectFacts)
-                {
-                    _structuralTypes.Clear();
-                    _nativeObjectTypes.Clear();
-                    _clrTypes.Clear();
-                }
+                _structuralTypes?.Clear();
+                _nativeObjectTypes?.Clear();
+                _clrTypes?.Clear();
                 if (_function.HasDefaultParameters)
                 {
                     foreach (var parameter in _function.Declaration.Parameters)
                     {
                         if (parameter.Initializer == null) continue;
-                        var before = SnapshotStructural();
+                        var before = CopyShapes(_localShapes);
                         AnalyzeExpression(parameter.Initializer);
-                        IntersectStructural(before);
-                        _shapeSnapshotCount--;
-                        _guardedIntegerRanges.Clear();
+                        JoinShapes(before);
+                        _guardedIntegerRanges?.Clear();
                         _moduleValues?.Clear();
                     }
                 }
             }
 
-            private void AnalyzeStatement(Statement statement)
+            private Fallthrough AnalyzeStatement(Statement statement)
             {
                 switch (statement)
                 {
                     case null:
-                        return;
+                        return Fallthrough.Normal;
                     case BlockStatement block:
-                        for (var i = 0; i < block.Functions.Count; i++) AnalyzeStatement(block.Functions[i]);
-                        for (var i = 0; i < block.Statements.Count; i++) AnalyzeStatement(block.Statements[i]);
-                        return;
+                        // Unreachable statements still need types for IL generation.
+                        // Only reachable exits contribute to the enclosing block.
+                        var exit = Fallthrough.Normal;
+                        for (var i = 0; i < block.Statements.Count; i++)
+                        {
+                            var next = AnalyzeStatement(block.Statements[i]);
+                            if (next < exit) exit = next;
+                        }
+                        return exit;
                     case VariableDeclaration variable:
                         if (variable.Pattern != null)
                         {
                             AnalyzeExpression(variable.Initializer);
-                            for (var localIndex = 0; localIndex < _function.LocalSlots.Length; localIndex++)
-                            {
-                                if (ReferenceEquals(_function.LocalSlots[localIndex].Declaration, variable))
-                                {
-                                    MergeLocal(_function.LocalSlots[localIndex].Id, FlowValueType.Dynamic);
-                                }
-                            }
-                            return;
+                            return Fallthrough.Normal;
                         }
+                        var initializerType = variable.Initializer == null
+                            ? FlowValueType.Null
+                            : AnalyzeExpression(variable.Initializer);
+                        if (variable.DeclaredType != null)
+                            initializerType = TypeReferenceFacts.GetFlowType(_module.Declaration, variable.DeclaredType, _hostExports);
+                        var initialShape = variable.DeclaredType == null
+                            ? ExpressionShape(variable.Initializer) : ContractShape(variable.DeclaredType);
                         if (_declarations.TryGetValue(variable, out var slot))
                         {
-                            if (!_function.IsModuleInitializer && variable.Initializer == null && _unobservedInitialNulls[slot.Value])
-                                return;
-                            var initializerType = variable.Initializer == null
-                                ? FlowValueType.Null
-                                : AnalyzeExpression(variable.Initializer);
+                            if (!_function.IsModuleInitializer && variable.Initializer == null && _unobservedInitialNulls?[slot.Value] == true)
+                                return Fallthrough.Normal;
                             MergeLocal(slot, initializerType);
                             RecordIntegerRange(slot, TryGetIntegerRange(variable.Initializer, out var initializerMin, out var initializerMax), initializerMin, initializerMax);
-                            if (!_writtenLocals[slot.Value] &&
-                                variable.Initializer != null &&
-                                _structuralTypes.TryGetValue(
-                                    variable.Initializer,
-                                    out var initializerStructuralType))
-                            {
-                                _localStructuralTypes[slot.Value] =
-                                    initializerStructuralType;
-                            }
-                            if (!_writtenLocals[slot.Value] &&
-                                !IsCaptured(slot) &&
-                                variable.Initializer != null &&
-                                _nativeObjectTypes.TryGetValue(
-                                    variable.Initializer,
-                                    out var initializerNativeType))
-                            {
-                                _localNativeObjectTypes[slot.Value] = initializerNativeType;
-                            }
-                            if (!_writtenLocals[slot.Value] &&
-                                !IsCaptured(slot) &&
-                                variable.Initializer != null &&
-                                _clrTypes.TryGetValue(variable.Initializer, out var initializerClrType))
-                            {
-                                _localClrTypes[slot.Value] = initializerClrType;
-                            }
-                            if (variable.Initializer is MapExpression map)
-                            {
-                                MergeLocalFields(slot, map);
-                            }
-
+                            if (variable.Initializer != null && !IsCaptured(slot))
+                                SetShape(slot.Value, initialShape);
                         }
-                        else
-                        {
-                            AnalyzeExpression(variable.Initializer);
-                        }
-                        if (_function.IsModuleInitializer) RecordModuleVariable(variable);
-                        return;
+                        if (_function.IsModuleInitializer) RecordModuleVariable(variable, initializerType, initialShape);
+                        return Fallthrough.Normal;
                     case FunctionDeclaration:
-                        return;
+                        return Fallthrough.Normal;
                     case ExpressionStatement expression:
                         AnalyzeExpression(expression.Expression);
-                        return;
+                        return Fallthrough.Normal;
                     case ReturnStatement @return:
                         _sawReturn = true;
-                        if (!_function.IsDirectCallCandidate)
-                        {
-                            InvalidateLocalFieldsUsedAsValue(@return.Expression);
-                        }
                         _passReturnType = FlowValueTypeFacts.Merge(
                             _passReturnType,
                             @return.Expression == null
                                 ? FlowValueType.Null
                                 : AnalyzeExpression(@return.Expression));
-                        return;
+                        return Fallthrough.Never;
                     case IfStatement @if:
                         AnalyzeExpression(@if.Condition);
-                        var stringBoundsBeforeIf = _stringIndexBounds.Count;
-                        var integerBeforeIf = new Dictionary<int, (long Min, long Max)>(_guardedIntegerRanges);
+                        var stringBoundsBeforeIf = StringBoundCount;
+                        var integerBeforeIf = SnapshotIntegerRanges();
                         RefineIntegerCondition(@if.Condition);
-                        var ifBefore = SnapshotStructural();
-                        AnalyzeStatement(@if.Body);
-                        var thenStructural = SnapshotStructural();
-                        var integerThen = new Dictionary<int, (long Min, long Max)>(_guardedIntegerRanges);
+                        var ifBefore = CopyShapes(_localShapes);
+                        var thenExit = AnalyzeStatement(@if.Body);
+                        var thenShapes = _localShapes;
+                        // Keep the completed path and give the other path its own entry state.
+                        var integerThen = StartAlternatePath(integerBeforeIf);
                         RestoreStringBounds(stringBoundsBeforeIf);
-                        RestoreIntegerRanges(integerBeforeIf);
                         RefineIntegerCondition(@if.Condition, truth: false);
-                        RestoreStructural(ifBefore);
-                        AnalyzeStatement(@if.Else);
+                        _localShapes = ifBefore;
+                        var elseExit = AnalyzeStatement(@if.Else);
                         RestoreStringBounds(stringBoundsBeforeIf);
-                        IntersectStructural(thenStructural);
-                        if (GetFallthrough(@if.Else) == Fallthrough.Never) RestoreIntegerRanges(integerThen);
-                        else if (GetFallthrough(@if.Body) != Fallthrough.Never) MergeIntegerRanges(integerThen);
-                        _shapeSnapshotCount -= 2;
-                        return;
-                    case WhileStatement @while:
-                        var stringBoundsBeforeWhile = _stringIndexBounds.Count;
-                        InvalidateLoopWrites(@while);
-                        var integerBeforeWhile = new Dictionary<int, (long Min, long Max)>(_guardedIntegerRanges);
-                        AnalyzeExpression(@while.Condition);
-                        RefineIntegerCondition(@while.Condition);
-                        var whileBefore = SnapshotStructural();
-                        AnalyzeStatement(@while.Body);
-                        IntersectStructural(whileBefore);
-                        RestoreIntegerRanges(integerBeforeWhile);
-                        RestoreStringBounds(stringBoundsBeforeWhile);
-                        _shapeSnapshotCount--;
-                        return;
-                    case ForStatement @for:
-                        if (@for.Initializer is Statement initializerStatement) AnalyzeStatement(initializerStatement);
-                        else if (@for.Initializer is Expression initializerExpression) AnalyzeExpression(initializerExpression);
-                        var integerEntryFor = new Dictionary<int, (long Min, long Max)>(_guardedIntegerRanges);
-                        InvalidateLoopWrites(@for);
-                        var integerBeforeFor = new Dictionary<int, (long Min, long Max)>(_guardedIntegerRanges);
-                        var stringBoundsBeforeFor = _stringIndexBounds.Count;
-                        AnalyzeExpression(@for.Condition);
-                        RefineIntegerCondition(@for.Condition);
-                        var forBefore = SnapshotStructural();
-                        if (TryGetSafeInt32Induction(@for, out var inductionSlot, out var incrementorMax))
+                        if (elseExit == Fallthrough.Never)
                         {
-                            var min = integerEntryFor.TryGetValue(inductionSlot.Value, out var entry) ? entry.Min : int.MinValue;
-                            if (_guardedIntegerRanges.TryGetValue(inductionSlot.Value, out var guardedRange))
-                                _guardedIntegerRanges[inductionSlot.Value] = (Math.Max(min, guardedRange.Min), guardedRange.Max);
-                            _safeInt32Mutations.Add(inductionSlot.Value);
-                            try
-                            {
-                                AnalyzeStatement(@for.Body);
-                                // A continue may bypass the body's final writes
-                                // before reaching this shared incrementor.
-                                InvalidateLoopWrites(@for.Body);
-                                if (min <= incrementorMax)
-                                    _guardedIntegerRanges.TryAdd(inductionSlot.Value, (min, incrementorMax));
-                                AnalyzeExpression(@for.Incrementor);
-                            }
-                            finally
-                            {
-                                _safeInt32Mutations.Remove(inductionSlot.Value);
-                            }
+                            ReleaseShapes(_localShapes);
+                            _localShapes = thenShapes;
+                            RestoreIntegerRanges(integerThen);
+                        }
+                        else if (thenExit != Fallthrough.Never)
+                        {
+                            JoinShapes(thenShapes);
+                            MergeIntegerRanges(integerThen);
                         }
                         else
                         {
-                            AnalyzeStatement(@for.Body);
-                            InvalidateLoopWrites(@for.Body);
-                            AnalyzeExpression(@for.Incrementor);
+                            ReleaseShapes(thenShapes);
+                            ReleaseIntegerRanges(integerThen);
                         }
-                        IntersectStructural(forBefore);
-                        RestoreIntegerRanges(integerBeforeFor);
-                        RestoreStringBounds(stringBoundsBeforeFor);
-                        _shapeSnapshotCount--;
-                        return;
+                        return thenExit > elseExit ? thenExit : elseExit;
+                    case WhileStatement @while:
+                        var stringBoundsBeforeWhile = StringBoundCount;
+                        InvalidateLoopWrites(@while);
+                        var integerBeforeWhile = SnapshotIntegerRanges();
+                        AnalyzeExpression(@while.Condition);
+                        RefineIntegerCondition(@while.Condition);
+                        AnalyzeStatement(@while.Body);
+                        InvalidateWrittenShapes(@while);
+                        RestoreIntegerRanges(integerBeforeWhile);
+                        RestoreStringBounds(stringBoundsBeforeWhile);
+                        return Fallthrough.Normal;
+                    case ForStatement @for:
+                        AnalyzeFor(@for);
+                        return Fallthrough.Normal;
                     case ForInStatement forIn:
-                        InvalidateStringBounds(forIn);
-                        _guardedIntegerRanges.Clear();
                         AnalyzeStatement(forIn.Initializer);
                         AnalyzeExpression(forIn.Iterator?.Right);
                         if (forIn.Iterator?.Left != null && _names.TryGetValue(forIn.Iterator.Left, out var iterator))
-                        {
-                            if (iterator.Local.IsValid) _writtenLocals[iterator.Local.Value] = true;
                             MergeLocal(iterator.Local, FlowValueType.Dynamic);
-                        }
-                        var forInBefore = SnapshotStructural();
+                        // The source is evaluated once. Its writes cannot describe
+                        // a later iteration after the body has run.
+                        InvalidateLoopWrites(forIn);
+                        var integerBeforeForIn = SnapshotIntegerRanges();
                         AnalyzeStatement(forIn.Body);
-                        IntersectStructural(forInBefore);
-                        _guardedIntegerRanges.Clear();
-                        _shapeSnapshotCount--;
-                        return;
+                        InvalidateWrittenShapes(forIn);
+                        RestoreIntegerRanges(integerBeforeForIn);
+                        return Fallthrough.Normal;
                     case TryStatement @try:
-                        _guardedIntegerRanges.Clear();
-                        var tryBefore = SnapshotStructural();
-                        AnalyzeStatement(@try.Body);
+                        _guardedIntegerRanges?.Clear();
+                        var tryBefore = @try.CatchBody == null ? null : CopyShapes(_localShapes);
+                        var tryExit = AnalyzeStatement(@try.Body);
+                        var catchExit = Fallthrough.AfterImplicitCatch;
                         if (@try.CatchBody != null)
                         {
-                            var afterTry = SnapshotStructural();
-                            RestoreStructural(tryBefore);
-                            _guardedIntegerRanges.Clear();
-                            AnalyzeStatement(@try.CatchBody);
-                            IntersectStructural(afterTry);
-                            _shapeSnapshotCount--;
+                            var afterTry = _localShapes;
+                            _localShapes = tryBefore;
+                            InvalidateWrittenShapes(@try.Body);
+                            _guardedIntegerRanges?.Clear();
+                            catchExit = AnalyzeStatement(@try.CatchBody);
+                            JoinShapes(afterTry);
                         }
-                        _guardedIntegerRanges.Clear();
-                        AnalyzeStatement(@try.FinallyBody);
-                        _guardedIntegerRanges.Clear();
-                        _shapeSnapshotCount--;
-                        return;
+                        _guardedIntegerRanges?.Clear();
+                        if (@try.CatchBody == null || @try.FinallyBody != null)
+                            InvalidateWrittenShapes(@try);
+                        var finalExit = AnalyzeStatement(@try.FinallyBody);
+                        _guardedIntegerRanges?.Clear();
+                        var guardedExit = tryExit > catchExit ? tryExit : catchExit;
+                        return guardedExit < finalExit ? guardedExit : finalExit;
                     case ThrowStatement @throw:
                         AnalyzeExpression(@throw.Expression);
-                        return;
+                        return Fallthrough.Never;
+                    case BreakStatement or ContinueStatement:
+                        return Fallthrough.Never;
                     case DeleteStatement delete:
                         AnalyzeExpression(delete.Expression);
-                        InvalidateLocalFieldsForMutation(delete.Expression);
-                        return;
+                        return Fallthrough.Normal;
                 }
+                return Fallthrough.Normal;
             }
 
             private FlowValueType AnalyzeExpression(Expression expression)
@@ -1217,118 +1056,54 @@ namespace AuroraScript.Compiler.Backend.Code
                         type = LiteralTypeFacts.GetType(literal);
                         break;
                     case NameExpression name:
-                        type = AnalyzeName(name);
-                        break;
+                        return AnalyzeName(name);
                     case BinaryExpression binary:
-                        var binaryLeft = AnalyzeExpression(binary.Left);
-                        var stringBoundsBeforeRight = _stringIndexBounds.Count;
-                        Dictionary<int, (long Min, long Max)> shortCircuitRanges = null;
                         if (binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr)
-                        {
-                            shortCircuitRanges = new(_guardedIntegerRanges);
-                            RefineIntegerCondition(binary.Left, binary.Operator == Operator.LogicalAnd);
-                        }
-                        var binaryRight = AnalyzeExpression(binary.Right);
-                        RestoreStringBounds(stringBoundsBeforeRight);
-                        if (shortCircuitRanges != null) MergeIntegerRanges(shortCircuitRanges);
-                        type = AnalyzeBinary(
-                                this,
-                                binary.Operator,
-                                binary.Left,
-                                binary.Right,
-                                binaryLeft,
-                                binaryRight);
-                        if (TryGetExactIntegerQuotient(binary, out var numerator, out var divisor) &&
-                            TryGetIntegerRange(numerator, out var numeratorMin, out var numeratorMax) &&
-                            numeratorMin >= -9007199254740991L && numeratorMax <= 9007199254740991L)
-                            type = FitsInt32(numeratorMin / divisor, numeratorMax / divisor) ? FlowValueType.Int32 : FlowValueType.Number;
-                        if (type == FlowValueType.Number)
-                        {
-                            var ranged = TryKeepRangedIntegerArithmetic(
-                                binary.Operator,
-                                binary.Left,
-                                binary.Right,
-                                binaryLeft,
-                                binaryRight);
-                            if (ranged != FlowValueType.None)
-                            {
-                                type = ranged;
-                            }
-                        }
+                            return AnalyzeLogical(binary);
+                        type = AnalyzeBinary(binary.Operator, binary.Left, binary.Right,
+                            AnalyzeExpression(binary.Left), AnalyzeExpression(binary.Right));
                         break;
                     case AssignmentExpression assignment:
                         type = AnalyzeExpression(assignment.Right);
-                        AnalyzeExpression(assignment.Left);
+                        // Binding already resolved the destination. A simple store
+                        // does not read its previous value or depend on its type.
                         var assignmentRange = TryGetIntegerRange(assignment.Right, out var assignmentMin, out var assignmentMax);
-                        _structuralTypes.TryGetValue(
-                            assignment.Right,
-                            out var assignedStructuralType);
-                        _nativeObjectTypes.TryGetValue(
-                            assignment.Right,
-                            out var assignedNativeType);
-                        _clrTypes.TryGetValue(
-                            assignment.Right,
-                            out var assignedClrType);
-                        WriteTarget(
-                            assignment.Left,
-                            type,
-                            assignedStructuralType,
-                            assignedNativeType,
-                            assignedClrType);
-                        RecordIntegerRange(assignment.Left, assignmentRange, assignmentMin, assignmentMax);
-                        break;
+                        var assignedShape = ExpressionShape(assignment.Right);
+                        if (assignment.Left is NameExpression target && _names.TryGetValue(target, out var destination) &&
+                            TypeReferenceFacts.GetBindingContract(_module, _function, destination) is { } contract)
+                        {
+                            var expected = TypeReferenceFacts.GetFlowType(_module.Declaration, contract, _hostExports);
+                            // A Number check preserves the representation of a proven integer.
+                            if (expected != FlowValueType.Number || !FlowValueTypeFacts.IsNumberCompatible(type))
+                                type = expected;
+                            assignedShape = ContractShape(contract);
+                        }
+                        WriteTarget(assignment.Left, type, assignmentRange, assignmentMin, assignmentMax, assignedShape);
+                        RecordShape(assignment, assignedShape);
+                        return RecordValue(assignment, type, assignmentRange, assignmentMin, assignmentMax);
                     case CompoundExpression compound:
                         var left = AnalyzeExpression(compound.Left);
                         var right = AnalyzeExpression(compound.Right);
-                        var inductionCompound = GetInductionCompoundType(compound);
+                        var inductionCompound = TryGetPositiveStep(compound, out _)
+                            ? GetInductionType(compound.Left) : FlowValueType.None;
                         type = inductionCompound != FlowValueType.None
                             ? inductionCompound
-                            : AnalyzeBinary(
-                                this,
-                                compound.Operator.SimplerOperator,
-                                compound.Left,
-                                compound.Right,
-                                left,
-                                right);
-                        if (type == FlowValueType.Number)
-                        {
-                            var ranged = TryKeepRangedIntegerArithmetic(
-                                compound.Operator.SimplerOperator,
-                                compound.Left,
-                                compound.Right,
-                                left,
-                                right);
-                            if (ranged != FlowValueType.None)
-                            {
-                                type = ranged;
-                            }
-                        }
+                            : AnalyzeBinary(compound.Operator.SimplerOperator, compound.Left, compound.Right, left, right);
+                        var compoundRange = TryGetBinaryIntegerRange(compound.Operator.SimplerOperator,
+                            compound.Left, compound.Right, out var compoundMin, out var compoundMax);
+                        if (compoundRange && type == FlowValueType.Number && FitsInt32(compoundMin, compoundMax))
+                            type = FlowValueType.Int32;
                         if (TryGetDeclaredNumericType(compound.Left, out var declaredCompound) &&
                             CanStoreCompoundResult(declaredCompound, type))
                         {
                             type = declaredCompound;
                         }
-                        var compoundRange = TryGetBinaryIntegerRange(compound.Operator.SimplerOperator,
-                            compound.Left, compound.Right, out var compoundMin, out var compoundMax);
-                        WriteTarget(compound.Left, type, null);
-                        RecordIntegerRange(compound.Left, compoundRange, compoundMin, compoundMax);
-                        break;
+                        WriteTarget(compound.Left, type, compoundRange, compoundMin, compoundMax);
+                        return RecordValue(compound, type, compoundRange, compoundMin, compoundMax);
                     case UnaryExpression unary:
                         var operand = AnalyzeExpression(unary.Expression);
+                        if (IsMutation(unary.Operator)) return AnalyzeMutation(unary, operand);
                         type = AnalyzeUnary(unary, operand);
-                        if (IsMutation(unary.Operator))
-                        {
-                            var writeType = GetMutationWriteType(unary);
-                            _mutationWriteTypes[unary] = writeType;
-                            var mutationRange = TryGetIntegerRange(unary.Expression, out var mutationMin, out var mutationMax);
-                            var mutationDelta = unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement ? 1 : -1;
-                            WriteTarget(
-                                unary.Expression,
-                                writeType,
-                                null);
-                            RecordIntegerRange(unary.Expression, mutationRange,
-                                (long)(double)(mutationMin + mutationDelta), (long)(double)(mutationMax + mutationDelta));
-                        }
                         break;
                     case GroupExpression group:
                         type = FlowValueType.Null;
@@ -1337,16 +1112,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     case FunctionCallExpression call:
                         _hostCalls?.Remove(call);
                         AnalyzeExpression(call.Target);
-                        var isDirectCall = IsDirectFunctionCall(call);
-
                         for (var i = 0; i < call.Arguments.Count; i++)
-                        {
                             AnalyzeExpression(call.Arguments[i]);
-                            if (!isDirectCall)
-                            {
-                                InvalidateLocalFieldsUsedAsValue(call.Arguments[i]);
-                            }
-                        }
 
                         if (TryBindClrCall(call, out var clrCall))
                         {
@@ -1389,9 +1156,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         else if (_function.ImportedNativeCalls.TryGetValue(
                                 call,
                                 out var importedNative) &&
-                            CanUseImportedNativeCall(
-                                call,
-                                importedNative))
+                            FlowValueTypeFacts.CanPassArguments(call, importedNative, null, this))
                         {
                             type = TypeReferenceFacts.GetFlowType(
                                 importedNative.Declaration.Parent
@@ -1459,20 +1224,14 @@ namespace AuroraScript.Compiler.Backend.Code
                                 : TryGetHostExportConstant(property, out var constantType)
                                     ? constantType
                                     : FlowValueType.Dynamic;
-                        if (!TryGetStaticPropertyName(property.Property, out _))
-                        {
-                            InvalidateLocalFieldsUsedAsValue(property.Object);
-                        }
                         break;
                     case SetPropertyExpression property:
                         AnalyzeExpression(property.Object);
                         type = AnalyzeExpression(property.Value);
-                        UpdateLocalField(property.Object, property.Property, type);
                         break;
                     case GetElementExpression element:
                         var elementObjectType = AnalyzeExpression(element.Object);
                         var indexType = AnalyzeExpression(element.Index);
-                        InvalidateLocalFieldsUsedAsValue(element.Object);
                         type = FlowValueTypeFacts.IsPackedArray(elementObjectType)
                             ? FlowValueTypeFacts.GetPackedElementType(elementObjectType)
                             : FlowValueType.Dynamic;
@@ -1484,7 +1243,6 @@ namespace AuroraScript.Compiler.Backend.Code
                     case SetElementExpression element:
                         var setObjectType = AnalyzeExpression(element.Object);
                         var setIndexType = AnalyzeExpression(element.Index);
-                        InvalidateLocalFieldsUsedAsValue(element.Object);
                         type = AnalyzeExpression(element.Value);
                         if (UnwrapGroups(element.Index) is NameExpression setIndex &&
                             _names.TryGetValue(setIndex, out var indexBinding) && indexBinding.IsLocal &&
@@ -1495,7 +1253,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                 TryGetIntegerRange(element.Index, out _, out _))
                                 RefineIntegerRange(element.Index, 0, MaxNativeLength - 1);
                             else if (setIndexType == FlowValueType.Int32 &&
-                                _nativeObjectTypes.TryGetValue(element.Object, out var indexOwner) &&
+                                _nativeObjectTypes?.TryGetValue(element.Object, out var indexOwner) == true &&
                                 indexOwner.ClrType == typeof(ScriptArray))
                                 // Array accepts negative indices (including no-op writes).
                                 RefineIntegerRange(element.Index, int.MinValue, MaxNativeLength - 1);
@@ -1556,25 +1314,75 @@ namespace AuroraScript.Compiler.Backend.Code
                         break;
                 }
 
-                _expressionTypes[expression] = type;
-                if (FlowValueTypeFacts.IsNumberCompatible(type) &&
-                    TryGetIntegerRange(expression, out var expressionMin, out var expressionMax))
-                    _expressionIntegerRanges[expression] = (expressionMin, expressionMax);
-                var structuralType = InferStructuralType(expression);
-                if (structuralType != null)
+                return RecordExpression(expression, type);
+            }
+
+            private FlowValueType AnalyzeLogical(BinaryExpression root)
+            {
+                // In a && b && c, reaching c already proves a and b. Share the
+                // skipped path until a conditional write needs its own join.
+                var node = root;
+                while (node.Left is BinaryExpression prefix && prefix.Operator == root.Operator &&
+                    ReferenceEquals(prefix.Parent, node) && !_binding.LocalDefinitions.HasWrites(prefix.Right))
+                    node = prefix;
+
+                var test = node.Left;
+                var type = AnalyzeExpression(test);
+                var bounds = StringBoundCount;
+                var skipped = SnapshotIntegerRanges();
+                var writes = _binding.LocalDefinitions.HasWrites(root.Right);
+                var shapes = writes ? CopyShapes(_localShapes) : null;
+                while (true)
                 {
-                    _structuralTypes[expression] = structuralType;
+                    RefineIntegerCondition(test, root.Operator == Operator.LogicalAnd);
+                    var right = AnalyzeExpression(node.Right);
+                    type = RecordExpression(node, FlowValueTypeFacts.BinaryResult(node.Operator, type, right));
+                    if (ReferenceEquals(node, root)) break;
+                    test = node.Right;
+                    node = (BinaryExpression)node.Parent;
                 }
-                var nativeObjectType = InferNativeObjectType(expression);
-                if (nativeObjectType != null)
+                RestoreStringBounds(bounds);
+                if (writes)
                 {
-                    _nativeObjectTypes[expression] = nativeObjectType;
+                    MergeIntegerRanges(skipped);
+                    JoinShapes(shapes);
                 }
-                var clrType = InferClrType(expression);
-                if (clrType != null)
+                else RestoreIntegerRanges(skipped);
+                return type;
+            }
+
+            private FlowValueType RecordExpression(Expression expression, FlowValueType type)
+            {
+                if (expression is not (LiteralExpression or BinaryExpression or UnaryExpression))
                 {
-                    _clrTypes[expression] = clrType;
+                    RecordShape(expression, new LocalShape
+                    {
+                        Structural = InferStructuralType(expression),
+                        Native = InferNativeObjectType(expression),
+                        Clr = InferClrType(expression)
+                    });
                 }
+                long min = 0, max = 0;
+                var known = FlowValueTypeFacts.IsNumberCompatible(type) && ComputeIntegerRange(expression, type, out min, out max);
+                return RecordValue(expression, type, known, min, max);
+            }
+
+            private void RecordShape(Expression expression, LocalShape shape)
+            {
+                if (shape.Structural != null)
+                    (_structuralTypes ??= new(ReferenceEqualityComparer.Instance))[expression] = shape.Structural;
+                if (shape.Native != null)
+                    (_nativeObjectTypes ??= new(ReferenceEqualityComparer.Instance))[expression] = shape.Native;
+                if (shape.Clr != null)
+                    (_clrTypes ??= new(ReferenceEqualityComparer.Instance))[expression] = shape.Clr;
+            }
+
+            private FlowValueType RecordValue(Expression expression, FlowValueType type, bool known, long min, long max)
+            {
+                known &= FlowValueTypeFacts.IsNumberCompatible(type);
+                if (known && expression is BinaryExpression && type == FlowValueType.Number && FitsInt32(min, max))
+                    type = FlowValueType.Int32;
+                _expressions.Record(expression, type, known, min, max);
                 InvalidateModuleValuesAfter(expression);
                 return type;
             }
@@ -1589,21 +1397,6 @@ namespace AuroraScript.Compiler.Backend.Code
                             check.AssertedType,
                             out var assertedClrType):
                         return assertedClrType;
-                    case NameExpression name:
-                        var binding = _names.TryGetValue(name, out var bound)
-                            ? bound
-                            : BoundName.Unbound;
-                        if (binding.IsUnshadowedGlobal &&
-                            _clrCatalog.TryGetType(
-                                name.Identifier?.Value,
-                                0,
-                                out var staticType))
-                        {
-                            return staticType;
-                        }
-                        return binding.IsLocal
-                            ? _localClrTypes[binding.Local.Value]
-                            : null;
                     case NewExpression construction
                         when TryBindClrConstructor(construction, out var constructedType):
                         return constructedType;
@@ -1622,16 +1415,8 @@ namespace AuroraScript.Compiler.Backend.Code
                         return _clrCatalog.TryGetType(memberType, out var memberReturned)
                             ? memberReturned
                             : null;
-                    case AssignmentExpression assignment:
-                        return _clrTypes.TryGetValue(assignment.Right, out var assigned)
-                            ? assigned
-                            : null;
                     case GroupExpression group when group.Expressions.Count != 0:
-                        return _clrTypes.TryGetValue(
-                            group.Expressions[group.Expressions.Count - 1],
-                            out var grouped)
-                                ? grouped
-                                : null;
+                        return _clrTypes?.GetValueOrDefault(group.Expressions[group.Expressions.Count - 1]);
                     default:
                         return null;
                 }
@@ -1659,8 +1444,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     null,
                     isStatic: true,
                     call,
-                    GetAnalyzedType,
-                    GetAnalyzedClrType);
+                    HostArgumentType,
+                    _clrArgumentType ??= GetAnalyzedClrType);
                 if (constructor is not ConstructorInfo)
                 {
                     constructedType = null;
@@ -1680,7 +1465,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         Object: { } receiver,
                         Property: NameExpression member
                     } ||
-                    !_clrTypes.TryGetValue(receiver, out var owner))
+                    _clrTypes?.TryGetValue(receiver, out var owner) != true)
                 {
                     return false;
                 }
@@ -1691,8 +1476,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     member.Identifier?.Value,
                     isStatic,
                     call,
-                    GetAnalyzedType,
-                    GetAnalyzedClrType);
+                    HostArgumentType,
+                    _clrArgumentType ??= GetAnalyzedClrType);
                 if (method == null)
                 {
                     return false;
@@ -1711,7 +1496,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 member = null;
                 if (property?.Object == null ||
                     property.Property is not NameExpression name ||
-                    !_clrTypes.TryGetValue(property.Object, out var owner))
+                    _clrTypes?.TryGetValue(property.Object, out var owner) != true)
                 {
                     return false;
                 }
@@ -1743,20 +1528,17 @@ namespace AuroraScript.Compiler.Backend.Code
                     registered == owner;
             }
 
-            private FlowValueType GetAnalyzedType(Expression expression)
+            public FlowValueType GetExpressionType(Expression expression)
             {
                 return expression != null &&
-                    _expressionTypes.TryGetValue(expression, out var type)
+                    _expressions.TryGetType(expression, out var type)
                         ? type
                         : FlowValueType.Dynamic;
             }
 
             private Type GetAnalyzedClrType(Expression expression)
             {
-                return expression != null &&
-                    _clrTypes.TryGetValue(expression, out var type)
-                        ? type
-                        : null;
+                return expression == null ? null : _clrTypes?.GetValueOrDefault(expression);
             }
 
             private HostNativeObjectDescriptor InferNativeObjectType(Expression expression)
@@ -1790,15 +1572,6 @@ namespace AuroraScript.Compiler.Backend.Code
                             check.AssertedType,
                             out var asserted):
                         return asserted;
-                    case NameExpression name when _function.IsModuleInitializer &&
-                        _module.Declaration.TryGetContext(name.Identifier?.Value, out var context) &&
-                        TypeReferenceFacts.TryGetNativeObject(_hostExports, context.DeclaredType, out var contextType):
-                        return contextType;
-                    case NameExpression name when TryGetModuleValue(name, out var moduleValue):
-                        return moduleValue.NativeType;
-                    case NameExpression name
-                        when _names.TryGetValue(name, out var binding) && binding.IsLocal:
-                        return _localNativeObjectTypes[binding.Local.Value];
                     case FunctionCallExpression call
                         when TryGetNativeMethodCall(call, out _, out var method) &&
                             method.ReturnKind == AuroraExportValueKind.Object &&
@@ -1832,9 +1605,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                 out var callableReturned):
                         return callableReturned;
                     case GetPropertyExpression property
-                        when _nativeObjectTypes.TryGetValue(
-                                property.Object,
-                                out var receiver) &&
+                        when _nativeObjectTypes?.TryGetValue(property.Object, out var receiver) == true &&
                             TryGetStaticPropertyName(
                                 property.Property,
                                 out var memberName):
@@ -1855,16 +1626,8 @@ namespace AuroraScript.Compiler.Backend.Code
                             return getterType;
                         }
                         return null;
-                    case AssignmentExpression assignment:
-                        return _nativeObjectTypes.TryGetValue(assignment.Right, out var assigned)
-                            ? assigned
-                            : null;
                     case GroupExpression group when group.Expressions.Count != 0:
-                        return _nativeObjectTypes.TryGetValue(
-                            group.Expressions[group.Expressions.Count - 1],
-                            out var grouped)
-                                ? grouped
-                                : null;
+                        return _nativeObjectTypes?.GetValueOrDefault(group.Expressions[group.Expressions.Count - 1]);
                     default:
                         return null;
                 }
@@ -1938,7 +1701,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 method = null;
                 if (call?.Target is not GetPropertyExpression property ||
                     !TryGetStaticPropertyName(property.Property, out var name) ||
-                    !_nativeObjectTypes.TryGetValue(property.Object, out var receiver) ||
+                    _nativeObjectTypes?.TryGetValue(property.Object, out var receiver) != true ||
                     !receiver.TryGetMethod(name, out var candidate))
                 {
                     return false;
@@ -1965,7 +1728,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 bool useDynamicForExtraArguments = false)
             {
                 var hasParams = HostExportArgumentFacts.HasParams(parameterKinds);
-                if (HasSpreadArgument(call) || call.Arguments.Count < requiredCount ||
+                if (call.HasSpread || call.Arguments.Count < requiredCount ||
                     !hasParams && useDynamicForExtraArguments && call.Arguments.Count > parameterKinds.Length)
                 {
                     return false;
@@ -1980,10 +1743,10 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (!HostExportArgumentFacts.CanPass(
                             parameterKind,
                             parameterType,
-                            _expressionTypes.TryGetValue(argument, out var argumentType)
+                            _expressions.TryGetType(argument, out var argumentType)
                                 ? argumentType
                                 : FlowValueType.Dynamic,
-                            _nativeObjectTypes.TryGetValue(argument, out var argumentNative)
+                            _nativeObjectTypes?.TryGetValue(argument, out var argumentNative) == true
                                 ? argumentNative.ClrType
                                 : null))
                     {
@@ -1991,18 +1754,6 @@ namespace AuroraScript.Compiler.Backend.Code
                     }
                 }
                 return true;
-            }
-
-            private static bool HasSpreadArgument(FunctionCallExpression call)
-            {
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    if (call.Arguments[i] is SpreadExpression)
-                    {
-                        return true;
-                    }
-                }
-                return false;
             }
 
             /// <summary>
@@ -2014,7 +1765,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 out FlowValueType type)
             {
                 type = FlowValueType.Dynamic;
-                if (!_nativeObjectTypes.TryGetValue(property.Object, out var receiver) ||
+                if (_nativeObjectTypes?.TryGetValue(property.Object, out var receiver) != true ||
                     !TryGetStaticPropertyName(property.Property, out var name))
                 {
                     return false;
@@ -2066,15 +1817,6 @@ namespace AuroraScript.Compiler.Backend.Code
                     return asserted;
                 }
 
-                if (expression is NameExpression name &&
-                    _names.TryGetValue(name, out var binding) &&
-                    binding.IsLocal)
-                {
-                    return _localStructuralTypes[binding.Local.Value];
-                }
-                if (expression is NameExpression moduleName && TryGetModuleValue(moduleName, out var moduleValue))
-                    return moduleValue.StructuralType;
-
                 if (expression is FunctionCallExpression predictedCall &&
                     _callableReturnPrediction?.Invoke(predictedCall.Target)?.StructuralType is { } predictedStructural)
                     return predictedStructural;
@@ -2103,12 +1845,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (expression is GetPropertyExpression property)
                 {
                     return InferStructuralFieldType(property);
-                }
-
-                if (expression is AssignmentExpression assignment &&
-                    _structuralTypes.TryGetValue(assignment.Right, out var assigned))
-                {
-                    return assigned;
                 }
 
                 if (expression is MapExpression)
@@ -2157,18 +1893,13 @@ namespace AuroraScript.Compiler.Backend.Code
                     return null;
                 }
 
-                if (parent is AssignmentExpression assignment &&
-                    ReferenceEquals(UnwrapGroups(assignment.Right), expression))
-                {
-                    return InferStructuralType(assignment.Left);
-                }
-
-                if (parent is VariableDeclaration variable &&
-                    ReferenceEquals(UnwrapGroups(variable.Initializer), expression) &&
-                    _declarations.TryGetValue(variable, out var slot))
-                {
-                    return _localStructuralTypes[slot.Value];
-                }
+                // Only the target's declaration can impose a shape on a new map.
+                if (parent is AssignmentExpression { Left: NameExpression target } assignment &&
+                    ReferenceEquals(UnwrapGroups(assignment.Right), expression) &&
+                    _names.TryGetValue(target, out var binding) &&
+                    TypeReferenceFacts.TryGetCustomType(_module.Declaration,
+                        TypeReferenceFacts.GetBindingContract(_module, _function, binding), out var declared))
+                    return declared;
 
                 return null;
             }
@@ -2192,16 +1923,6 @@ namespace AuroraScript.Compiler.Backend.Code
                     _module, _function, _names, _structuralTypes, expression,
                     out declaration, out declarationModule);
 
-            private static Expression UnwrapGroups(Expression expression)
-            {
-                while (expression is GroupExpression group &&
-                    group.Expressions.Count == 1)
-                {
-                    expression = group.Expressions[0];
-                }
-                return expression;
-            }
-
             private static AstNode SkipGroups(AstNode node)
             {
                 while (node is GroupExpression group)
@@ -2214,74 +1935,71 @@ namespace AuroraScript.Compiler.Backend.Code
             /// <summary>
             /// Per-local shape facts that only survive a branch when both paths agree.
             /// </summary>
-            private readonly struct ShapeSnapshot
+            private struct LocalShape
             {
-                public ShapeSnapshot(
-                    TypeDeclaration[] structural,
-                    HostNativeObjectDescriptor[] nativeObjects,
-                    Type[] clrTypes)
-                {
-                    Structural = structural;
-                    NativeObjects = nativeObjects;
-                    ClrTypes = clrTypes;
-                }
-
-                public TypeDeclaration[] Structural { get; }
-                public HostNativeObjectDescriptor[] NativeObjects { get; }
-                public Type[] ClrTypes { get; }
+                public TypeDeclaration Structural;
+                public HostNativeObjectDescriptor Native;
+                public Type Clr;
             }
 
-            private ShapeSnapshot SnapshotStructural()
+            private LocalShape ExpressionShape(Expression value)
             {
-                // Scratch storage follows branch nesting, not the number of analysis passes.
-                var snapshots = _shapeSnapshots ??= new List<ShapeSnapshot>();
-                if (_shapeSnapshotCount == snapshots.Count)
-                {
-                    snapshots.Add(new ShapeSnapshot(
-                        new TypeDeclaration[_localStructuralTypes.Length],
-                        new HostNativeObjectDescriptor[_localNativeObjectTypes.Length],
-                        new Type[_localClrTypes.Length]));
-                }
-                var snapshot = snapshots[_shapeSnapshotCount++];
-                Array.Copy(_localStructuralTypes, snapshot.Structural, _localStructuralTypes.Length);
-                Array.Copy(_localNativeObjectTypes, snapshot.NativeObjects, _localNativeObjectTypes.Length);
-                Array.Copy(_localClrTypes, snapshot.ClrTypes, _localClrTypes.Length);
-                return snapshot;
+                LocalShape shape = default;
+                if (value == null) return shape;
+                _structuralTypes?.TryGetValue(value, out shape.Structural);
+                _nativeObjectTypes?.TryGetValue(value, out shape.Native);
+                _clrTypes?.TryGetValue(value, out shape.Clr);
+                return shape;
             }
 
-            private void RestoreStructural(ShapeSnapshot snapshot)
+            private void SetShape(int slot, LocalShape shape)
             {
-                Array.Copy(
-                    snapshot.Structural,
-                    _localStructuralTypes,
-                    snapshot.Structural.Length);
-                Array.Copy(
-                    snapshot.NativeObjects,
-                    _localNativeObjectTypes,
-                    snapshot.NativeObjects.Length);
-                Array.Copy(snapshot.ClrTypes, _localClrTypes, snapshot.ClrTypes.Length);
+                if (_localShapes == null)
+                {
+                    if (shape.Structural == null && shape.Native == null && shape.Clr == null) return;
+                    _localShapes = RentShapes();
+                    Array.Clear(_localShapes);
+                }
+                _localShapes[slot] = shape;
             }
 
-            private void IntersectStructural(ShapeSnapshot other)
+            // Null represents a path with no shape facts. Only live branches
+            // need distinct buffers, and the entry contracts stay immutable.
+            private LocalShape[] RentShapes() =>
+                _freeShapes != null && _freeShapes.TryPop(out var buffer) ? buffer : new LocalShape[_locals.Length];
+
+            private LocalShape[] CopyShapes(LocalShape[] source)
             {
-                for (var i = 0; i < _localStructuralTypes.Length; i++)
+                if (source == null) return null;
+                var copy = RentShapes();
+                source.CopyTo(copy, 0);
+                return copy;
+            }
+
+            private void ReleaseShapes(LocalShape[] shapes)
+            {
+                if (shapes != null) (_freeShapes ??= new()).Push(shapes);
+            }
+
+            private void JoinShapes(LocalShape[] other)
+            {
+                if (other == null)
                 {
-                    if (!ReferenceEquals(_localStructuralTypes[i], other.Structural[i]))
+                    ReleaseShapes(_localShapes);
+                    _localShapes = null;
+                    return;
+                }
+                if (_localShapes != null)
+                {
+                    for (var i = 0; i < _localShapes.Length; i++)
                     {
-                        _localStructuralTypes[i] = null;
-                        _changed = true;
-                    }
-                    if (!ReferenceEquals(_localNativeObjectTypes[i], other.NativeObjects[i]))
-                    {
-                        _localNativeObjectTypes[i] = null;
-                        _changed = true;
-                    }
-                    if (_localClrTypes[i] != other.ClrTypes[i])
-                    {
-                        _localClrTypes[i] = null;
-                        _changed = true;
+                        ref var shape = ref _localShapes[i];
+                        if (shape.Structural != other[i].Structural) shape.Structural = null;
+                        if (shape.Native != other[i].Native) shape.Native = null;
+                        if (shape.Clr != other[i].Clr) shape.Clr = null;
                     }
                 }
+                ReleaseShapes(other);
             }
 
             private bool TryGetStructuralFieldType(
@@ -2383,7 +2101,7 @@ namespace AuroraScript.Compiler.Backend.Code
             private bool TryGetDirectReturn(FunctionCallExpression call, out FlowValueType result)
             {
                 result = FlowValueType.None;
-                if (_directReturnTypes == null || !_binding.TryGetDirectCallee(call, out var id, out var scalarLambda) ||
+                if (call.HasSpread || _directReturnTypes == null || !_binding.TryGetCallee(call, out var id, out var scalarLambda) ||
                     !_directReturnTypes.TryGetValue(id, out result)) return false;
                 return result == FlowValueType.None ? _optimisticDirect : CanUseDirectReturn(call, id, scalarLambda);
             }
@@ -2397,93 +2115,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     return false;
                 }
 
-                var parameters = _directParameterTypes[index];
-                if (parameters == null)
-                {
-                    return false;
-                }
-
-                if (scalarLambda)
-                {
-                    for (var i = 0; i < parameters.Length; i++)
-                        if (!_expressionTypes.TryGetValue(call.Arguments[i], out var actual) ||
-                            !FlowValueTypeFacts.CanPassScalarLambdaArgument(parameters[i], actual)) return false;
-                    return true;
-                }
-
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    if (call.Arguments[i] is SpreadExpression)
-                    {
-                        return false;
-                    }
-                }
-
-                for (var i = 0; i < parameters.Length; i++)
-                {
-                    if (!FlowValueTypeFacts.IsNativeDirectParameter(parameters[i]))
-                    {
-                        continue;
-                    }
-
-                    if (i >= call.Arguments.Count ||
-                        !_expressionTypes.TryGetValue(call.Arguments[i], out var argumentType) ||
-                        !FlowValueTypeFacts.CanPassNativeArgument(parameters[i], argumentType))
-                    {
-                        if (i >= call.Arguments.Count &&
-                            _module.HasDefaultParameter(function, i))
-                        {
-                            continue;
-                        }
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-
-
-            private bool CanUseImportedNativeCall(
-                FunctionCallExpression call,
-                FunctionPlan target)
-            {
-                var parameters = target.Declaration.Parameters;
-                for (var i = 0; i < parameters.Count; i++)
-                {
-                    var type = TypeReferenceFacts.GetFlowType(
-                        target.Declaration.Parent as ModuleDeclaration,
-                        parameters[i].DeclaredType);
-                    if (!RequiresNativeProof(type))
-                    {
-                        continue;
-                    }
-                    if (i >= call.Arguments.Count ||
-                        !FlowValueTypeFacts.CanPassNativeArgument(
-                            new DirectParameterType(type),
-                            _expressionTypes.TryGetValue(
-                                call.Arguments[i],
-                                out var argumentType)
-                                    ? argumentType
-                                    : FlowValueType.Dynamic))
-                    {
-                        if (i >= call.Arguments.Count &&
-                            parameters[i].Initializer != null)
-                        {
-                            continue;
-                        }
-                        return false;
-                    }
-                }
-                return true;
-            }
-
-            private static bool RequiresNativeProof(
-                FlowValueType type)
-            {
-                return FlowValueTypeFacts.IsNumeric(type) ||
-                    type == FlowValueType.Boolean ||
-                    type == FlowValueType.String ||
-                    FlowValueTypeFacts.IsPackedArray(type);
+                return _directParameterTypes[index] is { } parameters &&
+                    FlowValueTypeFacts.CanPassArguments(call, _module.Functions[index], parameters, this, scalarLambda);
             }
 
             private static bool CanStoreCompoundResult(
@@ -2498,38 +2131,77 @@ namespace AuroraScript.Compiler.Backend.Code
                     FlowValueTypeFacts.IsNumberCompatible(result);
             }
 
+            private LocalShape ContractShape(TypeReference contract)
+            {
+                LocalShape shape = default;
+                TypeReferenceFacts.TryGetCustomType(_module.Declaration, contract, out shape.Structural);
+                TypeReferenceFacts.TryGetNativeObject(_hostExports, contract, out shape.Native);
+                TypeReferenceFacts.TryGetClrType(_hostExports, contract, out shape.Clr);
+                return shape;
+            }
+
             private FlowValueType AnalyzeName(NameExpression name)
             {
-                if (!_names.TryGetValue(name, out var binding))
-                {
-                    return FlowValueType.Dynamic;
-                }
+                // Resolve storage, path range and shape from the same binding and read.
+                var binding = _names.TryGetValue(name, out var bound) ? bound : BoundName.Unbound;
+                var type = FlowValueType.Dynamic;
+                LocalShape shape = default;
+                (long Min, long Max) range = default;
+                var known = false;
                 if (binding.IsContext && _module.Declaration.TryGetContext(binding.Name, out var context))
                 {
-                    var contextType = TypeReferenceFacts.GetFlowType(_module.Declaration, context.DeclaredType, _hostExports);
-                    return contextType == FlowValueType.None ? FlowValueType.Object : contextType;
+                    type = TypeReferenceFacts.GetFlowType(_module.Declaration, context.DeclaredType, _hostExports);
+                    if (type == FlowValueType.None) type = FlowValueType.Object;
+                    TypeReferenceFacts.TryGetNativeObject(_hostExports, context.DeclaredType, out shape.Native);
                 }
-                if (binding.HasConstant)
+                else if (binding.HasConstant)
                 {
-                    return FromDatum(
-                        binding.Constant,
-                        binding.ConstantNumericHint);
+                    type = FromDatum(binding.Constant, binding.ConstantNumericHint);
+                    if (binding.Constant.Kind == ValueKind.Number && TypeCheckOps.IsInt32(binding.Constant.Number))
+                    {
+                        known = true;
+                        range.Min = range.Max = (int)binding.Constant.Number;
+                    }
                 }
-                if (binding.IsLocal)
+                else if (binding.IsLocal)
                 {
-                    var type = _locals[binding.Local.Value];
-                    if (type == FlowValueType.Number && _guardedIntegerRanges.TryGetValue(binding.Local.Value, out var range) &&
-                        FitsInt32(range.Min, range.Max)) return FlowValueType.Int32;
-                    return type == FlowValueType.None ? FlowValueType.Dynamic : type;
+                    var slot = binding.Local.Value;
+                    type = _locals[slot];
+                    if (type == FlowValueType.None) type = FlowValueType.Dynamic;
+                    ref var state = ref _slotStates[slot];
+                    if (state.Dependency == ReadDependency.None) state.Dependency = ReadDependency.Type;
+                    if (FlowValueTypeFacts.IsNumberCompatible(type))
+                    {
+                        known = _guardedIntegerRanges?.TryGetValue(slot, out range) == true;
+                        if (!known)
+                        {
+                            // Missing facts are dependencies too. A later pass may prove an invariant.
+                            state.Dependency = ReadDependency.Range;
+                            known = _invariantIntegerRanges?.TryGetValue(slot, out range) == true;
+                        }
+                        else if (type == FlowValueType.Number && FitsInt32(range.Min, range.Max))
+                            type = FlowValueType.Int32;
+                    }
+                    if (_localShapes != null) shape = _localShapes[slot];
                 }
-                if (binding.Upvalue.IsValid)
+                else if (binding.Upvalue.IsValid) type = GetUpvalueType(binding.Upvalue);
+                else if (TryGetModuleValue(binding, out var moduleValue))
                 {
-                    return GetUpvalueType(binding.Upvalue);
+                    if (moduleValue.CacheDeclaration != null)
+                        (_moduleCachedReads ??= new())[name] = moduleValue.CacheDeclaration;
+                    type = moduleValue.Type;
+                    shape.Native = moduleValue.NativeType;
+                    shape.Structural = moduleValue.StructuralType;
                 }
-                if (!TryGetModuleValue(name, out var moduleValue)) return FlowValueType.Dynamic;
-                if (moduleValue.CacheDeclaration != null)
-                    (_moduleCachedReads ??= new())[name] = moduleValue.CacheDeclaration;
-                return moduleValue.Type;
+                else if (binding.ModuleSymbol.IsValid && TypeReferenceFacts.GetBindingContract(_module, _function, binding) is { } contract)
+                {
+                    type = TypeReferenceFacts.GetFlowType(_module.Declaration, contract, _hostExports);
+                    shape = ContractShape(contract);
+                }
+                else if (binding.IsUnshadowedGlobal)
+                    _clrCatalog.TryGetType(name.Identifier?.Value, 0, out shape.Clr);
+                RecordShape(name, shape);
+                return RecordValue(name, type, known, range.Min, range.Max);
             }
 
             private FlowValueType GetUpvalueType(UpvalueSlotId slot)
@@ -2570,7 +2242,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (call.Arguments[i] is SpreadExpression) return false;
                     if (i < factory.ParameterKinds.Length &&
                         !HostExportArgumentFacts.CanPass(factory.ParameterKinds[i], factory.GetScriptParameterType(i),
-                            _expressionTypes[call.Arguments[i]])) return false;
+                            _expressions[call.Arguments[i]])) return false;
                 }
                 return true;
             }
@@ -2712,7 +2384,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 _nativeCalls?.Remove(call);
                 if (call.Target is not GetPropertyExpression property ||
                     !TryGetStaticPropertyName(property.Property, out var name) ||
-                    !_expressionTypes.TryGetValue(property.Object, out var receiver))
+                    !_expressions.TryGetType(property.Object, out var receiver))
                     return false;
                 if (!_hostExports.TryGetNativeValue(receiver, out var owner)) return false;
                 var binding = owner.BindValueMethod(name, call.Arguments, HostArgumentType, receiver, HostArgumentClrType);
@@ -2724,152 +2396,14 @@ namespace AuroraScript.Compiler.Backend.Code
                 return true;
             }
 
-            private bool IsDirectFunctionCall(FunctionCallExpression call)
-            {
-                return call?.Target is NameExpression name &&
-                    _names.TryGetValue(name, out var binding) &&
-                    binding.DirectFunction.IsValid;
-            }
-
-            private void MergeLocalFields(LocalSlotId slot, MapExpression map)
-            {
-                if (!slot.IsValid ||
-                    _invalidLocalFields.Contains(slot.Value) ||
-                    IsCaptured(slot))
-                {
-                    return;
-                }
-
-                var fields = new Dictionary<string, FlowValueType>(StringComparer.Ordinal);
-                for (var i = 0; i < map.Entries.Count; i++)
-                {
-                    if (map.Entries[i] is not MapKeyValueExpression entry ||
-                        string.IsNullOrEmpty(entry.Key?.Value))
-                    {
-                        InvalidateLocalFields(slot);
-                        return;
-                    }
-                    if (_expressionTypes.TryGetValue(entry.Value, out var fieldType) &&
-                        FlowValueTypeFacts.IsPackedArray(fieldType))
-                    {
-                        fields[entry.Key.Value] = fieldType;
-                    }
-                    else
-                    {
-                        // A later duplicate field replaces the earlier value.
-                        fields.Remove(entry.Key.Value);
-                    }
-                }
-
-                if (!_localFields.TryGetValue(slot.Value, out var existing))
-                {
-                    _localFields[slot.Value] = fields;
-                    _changed = true;
-                    return;
-                }
-
-                List<string> mismatches = null;
-                foreach (var pair in existing)
-                {
-                    if (!fields.TryGetValue(pair.Key, out var fieldType) ||
-                        fieldType != pair.Value)
-                    {
-                        (mismatches ??= new List<string>()).Add(pair.Key);
-                    }
-                }
-                if (mismatches == null)
-                {
-                    return;
-                }
-                for (var i = 0; i < mismatches.Count; i++)
-                {
-                    existing.Remove(mismatches[i]);
-                }
-                _changed = true;
-            }
-
-            private bool TryGetLocalFieldType(
-                GetPropertyExpression property,
-                out FlowValueType type)
+            private bool TryGetLocalFieldType(GetPropertyExpression property, out FlowValueType type)
             {
                 type = FlowValueType.Dynamic;
                 return property.Object is NameExpression name &&
-                    _names.TryGetValue(name, out var binding) &&
-                    binding.IsLocal &&
-                    TryGetStaticPropertyName(property.Property, out var fieldName) &&
-                    _localFields.TryGetValue(binding.Local.Value, out var fields) &&
-                    fields.TryGetValue(fieldName, out type);
-            }
-
-            private void UpdateLocalField(
-                Expression objectExpression,
-                Expression propertyExpression,
-                FlowValueType valueType)
-            {
-                if (!TryGetLocalSlot(objectExpression, out var slot) ||
-                    !_localFields.TryGetValue(slot.Value, out var fields))
-                {
-                    return;
-                }
-                if (!TryGetStaticPropertyName(propertyExpression, out var fieldName))
-                {
-                    InvalidateLocalFields(slot);
-                    return;
-                }
-                if (fields.TryGetValue(fieldName, out var fieldType) &&
-                    fieldType != valueType)
-                {
-                    InvalidateLocalFields(slot);
-                }
-            }
-
-            private void InvalidateLocalFieldsForMutation(Expression expression)
-            {
-                switch (expression)
-                {
-                    case GetPropertyExpression property:
-                        InvalidateLocalFieldsUsedAsValue(property.Object);
-                        break;
-                    case GetElementExpression element:
-                        InvalidateLocalFieldsUsedAsValue(element.Object);
-                        break;
-                    default:
-                        InvalidateLocalFieldsUsedAsValue(expression);
-                        break;
-                }
-            }
-
-            private void InvalidateLocalFieldsUsedAsValue(Expression expression)
-            {
-                if (TryGetLocalSlot(expression, out var slot))
-                {
-                    InvalidateLocalFields(slot);
-                }
-            }
-
-            private bool TryGetLocalSlot(Expression expression, out LocalSlotId slot)
-            {
-                slot = LocalSlotId.Invalid;
-                if (expression is not NameExpression name ||
-                    !_names.TryGetValue(name, out var binding) ||
-                    !binding.IsLocal)
-                {
-                    return false;
-                }
-                slot = binding.Local;
-                return true;
-            }
-
-            private void InvalidateLocalFields(LocalSlotId slot)
-            {
-                if (!slot.IsValid || !_invalidLocalFields.Add(slot.Value))
-                {
-                    return;
-                }
-                if (_localFields.Remove(slot.Value))
-                {
-                    _changed = true;
-                }
+                    _names.TryGetValue(name, out var binding) && binding.IsLocal &&
+                    TryGetStaticPropertyName(property.Property, out var field) &&
+                    _binding.LocalDefinitions.TryGetFieldInitializer(binding.Local, field, out var value) &&
+                    _expressions.TryGetType(value, out type) && FlowValueTypeFacts.IsPackedArray(type);
             }
 
             private static bool TryGetStaticPropertyName(
@@ -2886,63 +2420,24 @@ namespace AuroraScript.Compiler.Backend.Code
                 return false;
             }
 
-            private void WriteTarget(
-                Expression target,
-                FlowValueType type,
-                TypeDeclaration structuralType,
-                HostNativeObjectDescriptor nativeObjectType = null,
-                Type clrType = null)
+            private void WriteTarget(Expression target, FlowValueType type, bool known, long min, long max, LocalShape shape = default)
             {
-                WriteModuleTarget(target, type, structuralType, nativeObjectType);
-                if (target is NameExpression name &&
-                    _names.TryGetValue(name, out var binding) &&
-                    (binding.IsLocal || _function.IsModuleInitializer && binding.Local.IsValid))
-                {
-                    if (IsCaptured(binding.Local))
-                    {
-                        nativeObjectType = null;
-                        clrType = null;
-                    }
-                    InvalidateLocalFields(binding.Local);
-                    _guardedIntegerRanges.Remove(binding.Local.Value);
-                    _indexWriteVersions[binding.Local.Value] = IndexVersion(binding.Local.Value) + 1;
-                    _writtenLocals[binding.Local.Value] = true;
-                    if (_function.LocalSlots[binding.Local.Value].Declaration is ParameterDeclaration parameter)
-                    {
-                        if (TypeReferenceFacts.TryGetCustomType(_module.Declaration, parameter.DeclaredType, out var declaredShape))
-                            structuralType = declaredShape;
-                        if (!IsCaptured(binding.Local) &&
-                            TypeReferenceFacts.TryGetNativeObject(_hostExports, parameter.DeclaredType, out var declaredNative))
-                            nativeObjectType = declaredNative;
-                    }
-                    if (!ReferenceEquals(
-                        _localStructuralTypes[binding.Local.Value],
-                        structuralType))
-                    {
-                        _localStructuralTypes[binding.Local.Value] = structuralType;
-                        _changed = true;
-                    }
-                    if (!ReferenceEquals(
-                        _localNativeObjectTypes[binding.Local.Value],
-                        nativeObjectType))
-                    {
-                        _localNativeObjectTypes[binding.Local.Value] = nativeObjectType;
-                        _changed = true;
-                    }
-                    if (_localClrTypes[binding.Local.Value] != clrType)
-                    {
-                        _localClrTypes[binding.Local.Value] = clrType;
-                        _changed = true;
-                    }
-                    MergeLocal(binding.Local, type);
+                if (target is not NameExpression name || !_names.TryGetValue(name, out var binding)) return;
+                if (_function.IsModuleInitializer && binding.ModuleSymbol.IsValid)
+                    WriteModuleTarget(binding, type, shape.Structural, shape.Native);
+                if (!binding.Local.IsValid) return;
 
-                }
-                else if (target is GetElementExpression element)
+                var slot = binding.Local.Value;
+                if (IsCaptured(binding.Local)) shape = default;
+                InvalidateStringIndex(slot);
+                if (_entryShapes != null && _function.LocalSlots[slot].IsParameter)
                 {
-                    var indexType = _expressionTypes.TryGetValue(element.Index, out var analyzedIndex)
-                        ? analyzedIndex
-                        : FlowValueType.Dynamic;
+                    shape.Structural = _entryShapes[slot].Structural ?? shape.Structural;
+                    shape.Native = _entryShapes[slot].Native ?? shape.Native;
                 }
+                SetShape(slot, shape);
+                MergeLocal(binding.Local, type);
+                RecordIntegerRange(binding.Local, binding.IsLocal && known, min, max);
             }
 
             private void MergeLocal(LocalSlotId slot, FlowValueType type)
@@ -2952,9 +2447,9 @@ namespace AuroraScript.Compiler.Backend.Code
                     return;
                 }
                 if (IsCaptured(slot)) type = FlowValueType.Dynamic;
-                else if (_forcedLocalTypes[slot.Value] != FlowValueType.None)
+                else if (_slotStates[slot.Value].FixedStorage != FlowValueType.None)
                 {
-                    type = _forcedLocalTypes[slot.Value];
+                    type = _slotStates[slot.Value].FixedStorage;
                 }
                 if (type == FlowValueType.None && _optimisticDirect)
                 {
@@ -2965,63 +2460,38 @@ namespace AuroraScript.Compiler.Backend.Code
                     type == FlowValueType.None ? FlowValueType.Dynamic : type);
                 if (merged != _locals[slot.Value])
                 {
+                    // Later reads see the new type immediately. Only earlier reads
+                    // of this slot can depend on the old value.
+                    _needsReanalysis |= _slotStates[slot.Value].Dependency != ReadDependency.None;
                     _locals[slot.Value] = merged;
-                    _changed = true;
                 }
 
             }
 
-            private bool ApplyLocalCoercionStorage(AstNode body)
+            private bool PlanLocalStorage()
             {
-                var demands = new LocalCoercionAnalyzer(
-                    _module,
-                    _function,
-                    _names,
-                    _expressionTypes,
-                    _directParameterTypes,
-                    IsCaptured).Analyze(body);
+                if (!_definitionCandidates.AsSpan().Contains(true)) return false;
+                if (_names.Count != 0)
+                    new LocalCoercionAnalyzer(_binding, _expressions, _directParameterTypes, _slotStates).Analyze();
+
                 var changed = false;
-                for (var i = 0; i < demands.Length; i++)
+                for (var i = 0; i < _locals.Length; i++)
                 {
-                    var type = demands[i] switch
-                    {
-                        NativeCoercionKind.ArithmeticNumber => FlowValueType.Number,
-                        NativeCoercionKind.Boolean => FlowValueType.Boolean,
-                        NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift =>
-                            FlowValueType.Int32,
-                        _ => FlowValueType.None
-                    };
-                    if (type == FlowValueType.None ||
-                        _forcedLocalTypes[i] == type ||
-                        _locals[i] == type)
-                    {
-                        continue;
-                    }
-                    // The demand only states which native representation every
-                    // use needs. Flow analysis may already have proven a
-                    // narrower one, and promoting it back would reintroduce the
-                    // double round trip this pass exists to remove.
-                    if (type == FlowValueType.Number &&
-                        _locals[i] is FlowValueType.Int32 or FlowValueType.UInt32 or
-                            FlowValueType.Int64 or FlowValueType.UInt64)
-                    {
-                        continue;
-                    }
-                    _forcedLocalTypes[i] = type;
-                    _locals[i] = type;
-                    changed = true;
+                    if (!_definitionCandidates[i] || _slotStates[i].FixedStorage != FlowValueType.None) continue;
+                    ref var state = ref _slotStates[i];
+                    var storage = _locals[i];
+                    if (!FlowValueTypeFacts.IsNumeric(storage) && HasOnlyNumberDefinitions(i))
+                        storage = FlowValueType.Number;
+
+                    // A numeric use accepts an already proven integer representation.
+                    if (!state.CannotCoerce && state.Demand != NativeCoercionKind.None &&
+                        !(state.Demand == NativeCoercionKind.ArithmeticNumber && FlowValueTypeFacts.IsNumeric(storage)))
+                        storage = DirectParameterType.FromCoercion(state.Demand).Type;
+                    if (storage == _locals[i]) continue;
+                    state.FixedStorage = _locals[i] = storage;
+                    changed |= state.Dependency != ReadDependency.None;
                 }
                 return changed;
-            }
-
-            private bool IsInt32PackedElement(GetElementExpression element)
-            {
-                return _expressionTypes.TryGetValue(element.Object, out var owner) &&
-                    owner is FlowValueType.Int32Array or
-                        FlowValueType.Int8Array or
-                        FlowValueType.Int16Array or
-                        FlowValueType.UInt8Array or
-                        FlowValueType.UInt16Array;
             }
 
             private FunctionDeclaration GetDirectCallDeclaration(FunctionCallExpression call)
@@ -3036,24 +2506,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 return index >= 0 ? _module.Functions[index].Declaration : null;
             }
 
-            private FlowValueType GetDeclaredCallReturnType(FunctionCallExpression call) =>
-                TypeReferenceFacts.GetFlowType(
-                    _module.Declaration, GetDirectCallDeclaration(call)?.ReturnType, _hostExports);
-
-            private bool ApplyExactNumericStorage()
-            {
-                var changed = false;
-                for (var i = 0; i < _locals.Length; i++)
-                {
-                    if (!_definitionCandidates[i] || FlowValueTypeFacts.IsNumeric(_locals[i]) ||
-                        _forcedLocalTypes[i] == FlowValueType.Number || !HasOnlyNumberDefinitions(i))
-                        continue;
-                    _forcedLocalTypes[i] = _locals[i] = FlowValueType.Number;
-                    changed = true;
-                }
-                return changed;
-            }
-
             private bool HasOnlyNumberDefinitions(int slot)
             {
                 var hasDefinition = false;
@@ -3062,46 +2514,68 @@ namespace AuroraScript.Compiler.Backend.Code
                     // A mutation writes a numeric value. An assignment whose RHS is a
                     // mutation still contributes its own expression type to its target.
                     if (definition.IsMutation) continue;
-                    if (definition.Value == null || !_expressionTypes.TryGetValue(definition.Value, out var type) ||
+                    if (definition.Value == null || !_expressions.TryGetType(definition.Value, out var type) ||
                         !FlowValueTypeFacts.IsNumberCompatible(type)) return false;
                     hasDefinition = true;
                 }
                 return hasDefinition;
             }
 
-            private bool IsCaptured(LocalSlotId slot)
+            private bool IsCaptured(LocalSlotId slot) => _binding.LocalDefinitions.IsCaptured(slot);
+
+            private void AnalyzeFor(ForStatement loop)
             {
-                for (var i = 0; i < _function.CapturedLocalSlots.Length; i++)
+                if (loop.Initializer is Statement initializer) AnalyzeStatement(initializer);
+                else if (loop.Initializer is Expression expression) AnalyzeExpression(expression);
+
+                // Only the possible counter needs its incoming lower bound.
+                var counter = LocalSlotId.Invalid;
+                if (loop.Condition is BinaryExpression { Left: NameExpression name } comparison &&
+                    (comparison.Operator == Operator.LessThan || comparison.Operator == Operator.LessThanOrEqual) &&
+                    _names.TryGetValue(name, out var binding) && binding.IsLocal && !IsCaptured(binding.Local))
+                    counter = binding.Local;
+                var min = counter.IsValid && _guardedIntegerRanges?.TryGetValue(counter.Value, out var entry) == true
+                    ? entry.Min : int.MinValue;
+
+                InvalidateLoopWrites(loop);
+                var before = SnapshotIntegerRanges();
+                var stringBounds = StringBoundCount;
+                AnalyzeExpression(loop.Condition);
+                RefineIntegerCondition(loop.Condition);
+
+                var outer = _activeInduction;
+                var safe = TryGetSafeInt32Induction(loop, counter, out var incrementorMax);
+                if (loop.Initializer is VariableDeclaration declaration && _declarations.TryGetValue(declaration, out var slot))
                 {
-                    if (_function.CapturedLocalSlots[i].SourceLocal.Equals(slot)) return true;
+                    // An unrelated declaration in the header gives no information
+                    // about the starting value of the variable in the condition.
+                    _slotStates[slot.Value].IsBoundedCounter = safe && counter.Value == slot.Value;
                 }
-                return false;
+                _activeInduction = safe ? counter : LocalSlotId.Invalid;
+                if (safe && _guardedIntegerRanges?.TryGetValue(counter.Value, out var range) == true)
+                    _guardedIntegerRanges[counter.Value] = (Math.Max(min, range.Min), range.Max);
+                AnalyzeStatement(loop.Body);
+                // A continue can skip the body's final writes.
+                InvalidateLoopWrites(loop.Body);
+                if (safe && min <= incrementorMax)
+                    WritableRanges.TryAdd(counter.Value, (min, incrementorMax));
+                AnalyzeExpression(loop.Incrementor);
+                _activeInduction = outer;
+                InvalidateWrittenShapes(loop);
+                RestoreIntegerRanges(before);
+                RestoreStringBounds(stringBounds);
             }
 
-            private bool TryGetSafeInt32Induction(ForStatement statement, out LocalSlotId slot, out long incrementorMax)
+            private bool TryGetSafeInt32Induction(ForStatement statement, LocalSlotId slot, out long incrementorMax)
             {
                 incrementorMax = 0;
-                slot = LocalSlotId.Invalid;
-                if (statement?.Condition is not BinaryExpression condition ||
-                    (condition.Operator != Operator.LessThan &&
-                        condition.Operator != Operator.LessThanOrEqual) ||
-                    condition.Left is not NameExpression conditionName)
-                {
+                if (!slot.IsValid || _locals[slot.Value] != FlowValueType.Int32 ||
+                    statement.Condition is not BinaryExpression condition ||
+                    !_expressions.TryGetType(condition.Right, out var boundType) ||
+                    boundType != FlowValueType.Int32 || WritesLocal(condition.Right, slot))
                     return false;
-                }
-                if (!_names.TryGetValue(conditionName, out var conditionBinding) ||
-                    !conditionBinding.IsLocal ||
-                    IsCaptured(conditionBinding.Local) ||
-                    _locals[conditionBinding.Local.Value] != FlowValueType.Int32 ||
-                    !_expressionTypes.TryGetValue(condition.Right, out var boundType) ||
-                    boundType != FlowValueType.Int32 || WritesLocal(condition.Right, conditionBinding.Local))
-                {
-                    return false;
-                }
 
-                var writes = new Int32InductionWriteAnalyzer(
-                    this,
-                    conditionBinding.Local);
+                var writes = new Int32InductionWriteAnalyzer(this, slot);
                 writes.Analyze(statement.Body, rejectNestedLoops: true);
                 var bodyDelta = writes.MaximumDelta;
                 writes.Analyze(statement.Incrementor, rejectNestedLoops: false);
@@ -3117,7 +2591,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 var bodyMax = condition.Operator == Operator.LessThan ? bound - 1 : bound;
                 if (bodyMax + writes.MaximumDelta > int.MaxValue) return false;
                 incrementorMax = bodyMax + bodyDelta;
-                slot = conditionBinding.Local;
                 return true;
             }
 
@@ -3142,7 +2615,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 expression = ResolveLengthBound(expression);
                 if (expression is not GetPropertyExpression property ||
                     !IsStaticProperty(property.Property, "length") ||
-                    !_expressionTypes.TryGetValue(property.Object, out var ownerType))
+                    !_expressions.TryGetType(property.Object, out var ownerType))
                 {
                     return false;
                 }
@@ -3150,7 +2623,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     FlowValueTypeFacts.IsPackedArray(ownerType);
             }
 
-            private sealed class Int32InductionWriteAnalyzer
+            private struct Int32InductionWriteAnalyzer : IAstChildVisitor
             {
                 private readonly TypeAnalyzer _owner;
                 private readonly LocalSlotId _slot;
@@ -3175,7 +2648,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     Visit(node);
                 }
 
-                private void Visit(AstNode node)
+                public void Visit(AstNode node)
                 {
                     if (!IsValid || !_owner.WritesLocal(node, _slot)) return;
 
@@ -3198,78 +2671,20 @@ namespace AuroraScript.Compiler.Backend.Code
                         return;
                     }
 
-                    if (node is AssignmentExpression assignment &&
-                        _owner.IsLocalName(assignment.Left, _slot) ||
-                        node is ForInStatement forIn &&
-                            _owner.IsLocalName(forIn.Iterator?.Left, _slot))
+                    if (_owner.IsLocalName(WriteTargetOf(node), _slot))
                     {
-                        IsValid = false;
+                        if (!TryGetPositiveStep(node, out var delta) || delta > int.MaxValue - MaximumDelta)
+                            IsValid = false;
+                        else MaximumDelta += delta;
                         return;
                     }
-
-                    if (node is UnaryExpression unary &&
-                        IsMutation(unary.Operator) &&
-                        _owner.IsLocalName(unary.Expression, _slot))
-                    {
-                        if (unary.Operator == Operator.PreIncrement ||
-                            unary.Operator == Operator.PostIncrement)
-                        {
-                            AddDelta(1);
-                            return;
-                        }
-                        IsValid = false;
-                        return;
-                    }
-
-                    if (node is CompoundExpression compound &&
-                        _owner.IsLocalName(compound.Left, _slot))
-                    {
-                        if (compound.Operator.SimplerOperator == Operator.Add &&
-                            TryEvaluateInt32Constant(compound.Right, out var delta) &&
-                            delta > 0)
-                        {
-                            AddDelta(delta);
-                            return;
-                        }
-                        IsValid = false;
-                        return;
-                    }
-
-                    var visitor = new ChildVisitor(this);
-                    AstTraversal.VisitChildren(node, ref visitor);
-                }
-
-                private void AddDelta(int delta)
-                {
-                    try
-                    {
-                        MaximumDelta = checked(MaximumDelta + delta);
-                    }
-                    catch (OverflowException)
-                    {
-                        IsValid = false;
-                    }
-                }
-
-                private readonly struct ChildVisitor : IAstChildVisitor
-                {
-                    private readonly Int32InductionWriteAnalyzer _owner;
-
-                    public ChildVisitor(Int32InductionWriteAnalyzer owner)
-                    {
-                        _owner = owner;
-                    }
-
-                    public void Visit(AstNode node)
-                    {
-                        _owner.Visit(node);
-                    }
+                    AstTraversal.VisitChildren(node, ref this);
                 }
             }
 
-            private bool FunctionWritesLocal(LocalSlotId slot) => WritesLocal(_function.Declaration?.Body, slot);
+            private bool FunctionWritesLocal(LocalSlotId slot) => _binding.LocalDefinitions.WrittenLocals[slot.Value];
 
-            private bool WritesLocal(AstNode node, LocalSlotId slot) => _binding.LocalDefinitions.WritesLocal(node, slot);
+            private bool WritesLocal(AstNode node, LocalSlotId slot) => _binding.LocalDefinitions.Writes(node).Contains(slot.Value);
 
             private bool IsLocalName(Expression expression, LocalSlotId slot)
             {
@@ -3293,275 +2708,27 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (expression is CompoundExpression compound && compound.Operator.SimplerOperator == Operator.Add)
                     return StringMayBeNull(compound.Left, visiting) && StringMayBeNull(compound.Right, visiting);
                 if (expression is NameExpression name && _names.TryGetValue(name, out var binding) &&
-                    binding.IsLocal && _definitionCandidates[binding.Local.Value] &&
-                    _function.LocalSlots[binding.Local.Value].Declaration is not ContextDeclaration)
+                    binding.IsLocal && _definitionCandidates[binding.Local.Value])
                 {
                     var slot = binding.Local.Value;
                     visiting ??= new();
                     if (!visiting.Add(slot)) return false;
                     foreach (var definition in _localDefinitions[slot])
-                        if (definition.Value != null || !_unobservedInitialNulls[slot])
+                        if (definition.Value != null || _unobservedInitialNulls?[slot] != true)
                             if (StringMayBeNull(definition.Value, visiting)) { visiting.Remove(slot); return true; }
                     visiting.Remove(slot);
                     return _localDefinitions[slot].Count == 0;
                 }
                 return true;
             }
-            public static FlowValueType AnalyzeBinary(
-                TypeAnalyzer analyzer,
-                Operator op,
-                Expression leftExpression,
-                Expression rightExpression,
-                FlowValueType left,
-                FlowValueType right)
-            {
-                if (op == Operator.LogicalAnd || op == Operator.LogicalOr)
-                {
-                    return FlowValueTypeFacts.Merge(left, right);
-                }
-                if (op == Operator.Equal || op == Operator.NotEqual ||
-                    op == Operator.LessThan || op == Operator.LessThanOrEqual ||
-                    op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual)
-                {
-                    return FlowValueType.Boolean;
-                }
-                if (op == Operator.Add)
-                {
-                    if (left == FlowValueType.String || right == FlowValueType.String)
-                        return left == FlowValueType.String && !(analyzer?.StringMayBeNull(leftExpression) ?? true) ||
-                            right == FlowValueType.String && !(analyzer?.StringMayBeNull(rightExpression) ?? true)
-                            ? FlowValueType.String : FlowValueType.Dynamic;
-                    var nonNumeric = FlowValueType.String | FlowValueType.Object |
-                        FlowValueType.Int32Array | FlowValueType.Int8Array |
-                        FlowValueType.BooleanArray | FlowValueType.Float32Array | FlowValueType.Float64Array |
-                        FlowValueType.UInt8Array | FlowValueType.Int16Array |
-                        FlowValueType.UInt16Array | FlowValueType.UInt32Array |
-                        FlowValueType.Int64Array | FlowValueType.UInt64Array;
-                    if ((left & nonNumeric) != 0 || (right & nonNumeric) != 0)
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (left == FlowValueType.Int64 && right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.Int64;
-                    }
-                    if (left == FlowValueType.UInt64 && right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (FlowValueTypeFacts.ContainsExact64(left) ||
-                        FlowValueTypeFacts.ContainsExact64(right))
-                    {
-                        return FlowValueType.Number;
-                    }
-                    return CanKeepInt32Arithmetic(
-                            analyzer,
-                            op,
-                            leftExpression,
-                            rightExpression,
-                            left,
-                            right)
-                        ? FlowValueType.Int32
-                        : FlowValueType.Number;
-                }
-                if (op == Operator.BitwiseOr)
-                {
-                    if ((left & FlowValueType.Null) != 0)
-                    {
-                        return left == FlowValueType.Null
-                            ? right
-                            : FlowValueTypeFacts.Merge(FlowValueType.Number, right);
-                    }
-                    if (left == FlowValueType.Int64 && right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.Int64;
-                    }
-                    if (left == FlowValueType.UInt64 && right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (FlowValueTypeFacts.ContainsExact64(left) ||
-                        FlowValueTypeFacts.ContainsExact64(right))
-                    {
-                        return FlowValueType.Number;
-                    }
-                    return FlowValueTypeFacts.IsNumberCompatible(left) &&
-                        FlowValueTypeFacts.IsNumberCompatible(right)
-                        ? FlowValueType.Int32
-                        : FlowValueType.Number;
-                }
-                if (op == Operator.Subtract || op == Operator.Multiply)
-                {
-                    if (left == FlowValueType.Int64 && right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.Int64;
-                    }
-                    if (left == FlowValueType.UInt64 && right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (FlowValueTypeFacts.ContainsExact64(left) ||
-                        FlowValueTypeFacts.ContainsExact64(right))
-                    {
-                        return FlowValueType.Number;
-                    }
-                    return CanKeepInt32Arithmetic(
-                            analyzer,
-                            op,
-                            leftExpression,
-                            rightExpression,
-                            left,
-                            right)
-                        ? FlowValueType.Int32
-                        : FlowValueType.Number;
-                }
-                if (op == Operator.BitwiseAnd || op == Operator.BitwiseXor ||
-                    op == Operator.LeftShift || op == Operator.SignedRightShift)
-                {
-                    if (left == FlowValueType.Int64 &&
-                        right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.Int64;
-                    }
-                    if (left == FlowValueType.UInt64 &&
-                        right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (FlowValueTypeFacts.ContainsExact64(left) ||
-                        FlowValueTypeFacts.ContainsExact64(right))
-                    {
-                        return FlowValueType.Number;
-                    }
-                    // A non-negative Int32 mask clears the sign bit even when
-                    // the other operand is UInt32. Keep the exact narrow result
-                    // instead of merging an Int32 initializer with UInt32 to Number.
-                    if (op == Operator.BitwiseAnd &&
-                        (TryEvaluateInt32Constant(leftExpression, out var leftMask) && leftMask >= 0 ||
-                            TryEvaluateInt32Constant(rightExpression, out var rightMask) && rightMask >= 0))
-                    {
-                        return FlowValueType.Int32;
-                    }
-                    return FlowValueType.Int32;
-                }
-                if (op == Operator.Modulo)
-                {
-                    if (left == FlowValueType.Int64 && right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.Int64;
-                    }
-                    if (left == FlowValueType.UInt64 && right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (FlowValueTypeFacts.ContainsExact64(left) ||
-                        FlowValueTypeFacts.ContainsExact64(right))
-                    {
-                        return FlowValueType.Number;
-                    }
-                    return FlowValueType.Number;
-                }
-                if (op == Operator.UnSignedRightShift)
-                {
-                    if (left == FlowValueType.Int64 &&
-                        right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (left == FlowValueType.UInt64 &&
-                        right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    if (FlowValueTypeFacts.ContainsExact64(left) ||
-                        FlowValueTypeFacts.ContainsExact64(right))
-                    {
-                        return FlowValueType.Number;
-                    }
-                    return FlowValueTypeFacts.IsNumberCompatible(left) && FlowValueTypeFacts.IsNumberCompatible(right)
-                        ? FlowValueType.UInt32
-                        : FlowValueType.Number;
-                }
-                if (op == Operator.Divide)
-                {
-                    if (left == FlowValueType.Int64 && right == FlowValueType.Int64)
-                    {
-                        return FlowValueType.Int64;
-                    }
-                    if (left == FlowValueType.UInt64 && right == FlowValueType.UInt64)
-                    {
-                        return FlowValueType.UInt64;
-                    }
-                    if (FlowValueTypeFacts.MayShareExact64(left, right))
-                    {
-                        return FlowValueType.Dynamic;
-                    }
-                    return FlowValueType.Number;
-                }
-                return FlowValueType.Dynamic;
-            }
 
-            private static bool CanKeepInt32Arithmetic(
-                TypeAnalyzer analyzer,
-                Operator op,
-                Expression leftExpression,
-                Expression rightExpression,
-                FlowValueType left,
-                FlowValueType right)
+            private FlowValueType AnalyzeBinary(Operator op, Expression leftExpression, Expression rightExpression,
+                FlowValueType left, FlowValueType right)
             {
-                if (left != FlowValueType.Int32 || right != FlowValueType.Int32)
-                {
-                    return false;
-                }
-                if (op != Operator.Add &&
-                    op != Operator.Subtract &&
-                    op != Operator.Multiply)
-                {
-                    return false;
-                }
-                if (TryEvaluateInt32Arithmetic(op, leftExpression, rightExpression, out _))
-                {
-                    return true;
-                }
-                if (op == Operator.Add)
-                {
-                    return IsInt32Constant(leftExpression, 0) ||
-                        IsInt32Constant(rightExpression, 0);
-                }
-                if (op == Operator.Subtract)
-                {
-                    return IsInt32Constant(rightExpression, 0);
-                }
-                if (op == Operator.Multiply)
-                {
-                    return IsInt32Constant(leftExpression, 1) ||
-                        IsInt32Constant(rightExpression, 1);
-                }
-                return false;
+                var concatenates = op == Operator.Add &&
+                    (left == FlowValueType.String && !StringMayBeNull(leftExpression) ||
+                     right == FlowValueType.String && !StringMayBeNull(rightExpression));
+                return FlowValueTypeFacts.BinaryResult(op, left, right, concatenates);
             }
 
             private bool TryGetDeclaredNumericType(
@@ -3576,39 +2743,23 @@ namespace AuroraScript.Compiler.Backend.Code
                         _module.Declaration,
                         check.AssertedType,
                         _hostExports);
-                    return type is FlowValueType.Int32 or
-                        FlowValueType.UInt32 or
-                        FlowValueType.Int64 or
-                        FlowValueType.UInt64 or
-                        FlowValueType.Number;
+                    return FlowValueTypeFacts.IsNumeric(type);
                 }
                 if (expression is NameExpression name &&
                     _names.TryGetValue(name, out var binding) &&
                     binding.IsLocal)
                 {
-                    type = _forcedLocalTypes[binding.Local.Value];
-                    return type is FlowValueType.Int32 or
-                        FlowValueType.UInt32 or
-                        FlowValueType.Int64 or
-                        FlowValueType.UInt64 or
-                        FlowValueType.Number;
+                    // Inferred storage is an implementation choice, not a numeric
+                    // contract on assignments to a weak local.
+                    if (_function.LocalSlots[binding.Local.Value].Declaration is not VariableDeclaration { DeclaredType: not null }) return false;
+                    type = _slotStates[binding.Local.Value].FixedStorage;
+                    return FlowValueTypeFacts.IsNumeric(type);
                 }
-                if (expression is GetElementExpression element &&
-                    IsInt32PackedElement(element))
-                {
-                    type = FlowValueType.Int32;
-                    return true;
-                }
-                if (expression is GetElementExpression unsignedElement &&
-                    _expressionTypes.TryGetValue(unsignedElement.Object, out var arrayType) &&
-                    arrayType == FlowValueType.UInt32Array)
-                {
-                    type = FlowValueType.UInt32;
-                    return true;
-                }
+                // Packed element conversion applies only to the stored value.
+                // The assignment expression keeps the operator's result.
                 if (expression is GetPropertyExpression property &&
                     TryGetStaticPropertyName(property.Property, out var fieldName) &&
-                    _structuralTypes.TryGetValue(property.Object, out var owner))
+                    _structuralTypes?.TryGetValue(property.Object, out var owner) == true)
                 {
                     var module = GetTypeModule(owner);
                     for (var i = 0; i < owner.Fields.Count; i++)
@@ -3617,184 +2768,11 @@ namespace AuroraScript.Compiler.Backend.Code
                         if (StringComparer.Ordinal.Equals(field.Name.Value, fieldName))
                         {
                             type = TypeReferenceFacts.GetFlowType(module, field.Type);
-                            return type is FlowValueType.Int32 or
-                                FlowValueType.UInt32 or
-                                FlowValueType.Int64 or
-                                FlowValueType.UInt64 or
-                                FlowValueType.Number;
+                            return FlowValueTypeFacts.IsNumeric(type);
                         }
                     }
                 }
                 return false;
-            }
-
-            private static bool TryEvaluateInt32Arithmetic(
-                Operator op,
-                Expression leftExpression,
-                Expression rightExpression,
-                out int value)
-            {
-                if (!TryEvaluateInt32Constant(leftExpression, out var left) ||
-                    !TryEvaluateInt32Constant(rightExpression, out var right) ||
-                    op == Operator.Multiply && (left == 0 && right < 0 || right == 0 && left < 0))
-                {
-                    value = 0;
-                    return false;
-                }
-                try
-                {
-                    if (op == Operator.Add) value = checked(left + right);
-                    else if (op == Operator.Subtract) value = checked(left - right);
-                    else if (op == Operator.Multiply) value = checked(left * right);
-                    else
-                    {
-                        value = 0;
-                        return false;
-                    }
-                    return true;
-                }
-                catch (OverflowException)
-                {
-                    value = 0;
-                    return false;
-                }
-            }
-
-            private static bool IsInt32Constant(Expression expression, int expected)
-            {
-                return TryEvaluateInt32Constant(expression, out var value) && value == expected;
-            }
-
-            private static bool TryEvaluateInt32Constant(Expression expression, out int value)
-            {
-                switch (expression)
-                {
-                    case LiteralExpression { Token: NumberToken number }
-                        when number.Suffix != NumericLiteralSuffix.Number &&
-                            number.Suffix != NumericLiteralSuffix.Int64 &&
-                            number.Suffix != NumericLiteralSuffix.UInt64 &&
-                            number.Suffix != NumericLiteralSuffix.UInt32 &&
-                            NumericLiteralFacts.IsExactInt32(number.NumberValue):
-                        value = (int)number.NumberValue;
-                        return true;
-                    case UnaryExpression unary:
-                        if (!TryEvaluateInt32Constant(unary.Expression, out var operand)) break;
-                        if (unary.Operator == Operator.Negate &&
-                            operand != 0 && operand != int.MinValue)
-                        {
-                            value = -operand;
-                            return true;
-                        }
-                        if (unary.Operator == Operator.BitwiseNot)
-                        {
-                            value = ~operand;
-                            return true;
-                        }
-                        break;
-                    case BinaryExpression binary
-                        when TryEvaluateInt32Constant(binary.Left, out var left) &&
-                            TryEvaluateInt32Constant(binary.Right, out var right):
-                        try
-                        {
-                            if (binary.Operator == Operator.Add) value = checked(left + right);
-                            else if (binary.Operator == Operator.Subtract) value = checked(left - right);
-                            else if (binary.Operator == Operator.Multiply &&
-                                !(left == 0 && right < 0 || right == 0 && left < 0)) value = checked(left * right);
-                            else if (binary.Operator == Operator.BitwiseAnd) value = left & right;
-                            else if (binary.Operator == Operator.BitwiseOr) value = left | right;
-                            else if (binary.Operator == Operator.BitwiseXor) value = left ^ right;
-                            else if (binary.Operator == Operator.LeftShift) value = left << (right & 31);
-                            else if (binary.Operator == Operator.SignedRightShift) value = left >> (right & 31);
-                            else
-                            {
-                                value = 0;
-                                return false;
-                            }
-                            return true;
-                        }
-                        catch (OverflowException)
-                        {
-                            break;
-                        }
-                }
-                value = 0;
-                return false;
-            }
-
-            private static bool TryEvaluateInt64Constant(Expression expression, out long value)
-            {
-                switch (expression)
-                {
-                    case LiteralExpression { Token: NumberToken number }
-                        when number.Suffix == NumericLiteralSuffix.Int64 &&
-                            number.TryGetInt64(out var literalValue):
-                        value = literalValue;
-                        return true;
-                    case UnaryExpression
-                    {
-                        Operator: var negate,
-                        Expression: LiteralExpression
-                        {
-                            Token: NumberToken
-                            {
-                                Suffix: NumericLiteralSuffix.Int64
-                            } number
-                        }
-                    } when negate == Operator.Negate &&
-                        number.TryGetNegatedInt64(out var minimum):
-                        value = minimum;
-                        return true;
-                    case UnaryExpression unary:
-                        if (!TryEvaluateInt64Constant(unary.Expression, out var operand)) break;
-                        if (unary.Operator == Operator.Negate &&
-                            operand != 0 && operand != long.MinValue)
-                        {
-                            value = -operand;
-                            return true;
-                        }
-                        if (unary.Operator == Operator.BitwiseNot)
-                        {
-                            value = ~operand;
-                            return true;
-                        }
-                        break;
-                    case BinaryExpression binary
-                        when TryEvaluateInt64Constant(binary.Left, out var left) &&
-                            TryEvaluateInt64Constant(binary.Right, out var right):
-                        try
-                        {
-                            if (binary.Operator == Operator.Add) value = unchecked(left + right);
-                            else if (binary.Operator == Operator.Subtract) value = unchecked(left - right);
-                            else if (binary.Operator == Operator.Multiply) value = unchecked(left * right);
-                            else if (binary.Operator == Operator.BitwiseAnd) value = left & right;
-                            else if (binary.Operator == Operator.BitwiseOr) value = left | right;
-                            else if (binary.Operator == Operator.BitwiseXor) value = left ^ right;
-                            else if (binary.Operator == Operator.LeftShift) value = left << ((int)right & 63);
-                            else if (binary.Operator == Operator.SignedRightShift) value = left >> ((int)right & 63);
-                            else
-                            {
-                                value = 0;
-                                return false;
-                            }
-                            return true;
-                        }
-                        catch (OverflowException)
-                        {
-                            break;
-                        }
-                }
-                value = 0;
-                return false;
-            }
-
-            private static bool IsExactInt32(double value)
-            {
-                return NumericLiteralFacts.IsExactInt32(value);
-            }
-
-            private static bool IsExactInt64(double value)
-            {
-                return NumericLiteralFacts.IsExactInt64(value);
             }
 
             private FlowValueType AnalyzeUnary(UnaryExpression expression, FlowValueType operand)
@@ -3812,17 +2790,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     {
                         return FlowValueType.Dynamic;
                     }
-                    return FlowValueType.Int32;
-                }
-                if (IsMutation(op))
-                {
-                    var writeType = GetMutationWriteType(expression);
-                    return op == Operator.PostIncrement || op == Operator.PostDecrement
-                        ? writeType is FlowValueType.Int32 or FlowValueType.UInt32 or
-                            FlowValueType.Int64 or FlowValueType.UInt64
-                            ? writeType
-                            : operand
-                        : writeType;
+                    return FlowValueTypeFacts.IsNumberCompatible(operand) ? FlowValueType.Int32 : FlowValueType.Number;
                 }
                 if (op == Operator.Negate)
                 {
@@ -3834,7 +2802,11 @@ namespace AuroraScript.Compiler.Backend.Code
                     {
                         return FlowValueType.Dynamic;
                     }
-                    if (TryEvaluateInt32Constant(expression, out _)) return FlowValueType.Int32;
+                    // Native negation needs both operand and result to fit. In
+                    // particular, the operand of -2147483648 must stay wide.
+                    if (operand == FlowValueType.Int32 &&
+                        TryGetIntegerRange(expression.Expression, out var min, out var max) &&
+                        min > int.MinValue && (min > 0 || max < 0)) return FlowValueType.Int32;
                     if (expression.Expression is LiteralExpression
                         {
                             Token: NumberToken
@@ -3851,7 +2823,23 @@ namespace AuroraScript.Compiler.Backend.Code
                 return operand;
             }
 
-            private FlowValueType GetMutationWriteType(UnaryExpression expression)
+            private FlowValueType AnalyzeMutation(UnaryExpression expression, FlowValueType operand)
+            {
+                var op = expression.Operator;
+                var known = TryGetIntegerRange(expression.Expression, out var min, out var max);
+                var delta = op == Operator.PreIncrement || op == Operator.PostIncrement ? 1 : -1;
+                // Round like Number even at the unit-step precision boundary.
+                var nextMin = (long)((double)min + delta);
+                var nextMax = (long)((double)max + delta);
+                var writeType = GetMutationWriteType(expression, operand, known, nextMin, nextMax);
+                WriteTarget(expression.Expression, writeType, known, nextMin, nextMax);
+                return op == Operator.PostIncrement || op == Operator.PostDecrement
+                    ? RecordValue(expression, operand, known, min, max)
+                    : RecordValue(expression, writeType, known, nextMin, nextMax);
+            }
+
+            private FlowValueType GetMutationWriteType(UnaryExpression expression, FlowValueType operand,
+                bool known, long nextMin, long nextMax)
             {
                 if (TryGetDeclaredNumericType(expression.Expression, out var declared))
                 {
@@ -3862,10 +2850,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     return induction;
                 }
-                if (!_expressionTypes.TryGetValue(expression.Expression, out var operand))
-                {
-                    return FlowValueType.Dynamic;
-                }
                 if (operand is FlowValueType.Int64 or FlowValueType.UInt64)
                 {
                     return operand;
@@ -3874,20 +2858,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     return FlowValueType.Dynamic;
                 }
-                if (
-                    !FlowValueTypeFacts.IsNumberCompatible(operand) ||
-                    !TryGetIntegerRange(expression.Expression, out var min, out var max))
-                {
-                    return FlowValueType.Number;
-                }
-                var delta = expression.Operator == Operator.PreIncrement ||
-                    expression.Operator == Operator.PostIncrement
-                        ? 1L
-                        : -1L;
-                if (!TryAddRange(min, max, delta, delta, out var nextMin, out var nextMax))
-                {
-                    return FlowValueType.Number;
-                }
+                if (!known || !FlowValueTypeFacts.IsNumberCompatible(operand)) return FlowValueType.Number;
                 if (operand is FlowValueType.Int32 or FlowValueType.Number && FitsInt32(nextMin, nextMax))
                 {
                     return FlowValueType.Int32;
@@ -3899,991 +2870,112 @@ namespace AuroraScript.Compiler.Backend.Code
                 return FlowValueType.Number;
             }
 
-            private FlowValueType TryKeepRangedIntegerArithmetic(
-                Operator op, Expression leftExpression, Expression rightExpression,
-                FlowValueType left, FlowValueType right)
+            // A back edge, continue or exception can expose an intermediate write.
+            private void InvalidateWrittenShapes(AstNode node)
             {
-                // A narrow result can have wider operands. Emission preserves
-                // their width until after the operation (especially remainder).
-                return FlowValueTypeFacts.IsNumberCompatible(left) && FlowValueTypeFacts.IsNumberCompatible(right) &&
-                    TryGetBinaryIntegerRange(op, leftExpression, rightExpression, out var min, out var max) && FitsInt32(min, max)
-                    ? FlowValueType.Int32 : FlowValueType.None;
+                if (_localShapes == null) return;
+                foreach (var slot in _binding.LocalDefinitions.Writes(node))
+                    InvalidateShape(slot);
             }
 
-            private bool TryGetBinaryIntegerRange(Operator op, Expression left, Expression right, out long min, out long max)
+            private void InvalidateShape(int slot)
             {
-                min = max = 0;
-                if (!TryGetIntegerRange(left, out var a, out var b) || !TryGetIntegerRange(right, out var c, out var d)) return false;
-                if (op == Operator.Add && !TryAddRange(a, b, c, d, out min, out max) ||
-                    op == Operator.Subtract && !TrySubtractRange(a, b, c, d, out min, out max)) return false;
-                if (op == Operator.Multiply)
-                {
-                    // An integer representation must preserve the sign of zero.
-                    if (a <= 0 && b >= 0 && c < 0 || c <= 0 && d >= 0 && a < 0) return false;
-                    try
-                    {
-                        min = Math.Min(Math.Min(checked(a * c), checked(a * d)), Math.Min(checked(b * c), checked(b * d)));
-                        max = Math.Max(Math.Max(checked(a * c), checked(a * d)), Math.Max(checked(b * c), checked(b * d)));
-                    }
-                    catch (OverflowException) { return false; }
-                }
-                else if (op == Operator.Modulo)
-                {
-                    if (a < 0 || c <= 0 && d >= 0) return false;
-                    max = Math.Min(b, Math.Max(Math.Abs(c), Math.Abs(d)) - 1);
-                }
-                else if (op != Operator.Add && op != Operator.Subtract) return false;
-                // Track integral ranges even when an operation needs IEEE rounding.
-                // Storage selection separately requires exact integer execution.
-                if (min < -(1L << 62) || max > (1L << 62)) return false;
-                min = (long)(double)min;
-                max = (long)(double)max;
-                return true;
-            }
-
-            private void RecordIntegerRange(Expression target, bool valid, long min, long max)
-            {
-                if (target is NameExpression name && _names.TryGetValue(name, out var binding) && binding.IsLocal)
-                    RecordIntegerRange(binding.Local, valid, min, max);
-            }
-
-            private void RecordIntegerRange(LocalSlotId slot, bool valid, long min, long max)
-            {
-                if (!IsCaptured(slot) && FlowValueTypeFacts.IsNumberCompatible(_locals[slot.Value]) &&
-                    valid && min <= max && min >= -(1L << 62) && max <= (1L << 62))
-                    _guardedIntegerRanges[slot.Value] = (min, max);
-                else _guardedIntegerRanges.Remove(slot.Value);
-            }
-
-            private bool ApplyProvenIntegerRanges()
-            {
-                var changed = false;
-                for (var i = 0; i < _locals.Length; i++)
-                {
-                    if (!_definitionCandidates[i] || _function.LocalSlots[i].Declaration is ContextDeclaration ||
-                        !FlowValueTypeFacts.IsNumberCompatible(_locals[i])) continue;
-                    long min = long.MaxValue, max = long.MinValue;
-                    var bounded = TryGetResetCounterRange(i, out var boundedMin, out var boundedMax) ||
-                        TryGetCountedAccumulationRange(i, out boundedMin, out boundedMax);
-                    var increments = false;
-                    var decrements = false;
-                    foreach (var definition in _localDefinitions[i])
-                    {
-                        if (definition.Value == null && _unobservedInitialNulls[i]) continue;
-                        if (definition.IsMutation && definition.Value is UnaryExpression mutation)
-                        {
-                            if (mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement)
-                                increments = true;
-                            else decrements = true;
-                            continue;
-                        }
-                        if (definition.Value == null ||
-                            !_expressionIntegerRanges.TryGetValue(definition.Value, out var range))
-                        { min = long.MaxValue; break; }
-                        min = Math.Min(min, range.Min);
-                        max = Math.Max(max, range.Max);
-                    }
-                    if (bounded) { min = boundedMin; max = boundedMax; }
-                    if (min > max) continue;
-                    if (!bounded && (increments || decrements))
-                    {
-                        // Unit steps stay integral and stop at +/-2^53 under Number
-                        // semantics. Start with every nonmutation definition; then
-                        // intersect this induction fact with each evaluated operand.
-                        const long limit = 9007199254740992L;
-                        if (min < -limit || max > limit) continue;
-                        var initialMin = min;
-                        var initialMax = max;
-                        foreach (var definition in _localDefinitions[i])
-                        {
-                            if (!definition.IsMutation || definition.Value is not UnaryExpression mutation) continue;
-                            var delta = mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement ? 1 : -1;
-                            var range = _expressionIntegerRanges.TryGetValue(mutation.Expression, out var evaluated)
-                                ? evaluated : (-limit, limit);
-                            var nextMin = Math.Max(-limit, range.Item1 + delta);
-                            var nextMax = Math.Min(limit, range.Item2 + delta);
-                            min = Math.Min(min, decrements ? nextMin : Math.Max(initialMin, nextMin));
-                            max = Math.Max(max, increments ? nextMax : Math.Min(initialMax, nextMax));
-                        }
-                    }
-                    if (!_invariantIntegerRanges.TryGetValue(i, out var previous) || previous != (min, max))
-                    {
-                        _invariantIntegerRanges[i] = (min, max);
-                        changed = true;
-                    }
-                    if (_locals[i] == FlowValueType.Number && FitsInt32(min, max))
-                    {
-                        _locals[i] = _forcedLocalTypes[i] = FlowValueType.Int32;
-                        changed = true;
-                    }
-                }
-                return changed;
-            }
-
-            // These facts describe the current path, not all writes in a function.
-            // A branch join widens them; loop back edges retain only invariants.
-            private void RestoreIntegerRanges(Dictionary<int, (long Min, long Max)> ranges)
-            {
-                _guardedIntegerRanges.Clear();
-                foreach (var pair in ranges) _guardedIntegerRanges.Add(pair.Key, pair.Value);
-            }
-
-            private void MergeIntegerRanges(Dictionary<int, (long Min, long Max)> other)
-            {
-                var current = new Dictionary<int, (long Min, long Max)>(_guardedIntegerRanges);
-                _guardedIntegerRanges.Clear();
-                foreach (var pair in current)
-                    if (other.TryGetValue(pair.Key, out var range))
-                        _guardedIntegerRanges[pair.Key] =
-                            (Math.Min(pair.Value.Min, range.Min), Math.Max(pair.Value.Max, range.Max));
+                if (_localShapes != null) _localShapes[slot] = _entryShapes?[slot] ?? default;
             }
 
             private void InvalidateLoopWrites(AstNode loop)
             {
-                InvalidateStringBounds(loop);
-                foreach (var slot in _guardedIntegerRanges.Keys)
-                    if (WritesLocal(loop, new LocalSlotId(slot))) _guardedIntegerRanges.Remove(slot);
-            }
-
-            private void RefineIntegerCondition(Expression condition, bool truth = true)
-            {
-                condition = UnwrapGroups(condition);
-                if (condition is UnaryExpression unary && unary.Operator == Operator.LogicalNot)
+                foreach (var slot in _binding.LocalDefinitions.Writes(loop))
                 {
-                    RefineIntegerCondition(unary.Expression, !truth);
-                    return;
-                }
-                if (condition is GetElementExpression element && IsRangeCondition(element) &&
-                    TryGetIntegerRange(element.Index, out _, out _))
-                {
-                    RefineIntegerRange(element.Index, 0, MaxNativeLength - 1);
-                    return;
-                }
-                if (condition is not BinaryExpression binary) return;
-                if (binary.Operator == (truth ? Operator.LogicalAnd : Operator.LogicalOr))
-                {
-                    if (!IsRangeCondition(binary)) return;
-                    RefineIntegerCondition(binary.Left, truth);
-                    RefineIntegerCondition(binary.Right, truth);
-                    return;
-                }
-                RefineStringIndexBound(binary, truth);
-                // Re-evaluating the operands' range is valid only for pure reads.
-                if (!IsRangeOperand(binary.Left) || !IsRangeOperand(binary.Right) ||
-                    !_expressionTypes.TryGetValue(binary.Left, out var leftType) || !FlowValueTypeFacts.IsNumberCompatible(leftType) ||
-                    !_expressionTypes.TryGetValue(binary.Right, out var rightType) || !FlowValueTypeFacts.IsNumberCompatible(rightType) ||
-                    !TryGetIntegerRange(binary.Left, out var leftMin, out var leftMax) ||
-                    !TryGetIntegerRange(binary.Right, out var rightMin, out var rightMax)) return;
-                var op = binary.Operator;
-                if (!truth)
-                    op = op == Operator.LessThan ? Operator.GreaterThanOrEqual :
-                        op == Operator.LessThanOrEqual ? Operator.GreaterThan :
-                        op == Operator.GreaterThan ? Operator.LessThanOrEqual :
-                        op == Operator.GreaterThanOrEqual ? Operator.LessThan :
-                        op == Operator.NotEqual ? Operator.Equal : op == Operator.Equal ? Operator.NotEqual : null;
-                if (op == Operator.LessThan || op == Operator.LessThanOrEqual)
-                {
-                    var delta = op == Operator.LessThan ? 1 : 0;
-                    RefineIntegerRange(binary.Left, leftMin, Math.Min(leftMax, rightMax - delta));
-                    RefineIntegerRange(binary.Right, Math.Max(rightMin, leftMin + delta), rightMax);
-                }
-                else if (op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual)
-                {
-                    var delta = op == Operator.GreaterThan ? 1 : 0;
-                    RefineIntegerRange(binary.Left, Math.Max(leftMin, rightMin + delta), leftMax);
-                    RefineIntegerRange(binary.Right, rightMin, Math.Min(rightMax, leftMax - delta));
-                }
-                else if (op == Operator.Equal)
-                {
-                    RefineIntegerRange(binary.Left, Math.Max(leftMin, rightMin), Math.Min(leftMax, rightMax));
-                    RefineIntegerRange(binary.Right, Math.Max(leftMin, rightMin), Math.Min(leftMax, rightMax));
-                }
-                else if (op == Operator.NotEqual)
-                {
-                    if (rightMin == rightMax)
-                        RefineIntegerRange(binary.Left, leftMin == rightMin ? leftMin + 1 : leftMin,
-                            leftMax == rightMax ? leftMax - 1 : leftMax);
-                    if (leftMin == leftMax)
-                        RefineIntegerRange(binary.Right, rightMin == leftMin ? rightMin + 1 : rightMin,
-                            rightMax == leftMax ? rightMax - 1 : rightMax);
+                    InvalidateStringIndex(slot);
+                    InvalidateShape(slot);
+                    _guardedIntegerRanges?.Remove(slot);
                 }
             }
 
-            private bool IsRangeOperand(Expression expression)
-            {
-                expression = UnwrapGroups(expression);
-                return expression is NameExpression || TryEvaluateInt32Constant(expression, out _) ||
-                    expression is GetPropertyExpression property && IsStaticProperty(property.Property, "length") &&
-                    IsRangeCondition(property.Object) && _expressionTypes.TryGetValue(property.Object, out var receiver) &&
-                    (receiver == FlowValueType.String || FlowValueTypeFacts.IsPackedArray(receiver));
-            }
+            private FlowValueType GetInductionType(Expression expression) =>
+                _activeInduction.IsValid && IsLocalName(expression, _activeInduction)
+                    ? FlowValueType.Int32 : FlowValueType.None;
 
-            private bool IsRangeCondition(Expression expression) => UnwrapGroups(expression) switch
-            {
-                NameExpression or LiteralExpression => true,
-                BinaryExpression binary => IsRangeCondition(binary.Left) && IsRangeCondition(binary.Right),
-                UnaryExpression unary when !IsMutation(unary.Operator) => IsRangeCondition(unary.Expression),
-                GetElementExpression element => _expressionTypes.TryGetValue(element.Object, out var receiver) &&
-                    FlowValueTypeFacts.IsPackedArray(receiver) && IsRangeCondition(element.Object) && IsRangeCondition(element.Index),
-                GetPropertyExpression property => IsRangeOperand(property),
-                _ => false
-            };
-
-            private void RefineIntegerRange(Expression expression, long min, long max)
-            {
-                if (UnwrapGroups(expression) is NameExpression name && _names.TryGetValue(name, out var binding) &&
-                    binding.IsLocal && !IsCaptured(binding.Local) && min <= max)
-                {
-                    if (_guardedIntegerRanges.TryGetValue(binding.Local.Value, out var previous))
-                    {
-                        min = Math.Max(min, previous.Min);
-                        max = Math.Min(max, previous.Max);
-                    }
-                    if (min <= max) _guardedIntegerRanges[binding.Local.Value] = (min, max);
-                }
-            }
-
-            private bool TryGetIntegerRange(Expression expression, out long min, out long max)
-            {
-                expression = UnwrapGroups(expression);
-                if (expression == null) { min = max = 0; return false; }
-                if (_expressionIntegerRanges.TryGetValue(expression, out var evaluated))
-                {
-                    min = evaluated.Min;
-                    max = evaluated.Max;
-                    return true;
-                }
-                if (expression is NameExpression guarded && _names.TryGetValue(guarded, out var guardedBinding) &&
-                    guardedBinding.IsLocal &&
-                    (_guardedIntegerRanges.TryGetValue(guardedBinding.Local.Value, out var range) ||
-                        _invariantIntegerRanges.TryGetValue(guardedBinding.Local.Value, out range)))
-                {
-                    min = range.Min;
-                    max = range.Max;
-                    return true;
-                }
-                if (expression is GetPropertyExpression length && IsStaticProperty(length.Property, "length") &&
-                    _expressionTypes.TryGetValue(length.Object, out var receiverType) &&
-                    (receiverType == FlowValueType.String || FlowValueTypeFacts.IsPackedArray(receiverType) ||
-                        _nativeObjectTypes.TryGetValue(length.Object, out var lengthOwner) && lengthOwner.ClrType == typeof(ScriptArray)))
-                {
-                    min = 0;
-                    max = receiverType == FlowValueType.String || FlowValueTypeFacts.IsPackedArray(receiverType)
-                        ? MaxNativeLength : int.MaxValue;
-                    return true;
-                }
-                if (expression is GetPropertyExpression property &&
-                    _function.CompileTimeProperties.TryGetValue(property, out var constant) &&
-                    constant.Value.Kind == ValueKind.Number &&
-                    IsExactInt64(constant.Value.Number) &&
-                    constant.Value.Number >= -9007199254740991d && constant.Value.Number <= 9007199254740991d &&
-                    BitConverter.DoubleToInt64Bits(constant.Value.Number) != long.MinValue)
-                {
-                    min = max = (long)constant.Value.Number;
-                    return true;
-                }
-                if (TryEvaluateInt32Constant(expression, out var int32))
-                {
-                    min = max = int32;
-                    return true;
-                }
-                if (expression is LiteralExpression { Token: NumberToken literal } &&
-                    literal.Suffix is not (NumericLiteralSuffix.Number or NumericLiteralSuffix.Int64 or NumericLiteralSuffix.UInt64) &&
-                    literal.NumberValue >= -(1L << 62) && literal.NumberValue <= (1L << 62) &&
-                    Math.Truncate(literal.NumberValue) == literal.NumberValue &&
-                    BitConverter.DoubleToInt64Bits(literal.NumberValue) != long.MinValue)
-                {
-                    min = max = (long)literal.NumberValue;
-                    return true;
-                }
-                if (expression is NameExpression constantName && _names.TryGetValue(constantName, out var constantBinding) &&
-                    constantBinding.HasConstant && constantBinding.Constant.Kind == ValueKind.Number &&
-                    TypeCheckOps.IsInt32(constantBinding.Constant.Number))
-                {
-                    min = max = (int)constantBinding.Constant.Number;
-                    return true;
-                }
-                if (expression is GetElementExpression packed && _expressionTypes.TryGetValue(packed.Object, out var packedType))
-                {
-                    (min, max) = packedType switch
-                    {
-                        FlowValueType.Int8Array => (sbyte.MinValue, sbyte.MaxValue),
-                        FlowValueType.UInt8Array => (byte.MinValue, byte.MaxValue),
-                        FlowValueType.Int16Array => (short.MinValue, short.MaxValue),
-                        FlowValueType.UInt16Array => (ushort.MinValue, ushort.MaxValue),
-                        _ => (0L, -1L)
-                    };
-                    if (min <= max) return true;
-                }
-                if (expression is FunctionCallExpression call && _expressionTypes.TryGetValue(call, out var callType) &&
-                    callType == FlowValueType.Int32 && _nativeCalls != null && _nativeCalls.TryGetValue(call, out var nativeCall) &&
-                    nativeCall?.Method.DeclaringType == typeof(StringValue) && nativeCall.Method.Name == nameof(StringValue.CharCodeAtCore))
-                {
-                    min = 0; max = char.MaxValue;
-                    return true;
-                }
-                if (TryGetExactIntegerQuotient(expression, out var dividend, out var divisor) &&
-                    TryGetIntegerRange(dividend, out var dividendMin, out var dividendMax) &&
-                    dividendMin >= -9007199254740991L && dividendMax <= 9007199254740991L)
-                {
-                    min = dividendMin / divisor; max = dividendMax / divisor;
-                    return true;
-                }
-                if (expression is BinaryExpression binary &&
-                    _expressionTypes.TryGetValue(binary, out var binaryType) && FlowValueTypeFacts.IsNumberCompatible(binaryType) &&
-                    TryGetBinaryIntegerRange(binary.Operator, binary.Left, binary.Right, out min, out max)) return true;
-                if (expression is CompoundExpression compound &&
-                    _expressionTypes.TryGetValue(compound, out var compoundType) && FlowValueTypeFacts.IsNumberCompatible(compoundType) &&
-                    TryGetBinaryIntegerRange(compound.Operator.SimplerOperator, compound.Left, compound.Right, out min, out max)) return true;
-                if (expression is UnaryExpression unary &&
-                    TryGetIntegerRange(unary.Expression, out var operandMin, out var operandMax))
-                {
-                    if (unary.Operator == Operator.Negate && (operandMin > 0 || operandMax < 0))
-                    {
-                        min = -operandMax;
-                        max = -operandMin;
-                        return true;
-                    }
-                    if (IsMutation(unary.Operator) && operandMin >= -9007199254740992L && operandMax <= 9007199254740992L)
-                    {
-                        var delta = unary.Operator == Operator.PreIncrement ? 1 : unary.Operator == Operator.PreDecrement ? -1 : 0;
-                        min = Math.Max(-9007199254740992L, operandMin + delta);
-                        max = Math.Min(9007199254740992L, operandMax + delta);
-                        return true;
-                    }
-                }
-                if (_expressionTypes.TryGetValue(expression, out var known) && known == FlowValueType.Int32)
-                {
-                    min = int.MinValue;
-                    max = int.MaxValue;
-                    return true;
-                }
-                min = 0;
-                max = 0;
-                return false;
-            }
-
-            private static bool FitsInt32(long min, long max)
-            {
-                return min >= int.MinValue && max <= int.MaxValue;
-            }
-
-            private static bool FitsUInt32(long min, long max)
-            {
-                return min >= uint.MinValue && max <= uint.MaxValue;
-            }
-
-            private static bool TryAddRange(
-                long leftMin,
-                long leftMax,
-                long rightMin,
-                long rightMax,
-                out long min,
-                out long max)
-            {
-                try
-                {
-                    min = checked(leftMin + rightMin);
-                    max = checked(leftMax + rightMax);
-                    return true;
-                }
-                catch (OverflowException)
-                {
-                    min = 0;
-                    max = 0;
-                    return false;
-                }
-            }
-
-            private static bool TrySubtractRange(
-                long leftMin,
-                long leftMax,
-                long rightMin,
-                long rightMax,
-                out long min,
-                out long max)
-            {
-                try
-                {
-                    min = checked(leftMin - rightMax);
-                    max = checked(leftMax - rightMin);
-                    return true;
-                }
-                catch (OverflowException)
-                {
-                    min = 0;
-                    max = 0;
-                    return false;
-                }
-            }
-
-            private FlowValueType GetInductionCompoundType(CompoundExpression expression)
-            {
-                if (expression.Operator.SimplerOperator != Operator.Add ||
-                    !TryEvaluateInt32Constant(expression.Right, out var delta) ||
-                    delta <= 0)
-                {
-                    return FlowValueType.None;
-                }
-                return GetInductionType(expression.Left);
-            }
-
-            /// <summary>
-            /// Returns the native storage a proven induction variable keeps for
-            /// a small positive step, or <see cref="FlowValueType.None"/> when
-            /// the expression is not such a counter.
-            /// </summary>
-            private FlowValueType GetInductionType(Expression expression)
-            {
-                if (expression is not NameExpression name ||
-                    !_names.TryGetValue(name, out var binding) ||
-                    !binding.IsLocal)
-                {
-                    return FlowValueType.None;
-                }
-                if (_safeInt32Mutations.Contains(binding.Local.Value))
-                {
-                    return FlowValueType.Int32;
-                }
-                return FlowValueType.None;
-            }
-
-            private sealed class SequentialReturnTypeAnalyzer
-            {
-                private readonly FunctionPlan _function;
-                private readonly IReadOnlyDictionary<NameExpression, BoundName> _names;
-                private readonly IReadOnlyDictionary<VariableDeclaration, LocalSlotId> _declarations;
-                private readonly IReadOnlyDictionary<Expression, FlowValueType> _expressionTypes;
-                private readonly IReadOnlyDictionary<UnaryExpression, FlowValueType> _mutationWriteTypes;
-                private readonly DirectParameterType[] _parameterTypes;
-                private readonly Func<LocalSlotId, bool> _isCaptured;
-                private FlowValueType _returnType;
-                private bool _sawReturn;
-                private bool _valid = true;
-
-                public SequentialReturnTypeAnalyzer(
-                    FunctionPlan function,
-                    IReadOnlyDictionary<NameExpression, BoundName> names,
-                    IReadOnlyDictionary<VariableDeclaration, LocalSlotId> declarations,
-                    IReadOnlyDictionary<Expression, FlowValueType> expressionTypes,
-                    IReadOnlyDictionary<UnaryExpression, FlowValueType> mutationWriteTypes,
-                    DirectParameterType[] parameterTypes,
-                    Func<LocalSlotId, bool> isCaptured)
-                {
-                    _function = function;
-                    _names = names;
-                    _declarations = declarations;
-                    _expressionTypes = expressionTypes;
-                    _mutationWriteTypes = mutationWriteTypes;
-                    _parameterTypes = parameterTypes;
-                    _isCaptured = isCaptured;
-                }
-
-                public FlowValueType Analyze(Statement body)
-                {
-                    var locals = new FlowValueType[_function.LocalSlots.Length];
-                    var parameterIndex = 0;
-                    for (var i = 0; i < _function.LocalSlots.Length; i++)
-                    {
-                        var slot = _function.LocalSlots[i];
-                        if (slot.IsParameter)
-                        {
-                            locals[i] = _parameterTypes != null &&
-                                parameterIndex < _parameterTypes.Length
-                                    ? _parameterTypes[parameterIndex].Type
-                                    : FlowValueType.Dynamic;
-                            parameterIndex++;
-                        }
-                        else if (_isCaptured(slot.Id))
-                        {
-                            locals[i] = FlowValueType.Dynamic;
-                        }
-                    }
-
-                    AnalyzeStatement(body, locals);
-                    return _valid && _sawReturn ? _returnType : FlowValueType.None;
-                }
-
-                private void AnalyzeStatement(Statement statement, FlowValueType[] locals)
-                {
-                    if (statement == null || !_valid) return;
-                    switch (statement)
-                    {
-                        case BlockStatement block:
-                            for (var i = 0; i < block.Statements.Count; i++)
-                            {
-                                AnalyzeStatement(block.Statements[i], locals);
-                            }
-                            return;
-                        case VariableDeclaration declaration:
-                            if (declaration.Pattern != null)
-                            {
-                                foreach (var slot in _function.LocalSlots)
-                                {
-                                    if (ReferenceEquals(slot.Declaration, declaration))
-                                    {
-                                        locals[slot.Id.Value] = FlowValueType.Dynamic;
-                                    }
-                                }
-                            }
-                            else if (_declarations.TryGetValue(declaration, out var slot))
-                            {
-                                locals[slot.Value] = declaration.Initializer == null
-                                    ? FlowValueType.Null
-                                    : AnalyzeExpression(declaration.Initializer, locals);
-                            }
-                            return;
-                        case ExpressionStatement expression:
-                            AnalyzeExpression(expression.Expression, locals);
-                            return;
-                        case ReturnStatement @return:
-                            _sawReturn = true;
-                            _returnType = FlowValueTypeFacts.Merge(
-                                _returnType,
-                                @return.Expression == null
-                                    ? FlowValueType.Null
-                                    : AnalyzeExpression(@return.Expression, locals));
-                            return;
-                        case IfStatement @if:
-                            AnalyzeExpression(@if.Condition, locals);
-                            var thenLocals = (FlowValueType[])locals.Clone();
-                            var elseLocals = (FlowValueType[])locals.Clone();
-                            AnalyzeStatement(@if.Body, thenLocals);
-                            AnalyzeStatement(@if.Else, elseLocals);
-                            MergeEnvironments(locals, thenLocals, elseLocals);
-                            return;
-                        case WhileStatement @while:
-                            AnalyzeLoop(@while.Condition, @while.Body, null, locals);
-                            return;
-                        case ForStatement @for:
-                            if (@for.Initializer is Statement initializerStatement)
-                            {
-                                AnalyzeStatement(initializerStatement, locals);
-                            }
-                            else if (@for.Initializer is Expression initializerExpression)
-                            {
-                                AnalyzeExpression(initializerExpression, locals);
-                            }
-                            AnalyzeLoop(@for.Condition, @for.Body, @for.Incrementor, locals);
-                            return;
-                        case ThrowStatement @throw:
-                            AnalyzeExpression(@throw.Expression, locals);
-                            return;
-                        case DeleteStatement delete:
-                            AnalyzeExpression(delete.Expression, locals);
-                            return;
-                        case FunctionDeclaration:
-                            return;
-                        case ForInStatement:
-                        case TryStatement:
-                            _valid = false;
-                            return;
-                    }
-                }
-
-                private void AnalyzeLoop(
-                    Expression condition,
-                    Statement body,
-                    Expression increment,
-                    FlowValueType[] locals)
-                {
-                    AnalyzeExpression(condition, locals);
-                    var entry = (FlowValueType[])locals.Clone();
-                    var state = (FlowValueType[])locals.Clone();
-                    var passLimit = Math.Max(2, locals.Length + 1);
-                    for (var pass = 0; pass < passLimit; pass++)
-                    {
-                        var bodyState = (FlowValueType[])state.Clone();
-                        AnalyzeStatement(body, bodyState);
-                        AnalyzeExpression(increment, bodyState);
-                        var changed = false;
-                        for (var i = 0; i < state.Length; i++)
-                        {
-                            var merged = FlowValueTypeFacts.Merge(entry[i], bodyState[i]);
-                            if (merged == state[i]) continue;
-                            state[i] = merged;
-                            changed = true;
-                        }
-                        if (!changed) break;
-                    }
-                    Array.Copy(state, locals, state.Length);
-                }
-
-                private FlowValueType AnalyzeExpression(
-                    Expression expression,
-                    FlowValueType[] locals)
-                {
-                    if (expression == null) return FlowValueType.Null;
-                    switch (expression)
-                    {
-                        case NameExpression name:
-                            if (_names.TryGetValue(name, out var binding))
-                            {
-                                if (binding.HasConstant)
-                                {
-                                    return FromDatum(
-                                        binding.Constant,
-                                        binding.ConstantNumericHint);
-                                }
-                                if (binding.IsLocal)
-                                {
-                                    var type = locals[binding.Local.Value];
-                                    return type == FlowValueType.None
-                                        ? FlowValueType.Dynamic
-                                        : type;
-                                }
-                            }
-                            return GetKnownType(expression);
-                        case AssignmentExpression assignment:
-                            var assigned = AnalyzeExpression(assignment.Right, locals);
-                            if (TryGetLocal(assignment.Left, out var assignmentSlot))
-                            {
-                                locals[assignmentSlot.Value] = assigned;
-                            }
-                            return assigned;
-                        case CompoundExpression compound:
-                            var compoundLeft = AnalyzeExpression(compound.Left, locals);
-                            var compoundRight = AnalyzeExpression(compound.Right, locals);
-                            var knownCompound = GetKnownType(compound);
-                            var compoundType = AnalyzeBinary(
-                                null,
-                                compound.Operator.SimplerOperator,
-                                compound.Left,
-                                compound.Right,
-                                compoundLeft,
-                                compoundRight);
-                            if (knownCompound is FlowValueType.Int32 or
-                                FlowValueType.UInt32 or FlowValueType.Int64 or
-                                FlowValueType.UInt64)
-                            {
-                                compoundType = knownCompound;
-                            }
-                            if (TryGetLocal(compound.Left, out var compoundSlot))
-                            {
-                                locals[compoundSlot.Value] = compoundType;
-                            }
-                            return compoundType;
-                        case UnaryExpression unary:
-                            var operand = AnalyzeExpression(unary.Expression, locals);
-                            var knownUnary = GetKnownType(unary);
-                            if (!IsMutation(unary.Operator))
-                            {
-                                if (knownUnary is FlowValueType.Int32 or
-                                    FlowValueType.UInt32 or FlowValueType.Int64 or
-                                    FlowValueType.UInt64)
-                                {
-                                    return knownUnary;
-                                }
-                                return unary.Operator == Operator.LogicalNot
-                                    ? FlowValueType.Boolean
-                                    : unary.Operator == Operator.TypeOf
-                                        ? FlowValueType.String
-                                        : unary.Operator == Operator.Negate ||
-                                            unary.Operator == Operator.BitwiseNot
-                                                ? FlowValueType.Number
-                                                : operand;
-                            }
-                            if (TryGetLocal(unary.Expression, out var mutationSlot))
-                            {
-                                // Postfix returns the old value, whose type may
-                                // be narrower than the value written back.
-                                locals[mutationSlot.Value] = _mutationWriteTypes[unary];
-                            }
-                            return unary.Operator == Operator.PostIncrement ||
-                                unary.Operator == Operator.PostDecrement
-                                    ? operand
-                                    : knownUnary is FlowValueType.Int32 or
-                                        FlowValueType.UInt32 or FlowValueType.Int64 or
-                                        FlowValueType.UInt64
-                                        ? knownUnary
-                                        : FlowValueType.Number;
-                        case BinaryExpression binary:
-                            var knownBinary = GetKnownType(binary);
-                            if (knownBinary is FlowValueType.Int32 or
-                                FlowValueType.UInt32 or FlowValueType.Int64 or
-                                FlowValueType.UInt64)
-                            {
-                                return knownBinary;
-                            }
-                            return AnalyzeBinary(
-                                null,
-                                binary.Operator,
-                                binary.Left,
-                                binary.Right,
-                                AnalyzeExpression(binary.Left, locals),
-                                AnalyzeExpression(binary.Right, locals));
-                        case GroupExpression group:
-                            var groupType = FlowValueType.Null;
-                            for (var i = 0; i < group.Expressions.Count; i++)
-                            {
-                                groupType = AnalyzeExpression(group.Expressions[i], locals);
-                            }
-                            return groupType;
-                        default:
-                            return GetKnownType(expression);
-                    }
-                }
-
-                private FlowValueType GetKnownType(Expression expression)
-                {
-                    return _expressionTypes.TryGetValue(expression, out var type)
-                        ? type
-                        : FlowValueType.Dynamic;
-                }
-
-                private bool TryGetLocal(Expression expression, out LocalSlotId slot)
-                {
-                    if (expression is NameExpression name &&
-                        _names.TryGetValue(name, out var binding) &&
-                        binding.IsLocal)
-                    {
-                        slot = binding.Local;
-                        return true;
-                    }
-                    slot = LocalSlotId.Invalid;
-                    return false;
-                }
-
-                private static void MergeEnvironments(
-                    FlowValueType[] target,
-                    FlowValueType[] left,
-                    FlowValueType[] right)
-                {
-                    for (var i = 0; i < target.Length; i++)
-                    {
-                        target[i] = FlowValueTypeFacts.Merge(left[i], right[i]);
-                    }
-                }
-            }
-
-            /// <summary>
-            /// Proves that an implicit initial null cannot be read. This does not
-            /// make an uninitialized declaration an integer storage annotation.
-            /// </summary>
-            private sealed class InitialNullReadAnalyzer
-            {
-                private readonly IReadOnlyDictionary<NameExpression, BoundName> _names;
-                private readonly IReadOnlyDictionary<VariableDeclaration, LocalSlotId> _declarations;
-                private readonly bool[] _safe;
-                private bool[] _assigned;
-
-                public InitialNullReadAnalyzer(
-                    FunctionPlan function,
-                    IReadOnlyDictionary<NameExpression, BoundName> names,
-                    IReadOnlyDictionary<VariableDeclaration, LocalSlotId> declarations,
-                    Func<LocalSlotId, bool> isCaptured)
-                {
-                    _names = names;
-                    _declarations = declarations;
-                    _safe = new bool[function.LocalSlots.Length];
-                    _assigned = new bool[_safe.Length];
-                    for (var i = 0; i < _safe.Length; i++)
-                    {
-                        var slot = function.LocalSlots[i];
-                        _safe[i] = !slot.IsParameter && !isCaptured(slot.Id) &&
-                            slot.Declaration is VariableDeclaration { Pattern: null, Initializer: null };
-                    }
-                }
-
-                public bool[] Analyze(AstNode body)
-                {
-                    if (Array.IndexOf(_safe, true) >= 0) Visit(body);
-                    return _safe;
-                }
-
-                private void Visit(AstNode node)
-                {
-                    switch (node)
-                    {
-                        case null:
-                        case FunctionDeclaration:
-                        case LambdaExpression:
-                            return;
-                        case TryStatement:
-                        case ForInStatement:
-                            // Exceptional edges and iterator binding are deliberately
-                            // outside this small definite-write analysis.
-                            Array.Clear(_safe, 0, _safe.Length);
-                            return;
-                        case NameExpression name:
-                            if (_names.TryGetValue(name, out var read) && read.IsLocal &&
-                                !_assigned[read.Local.Value]) _safe[read.Local.Value] = false;
-                            return;
-                        case VariableDeclaration declaration:
-                            Visit(declaration.Initializer);
-                            if (_declarations.TryGetValue(declaration, out var slot))
-                                _assigned[slot.Value] = declaration.Initializer != null;
-                            return;
-                        case AssignmentExpression assignment:
-                            if (assignment.Left is NameExpression target &&
-                                _names.TryGetValue(target, out var write) && write.IsLocal)
-                            {
-                                Visit(assignment.Right);
-                                _assigned[write.Local.Value] = true;
-                                return;
-                            }
-                            break;
-                        case IfStatement branch:
-                            Visit(branch.Condition);
-                            var before = (bool[])_assigned.Clone();
-                            Visit(branch.Body);
-                            var thenState = _assigned;
-                            _assigned = before;
-                            Visit(branch.Else);
-                            for (var i = 0; i < _assigned.Length; i++)
-                                _assigned[i] &= thenState[i];
-                            return;
-                        case BinaryExpression binary when
-                            binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr:
-                            Visit(binary.Left);
-                            VisitOptional(binary.Right);
-                            return;
-                        case ForStatement loop:
-                            Visit(loop.Initializer);
-                            Visit(loop.Condition);
-                            VisitOptional(loop.Body);
-                            // Continue can bypass any body write; the increment
-                            // may only rely on writes made before entering the body.
-                            VisitOptional(loop.Incrementor);
-                            return;
-                        case WhileStatement loop:
-                            Visit(loop.Condition);
-                            VisitOptional(loop.Body);
-                            return;
-                    }
-                    var visitor = new ChildVisitor(this);
-                    AstTraversal.VisitChildren(node, ref visitor);
-                }
-
-                private void VisitOptional(AstNode node)
-                {
-                    var entry = (bool[])_assigned.Clone();
-                    Visit(node);
-                    _assigned = entry;
-                }
-
-                private readonly struct ChildVisitor : IAstChildVisitor
-                {
-                    private readonly InitialNullReadAnalyzer _owner;
-                    public ChildVisitor(InitialNullReadAnalyzer owner) => _owner = owner;
-                    public void Visit(AstNode node) => _owner.Visit(node);
-                }
-            }
-
-            /// <summary>Collects all definitions for whole-local storage decisions.</summary>
+            /// <summary>Collects storage demands from the already bound local uses.</summary>
             private sealed class LocalCoercionAnalyzer
             {
                 private readonly ModulePlan _module;
-                private readonly FunctionPlan _function;
-                private readonly IReadOnlyDictionary<NameExpression, BoundName> _names;
-                private readonly IReadOnlyDictionary<Expression, FlowValueType> _expressionTypes;
+                private readonly Dictionary<NameExpression, BoundName> _names;
+                private readonly Dictionary<VariableDeclaration, LocalSlotId> _declaredSlots;
+                private readonly ExpressionFacts _expressions;
                 private readonly DirectParameterType[][] _directParameters;
-                private readonly Func<LocalSlotId, bool> _isCaptured;
-                private readonly NativeCoercionKind[] _demands;
-                private readonly bool[] _invalid;
-                private readonly bool[] _boundaryUses;
-                private readonly Dictionary<AstNode, int> _declaredSlots;
-                private readonly List<(int Source, int Target)> _copies;
+                private readonly LocalState[] _states;
+                private List<(int Source, int Target)> _copies;
 
-                public LocalCoercionAnalyzer(
-                    ModulePlan module,
-                    FunctionPlan function,
-                    IReadOnlyDictionary<NameExpression, BoundName> names,
-                    IReadOnlyDictionary<Expression, FlowValueType> expressionTypes,
-                    DirectParameterType[][] directParameters,
-                    Func<LocalSlotId, bool> isCaptured)
+                public LocalCoercionAnalyzer(FunctionBinding binding,
+                    ExpressionFacts expressionTypes,
+                    DirectParameterType[][] directParameters, LocalState[] states)
                 {
-                    _module = module;
-                    _function = function;
-                    _names = names;
-                    _expressionTypes = expressionTypes;
+                    _module = binding.Module;
+                    _names = binding.Names;
+                    _declaredSlots = binding.Declarations;
+                    _expressions = expressionTypes;
                     _directParameters = directParameters;
-                    _isCaptured = isCaptured;
-                    _demands = new NativeCoercionKind[function.LocalSlots.Length];
-                    _invalid = new bool[function.LocalSlots.Length];
-                    _boundaryUses = new bool[function.LocalSlots.Length];
-                    _declaredSlots = new Dictionary<AstNode, int>();
-                    _copies = new List<(int Source, int Target)>();
-                    for (var i = 0; i < function.LocalSlots.Length; i++)
-                    {
-                        var slot = function.LocalSlots[i];
-                        _invalid[i] = slot.IsParameter ||
-                            isCaptured(slot.Id) ||
-                            slot.Declaration is VariableDeclaration { Pattern: not null };
-                        if (slot.Declaration != null) _declaredSlots[slot.Declaration] = i;
-                    }
+                    var candidates = binding.LocalDefinitions.Candidates;
+                    _states = states;
+                    for (var i = 0; i < candidates.Length; i++) _states[i].CannotCoerce = !candidates[i];
                 }
 
-                public NativeCoercionKind[] Analyze(AstNode body)
+                public void Analyze()
                 {
-                    Visit(body);
-                    for (var i = 0; i < _demands.Length; i++)
-                    {
-                        // A boundary use keeps the stored value intact, so an
-                        // integer demand may not truncate the storage even
-                        // though every other use would.
-                        if (_boundaryUses[i] && IsInt32Demand(_demands[i]))
-                        {
-                            _invalid[i] = true;
-                        }
-                    }
-                    PropagateCopies();
-                    for (var i = 0; i < _demands.Length; i++)
-                    {
-                        if (_invalid[i]) _demands[i] = NativeCoercionKind.None;
-                    }
-                    return _demands;
+                    foreach (var (name, binding) in _names)
+                        if (binding.IsLocal && !_states[binding.Local.Value].CannotCoerce) RecordUse(name, binding);
+                    if (_copies != null) PropagateCopies();
                 }
 
-                // A plain copy into another local forwards that local's demand
-                // instead of pinning the source. Only the integer demands are
-                // forwarded: they truncate identically no matter how many times
-                // they are applied, so narrowing the source stays observable
-                // through the copy alone.
+                // Integer truncation is idempotent. Walk copies backwards so a
+                // straight chain sees its final use in one pass. A missing demand
+                // can still arrive through another copy, even around a cycle.
                 private void PropagateCopies()
                 {
-                    for (var round = 0; round <= _copies.Count; round++)
+                    var rejectUnknown = false;
+                    while (true)
                     {
                         var changed = false;
-                        foreach (var (source, target) in _copies)
+                        var pending = false;
+                        for (var i = _copies.Count - 1; i >= 0; i--)
                         {
-                            if (_invalid[source]) continue;
-                            if (_invalid[target] || !IsInt32Demand(_demands[target]))
+                            var (source, target) = _copies[i];
+                            ref var from = ref _states[source];
+                            ref var to = ref _states[target];
+                            if (from.CannotCoerce) continue;
+                            if (!rejectUnknown && !to.CannotCoerce && to.Demand == NativeCoercionKind.None)
                             {
-                                _invalid[source] = true;
-                                changed = true;
+                                pending = true;
                                 continue;
                             }
-                            if (_demands[source] == NativeCoercionKind.None)
-                            {
-                                _demands[source] = NativeCoercionKind.Int32Bitwise;
-                                changed = true;
-                            }
-                            else if (!IsInt32Demand(_demands[source]))
-                            {
-                                _invalid[source] = true;
-                                changed = true;
-                            }
+                            if (to.CannotCoerce || to.Demand != NativeCoercionKind.Int32Bitwise ||
+                                from.Demand is not (NativeCoercionKind.None or NativeCoercionKind.Int32Bitwise))
+                                from.CannotCoerce = true;
+                            else if (from.Demand == NativeCoercionKind.None)
+                                from.Demand = NativeCoercionKind.Int32Bitwise;
+                            else continue;
+                            changed = true;
                         }
-                        if (!changed) break;
+                        // Each change adds a demand or permanently rejects a slot.
+                        if (changed) continue;
+                        if (!pending) return;
+                        rejectUnknown = true;
                     }
-                }
-
-                private static bool IsInt32Demand(NativeCoercionKind demand)
-                {
-                    return demand is NativeCoercionKind.Int32Bitwise or
-                        NativeCoercionKind.Int32Shift;
                 }
 
                 private bool TryRecordCopy(int source, AstNode current)
                 {
+                    // Only a direct call can request integer storage here.
+                    if (_directParameters == null) return false;
                     var target = -1;
                     if (current.Parent is VariableDeclaration declaration &&
                         ReferenceEquals(declaration.Initializer, current) &&
                         declaration.Pattern == null &&
                         _declaredSlots.TryGetValue(declaration, out var declaredSlot))
                     {
-                        target = declaredSlot;
+                        target = declaredSlot.Value;
                     }
                     else if (current.Parent is AssignmentExpression assignment &&
                         ReferenceEquals(assignment.Right, current) &&
@@ -4891,47 +2983,18 @@ namespace AuroraScript.Compiler.Backend.Code
                         assignment.Left is NameExpression assigned &&
                         _names.TryGetValue(assigned, out var assignedBinding) &&
                         assignedBinding.IsLocal &&
-                        (uint)assignedBinding.Local.Value < (uint)_demands.Length)
+                        (uint)assignedBinding.Local.Value < (uint)_states.Length)
                     {
                         target = assignedBinding.Local.Value;
                     }
                     if (target < 0 || target == source) return false;
-                    _copies.Add((source, target));
+                    (_copies ??= new()).Add((source, target));
                     return true;
                 }
 
-                private void Visit(AstNode node)
+                private void RecordUse(NameExpression name, BoundName binding)
                 {
-                    if (node == null || node is FunctionDeclaration or LambdaExpression)
-                    {
-                        return;
-                    }
-                    if (node is NameExpression name)
-                    {
-                        RecordUse(name);
-                    }
-                    var visitor = new ChildVisitor(this);
-                    AstTraversal.VisitChildren(node, ref visitor);
-                }
-
-                private void RecordUse(NameExpression name)
-                {
-                    if (!_names.TryGetValue(name, out var binding) ||
-                        !binding.IsLocal ||
-                        (uint)binding.Local.Value >= (uint)_demands.Length ||
-                        _invalid[binding.Local.Value])
-                    {
-                        return;
-                    }
-
-                    AstNode current = name;
-                    while (current.Parent is GroupExpression group &&
-                        group.Expressions.Count == 1 &&
-                        ReferenceEquals(group.Expression, current))
-                    {
-                        current = group;
-                    }
-
+                    var current = DirectParameterInference.GetUse(name);
                     // A discarded simple assignment can convert at the store.
                     // Any observable assignment result, compound mutation, or
                     // increment/decrement must retain full ScriptDatum semantics.
@@ -4942,7 +3005,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         {
                             return;
                         }
-                        _invalid[binding.Local.Value] = true;
+                        _states[binding.Local.Value].CannotCoerce = true;
                         return;
                     }
                     if (current.Parent is CompoundExpression compound &&
@@ -4951,16 +3014,7 @@ namespace AuroraScript.Compiler.Backend.Code
                             ReferenceEquals(mutation.Expression, current) &&
                             IsMutation(mutation.Operator))
                     {
-                        _invalid[binding.Local.Value] = true;
-                        return;
-                    }
-
-                    // Property/element stores and returns can box at the
-                    // boundary. They must not pin the local to ScriptDatum when
-                    // every observable use already demands a number or boolean.
-                    if (IsBoundaryValueUse(current))
-                    {
-                        _boundaryUses[binding.Local.Value] = true;
+                        _states[binding.Local.Value].CannotCoerce = true;
                         return;
                     }
 
@@ -4969,57 +3023,27 @@ namespace AuroraScript.Compiler.Backend.Code
                     {
                         if (!TryRecordCopy(binding.Local.Value, current))
                         {
-                            _invalid[binding.Local.Value] = true;
+                            _states[binding.Local.Value].CannotCoerce = true;
                         }
                         return;
                     }
-                    var existing = _demands[binding.Local.Value];
-                    if (existing == NativeCoercionKind.None ||
-                        (IsInt32Demand(existing) && IsInt32Demand(demand)))
+                    var existing = _states[binding.Local.Value].Demand;
+                    if (existing == NativeCoercionKind.None)
                     {
-                        _demands[binding.Local.Value] = demand;
+                        _states[binding.Local.Value].Demand = demand;
                     }
                     else if (existing != demand)
                     {
-                        _invalid[binding.Local.Value] = true;
+                        _states[binding.Local.Value].CannotCoerce = true;
                     }
                 }
 
                 private NativeCoercionKind GetUseDemand(AstNode current)
                 {
-                    if (current.Parent is BinaryExpression binary &&
-                        (ReferenceEquals(binary.Left, current) ||
-                            ReferenceEquals(binary.Right, current)))
-                    {
-                        if (FlowValueTypeFacts.MayShareExact64(
-                            GetExpressionType(binary.Left),
-                            GetExpressionType(binary.Right)))
-                        {
-                            return NativeCoercionKind.None;
-                        }
-                        var demand = GetBinaryOperandDemand(binary.Operator, current);
-                        if (demand != NativeCoercionKind.None)
-                        {
-                            return demand;
-                        }
-                    }
-                    if (current.Parent is CompoundExpression compound &&
-                        ReferenceEquals(compound.Right, current))
-                    {
-                        if (FlowValueTypeFacts.MayShareExact64(
-                            GetExpressionType(compound.Left),
-                            GetExpressionType(compound.Right)))
-                        {
-                            return NativeCoercionKind.None;
-                        }
-                        var demand = GetBinaryOperandDemand(
-                            compound.Operator.SimplerOperator,
-                            current);
-                        if (demand != NativeCoercionKind.None)
-                        {
-                            return demand;
-                        }
-                    }
+                    if (current.Parent is BinaryExpression binary)
+                        return GetBinaryOperandDemand(binary.Operator, current, binary.Left, binary.Right);
+                    if (current.Parent is CompoundExpression compound && ReferenceEquals(compound.Right, current))
+                        return GetBinaryOperandDemand(compound.Operator.SimplerOperator, current, compound.Left, compound.Right);
                     if (IsNumericIndexDemand(current))
                     {
                         return NativeCoercionKind.ArithmeticNumber;
@@ -5027,92 +3051,33 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (current.Parent is UnaryExpression unary &&
                         ReferenceEquals(unary.Expression, current))
                     {
-                        if (unary.Operator == Operator.Negate)
-                        {
-                            return FlowValueTypeFacts.ContainsExact64(
-                                GetExpressionType(unary.Expression))
-                                    ? NativeCoercionKind.None
-                                    : NativeCoercionKind.ArithmeticNumber;
-                        }
-                        if (unary.Operator == Operator.LogicalNot)
-                        {
-                            return NativeCoercionKind.Boolean;
-                        }
+                        return FlowValueTypeFacts.UnaryDemand(unary.Operator, GetExpressionType(unary.Expression));
                     }
-                    if (current.Parent is IfStatement @if &&
-                        ReferenceEquals(@if.Condition, current) ||
-                        current.Parent is WhileStatement @while &&
-                            ReferenceEquals(@while.Condition, current) ||
-                        current.Parent is ForStatement @for &&
-                            ReferenceEquals(@for.Condition, current))
+                    if (FlowValueTypeFacts.IsCondition(current))
                     {
                         return NativeCoercionKind.Boolean;
                     }
-                    if (current.Parent is FunctionCallExpression call)
-                    {
-                        var argumentIndex = -1;
-                        for (var i = 0; i < call.Arguments.Count; i++)
-                        {
-                            if (!ReferenceEquals(call.Arguments[i], current)) continue;
-                            argumentIndex = i;
-                            break;
-                        }
-                        if (argumentIndex >= 0 &&
-                            call.Target is NameExpression target &&
-                            _names.TryGetValue(target, out var targetBinding) &&
-                            targetBinding.DirectFunction.IsValid &&
-                            _directParameters != null &&
-                            _module.GetFunctionIndex(targetBinding.DirectFunction) is var targetIndex &&
-                            (uint)targetIndex < (uint)_directParameters.Length)
-                        {
-                            var parameters = _directParameters[targetIndex];
-                            if (parameters != null && argumentIndex < parameters.Length)
-                            {
-                                var parameter = parameters[argumentIndex];
-                                if (parameter.Coercion is NativeCoercionKind.ArithmeticNumber or
-                                    NativeCoercionKind.Boolean)
-                                {
-                                    return parameter.Coercion;
-                                }
-                                // The callee truncates the argument itself, so
-                                // the caller can hold the integer directly. Both
-                                // integer coercions narrow the same way and must
-                                // agree, otherwise mixed uses cancel out.
-                                if (parameter.IsInt32Coercion)
-                                {
-                                    return NativeCoercionKind.Int32Bitwise;
-                                }
-                                if (FlowValueTypeFacts.IsNumberCompatible(parameter.Type))
-                                {
-                                    return NativeCoercionKind.ArithmeticNumber;
-                                }
-                                if (parameter.Type == FlowValueType.Boolean)
-                                {
-                                    return NativeCoercionKind.Boolean;
-                                }
-                            }
-                        }
-                    }
-                    return NativeCoercionKind.None;
+                    if (_directParameters == null ||
+                        !DirectParameterInference.TryGetForwardedArgument(_module, _names, current, out var callee, out var argument) ||
+                        (uint)callee >= (uint)_directParameters.Length ||
+                        _directParameters[callee] is not { } parameters || argument >= parameters.Length)
+                        return NativeCoercionKind.None;
+
+                    var parameter = parameters[argument];
+                    // A contract requires a check, never an implicit conversion.
+                    // Truncation is safe only for an already proven Number.
+                    if (parameter.IsInt32Coercion)
+                        return FlowValueTypeFacts.IsNumberCompatible(GetExpressionType(current as Expression))
+                            ? NativeCoercionKind.Int32Bitwise : NativeCoercionKind.None;
+                    return parameter.Coercion;
                 }
 
-                private bool IsBoundaryValueUse(AstNode current)
+                private NativeCoercionKind GetBinaryOperandDemand(Operator op, AstNode operand,
+                    Expression left, Expression right)
                 {
-                    // A packed array coerces whatever it stores to its native
-                    // element type, so feeding it a promoted local is not
-                    // observable. Returns, property stores, and object arrays
-                    // keep the original value and must pin the ScriptDatum.
-                    return current.Parent is SetElementExpression setElement &&
-                        ReferenceEquals(setElement.Value, current) &&
-                        FlowValueTypeFacts.IsPackedArray(GetExpressionType(setElement.Object));
-                }
-
-                private NativeCoercionKind GetBinaryOperandDemand(Operator op, AstNode operand)
-                {
-                    if (op == Operator.Subtract ||
-                        op == Operator.Multiply ||
-                        op == Operator.Divide ||
-                        op == Operator.Modulo)
+                    if (FlowValueTypeFacts.MayShareExact64(GetExpressionType(left), GetExpressionType(right)))
+                        return NativeCoercionKind.None;
+                    if (FlowValueTypeFacts.IsCoercingArithmetic(op))
                     {
                         return NativeCoercionKind.ArithmeticNumber;
                     }
@@ -5133,8 +3098,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         op == Operator.GreaterThanOrEqual)
                     {
                         var operandType = GetExpressionType(operand as Expression);
-                        if (FlowValueTypeFacts.IsNumberCompatible(operandType) ||
-                            operandType == FlowValueType.Boolean)
+                        if (FlowValueTypeFacts.IsNumberCompatible(operandType))
                         {
                             return NativeCoercionKind.ArithmeticNumber;
                         }
@@ -5166,24 +3130,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 private FlowValueType GetExpressionType(Expression expression)
                 {
                     return expression != null &&
-                        _expressionTypes.TryGetValue(expression, out var type)
+                        _expressions.TryGetType(expression, out var type)
                         ? type
                         : FlowValueType.Dynamic;
-                }
-
-                private readonly struct ChildVisitor : IAstChildVisitor
-                {
-                    private readonly LocalCoercionAnalyzer _owner;
-
-                    public ChildVisitor(LocalCoercionAnalyzer owner)
-                    {
-                        _owner = owner;
-                    }
-
-                    public void Visit(AstNode node)
-                    {
-                        _owner.Visit(node);
-                    }
                 }
             }
 
@@ -5208,7 +3157,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         NumericLiteralSuffix.UInt32 => FlowValueType.UInt32,
                         NumericLiteralSuffix.Int64 => FlowValueType.Number,
                         NumericLiteralSuffix.UInt64 => FlowValueType.Number,
-                        _ => IsExactInt32(datum.Number)
+                        _ => TypeCheckOps.IsInt32(datum.Number)
                             ? FlowValueType.Int32
                             : FlowValueType.Number
                     },

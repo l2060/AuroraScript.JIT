@@ -1,4 +1,5 @@
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Runtime;
 using AuroraScript.Tokens;
 
 namespace AuroraScript.Compiler.Backend.Code
@@ -15,7 +16,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 NumericLiteralSuffix.Int64 => FlowValueType.Int64,
                 NumericLiteralSuffix.UInt64 => FlowValueType.UInt64,
                 _ when number.HasFractionOrExponent => FlowValueType.Number,
-                _ => NumericLiteralFacts.IsExactInt32(number.NumberValue)
+                _ => TypeCheckOps.IsInt32(number.NumberValue)
                     ? FlowValueType.Int32
                     : FlowValueType.Number
             };

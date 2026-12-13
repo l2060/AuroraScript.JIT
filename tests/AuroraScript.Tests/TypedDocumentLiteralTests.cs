@@ -1,4 +1,5 @@
 using AuroraScript.Runtime;
+using AuroraScript.Runtime.Serialization;
 using AuroraScript.Runtime.Types;
 using AuroraScript.Tests.Infrastructure;
 using System.Threading.Tasks;
@@ -8,6 +9,22 @@ namespace AuroraScript.Tests;
 
 public sealed class TypedDocumentLiteralTests
 {
+    [Theory]
+    [InlineData("Int64Array [4503599627370496.5]")]
+    [InlineData("UInt64Array [1.000000000000000000000000000001]")]
+    [InlineData("Date 1e-400")]
+    [InlineData("Int64 9223372036854775807.1")]
+    [InlineData("UInt64 18446744073709551615.001")]
+    [InlineData("Int64Array [1, 2, -4503599627370496.5]")]
+    public async Task TDocIntegerTargetsRejectFractionsRoundedToWholeNumbers(string literal)
+    {
+        using var workspace = new TestWorkspace();
+        var engine = new AuroraEngine(EngineOptions.Default);
+        Assert.Throws<TypedDocumentException>(() => TypedDocumentSerializer.Deserialize(engine, literal));
+        var source = "@module(TEST); export func value() { return tdoc " + literal + "; }";
+        await Assert.ThrowsAsync<AuroraCompilationException>(() => workspace.CompileModuleAsync(source));
+    }
+
     [Fact]
     public async Task TDocLiteralBuildsObjectsArraysAndDynamicValues()
     {
@@ -139,10 +156,10 @@ public sealed class TypedDocumentLiteralTests
             const moduleDate = tdoc Date 638679147930000001;
 
             export func functionInt64() {
-                return tdoc Int64Array [-9223372036854775808, 9007199254740993, 9223372036854775807];
+                return tdoc Int64Array [-9223372036854775808L, 9_007_199_254_740_993L, 9223372036854775807, 9007199254740993.0, -9_007_199_254_740_993.0];
             }
             export func functionUInt64() {
-                return tdoc UInt64Array [0, 9007199254740993, 18446744073709551615];
+                return tdoc UInt64Array [0, 0x20000000000001UL, 18446744073709551615UL, 9007199254740993e0];
             }
             export func functionDate() { return tdoc Date 638679147930000001; }
             export func moduleValues() { return [moduleInt64, moduleUInt64, moduleDate]; }
@@ -154,12 +171,15 @@ public sealed class TypedDocumentLiteralTests
         Assert.Equal(long.MinValue, functionInt64.GetElement(0));
         Assert.Equal(9007199254740993L, functionInt64.GetElement(1));
         Assert.Equal(long.MaxValue, functionInt64.GetElement(2));
+        Assert.Equal(9007199254740993L, functionInt64.GetElement(3));
+        Assert.Equal(-9007199254740993L, functionInt64.GetElement(4));
 
         var functionUInt64 = Assert.IsType<ScriptUInt64Array>(
             TestWorkspace.Execute(domain, "functionUInt64").Object);
         Assert.Equal(0UL, functionUInt64.GetElement(0));
         Assert.Equal(9007199254740993UL, functionUInt64.GetElement(1));
         Assert.Equal(ulong.MaxValue, functionUInt64.GetElement(2));
+        Assert.Equal(9007199254740993UL, functionUInt64.GetElement(3));
 
         var functionDate = Assert.IsType<ScriptDate>(
             TestWorkspace.Execute(domain, "functionDate").Object);

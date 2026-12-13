@@ -76,6 +76,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo ToBooleanDatum = Method(typeof(ValueOps), nameof(ValueOps.ToBoolean), typeof(ScriptDatum));
         public static readonly MethodInfo ToBooleanNumber = Method(typeof(ValueOps), nameof(ValueOps.ToBoolean), typeof(double));
         public static readonly MethodInfo ToBooleanObject = Method(typeof(ValueOps), nameof(ValueOps.ToBoolean), typeof(ScriptObject));
+        public static readonly MethodInfo ToInt32Bits = Method(typeof(ValueOps), nameof(ValueOps.ToInt32Bits), typeof(double));
         public static readonly MethodInfo ToArithmeticNumber = Method(typeof(ValueOps), nameof(ValueOps.ToArithmeticNumber), typeof(ScriptDatum));
         public static readonly MethodInfo TryToNumber = Method(typeof(ValueOps), nameof(ValueOps.TryToNumber), typeof(ScriptDatum), typeof(double).MakeByRefType());
         public static readonly MethodInfo Add = Method(typeof(ValueOps), nameof(ValueOps.Add), typeof(ScriptDatum), typeof(ScriptDatum));
@@ -151,14 +152,15 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo New2 = Method(typeof(CallOps), nameof(CallOps.New2), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo NewMany = Method(typeof(CallOps), nameof(CallOps.NewMany), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum[]), typeof(int));
 
-        public static readonly MethodInfo GetModule = Method(typeof(ScopeOps), nameof(ScopeOps.GetModule), typeof(ScriptContext), typeof(string));
-        public static readonly MethodInfo SetModule = Method(typeof(ScopeOps), nameof(ScopeOps.SetModule), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
+        public static readonly MethodInfo SetBindingContract = InstanceMethod(typeof(ScriptModule), nameof(ScriptModule.SetBindingContract), typeof(string), typeof(CheckedType), typeof(ScriptFunctionDelegate1));
+        public static readonly MethodInfo GetModule = Method(typeof(ScopeOps), nameof(ScopeOps.GetModule), typeof(ScriptContext), typeof(string), typeof(int).MakeByRefType());
+        public static readonly MethodInfo SetModule = Method(typeof(ScopeOps), nameof(ScopeOps.SetModule), typeof(ScriptContext), typeof(string), typeof(ScriptDatum), typeof(int).MakeByRefType());
         public static readonly MethodInfo GetGlobal = Method(typeof(ScopeOps), nameof(ScopeOps.GetGlobal), typeof(ScriptContext), typeof(string));
         public static readonly MethodInfo SetGlobal = Method(typeof(ScopeOps), nameof(ScopeOps.SetGlobal), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo GetGlobalObject = Method(typeof(ScopeOps), nameof(ScopeOps.GetGlobalObject), typeof(ScriptContext));
         public static readonly MethodInfo GetUserStateObject = Method(typeof(ScopeOps), nameof(ScopeOps.GetUserStateObject), typeof(ScriptContext));
-        public static readonly MethodInfo GetEnumerator = Method(typeof(IterationOps), nameof(IterationOps.GetEnumerator), typeof(ScriptDatum));
-        public static readonly MethodInfo MoveNext = Method(typeof(IterationOps), nameof(IterationOps.MoveNext), typeof(ScriptEnumerator), typeof(ScriptDatum).MakeByRefType());
+        public static readonly MethodInfo GetEnumerator = Method(typeof(IterationOps), nameof(IterationOps.GetEnumerator), typeof(ScriptObject));
+        public static readonly MethodInfo MoveNext = Method(typeof(IterationOps), nameof(IterationOps.MoveNext), typeof(ScriptEnumerator).MakeByRefType(), typeof(ScriptDatum).MakeByRefType());
         public static readonly MethodInfo ResolveRegex = Method(typeof(RegexManager), nameof(RegexManager.Resolve), typeof(string), typeof(string));
         public static readonly MethodInfo Throw = Method(typeof(ExceptionOps), nameof(ExceptionOps.Throw), typeof(ScriptDatum));
         public static readonly MethodInfo ToScriptError = Method(typeof(ExceptionOps), nameof(ExceptionOps.ToScriptError), typeof(Exception), typeof(ScriptContext));
@@ -167,6 +169,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo ReturnFromFinally = Method(typeof(ExceptionOps), nameof(ExceptionOps.ReturnFromFinally), typeof(ScriptDatum));
         public static readonly MethodInfo BreakFromFinally = Method(typeof(ExceptionOps), nameof(ExceptionOps.BreakFromFinally));
         public static readonly MethodInfo ContinueFromFinally = Method(typeof(ExceptionOps), nameof(ExceptionOps.ContinueFromFinally));
+        public static readonly MethodInfo ClearExceptionStack = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.ClearExceptionStack));
         public static readonly MethodInfo PrepareCatch = Method(typeof(ExceptionOps), nameof(ExceptionOps.PrepareCatch), typeof(Exception));
         public static readonly MethodInfo GetReturnValue = Method(typeof(ExceptionOps), nameof(ExceptionOps.GetReturnValue), typeof(ScriptReturnSignal));
         public static readonly MethodInfo IsContinue = Method(typeof(ExceptionOps), nameof(ExceptionOps.IsContinue), typeof(ScriptLoopTransferSignal));

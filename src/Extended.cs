@@ -339,7 +339,7 @@ namespace AuroraScript
         /// </summary>
         /// <param name="source">The span of script data.</param>
         /// <param name="index">The index of the datum to retrieve.</param>
-        /// <param name="value">The retrieved enumerator, or null if retrieval fails.</param>
+        /// <param name="value">The retrieved enumerator, or an empty enumerator if retrieval fails.</param>
         /// <returns>True if the object exists and supports enumeration; otherwise, false.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryGetEnumerator(this Span<ScriptDatum> source, int index, out ScriptEnumerator value)
@@ -353,7 +353,7 @@ namespace AuroraScript
                     return true;
                 }
             }
-            value = null;
+            value = default;
             return false;
         }
 

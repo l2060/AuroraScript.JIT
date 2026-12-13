@@ -63,6 +63,30 @@ namespace AuroraScript.Runtime
     /// </summary>
     public static class TypeCheckOps
     {
+        // Number represents every integer up to 2^53. At the boundary a
+        // unit increment can round back to the same value.
+        internal const long UnitStepLimit = 1L << 53;
+        internal const long MaxSafeInteger = UnitStepLimit - 1;
+
+        internal static bool TryGetSignedInteger(ulong magnitude, bool negative, out long value)
+        {
+            if (magnitude > (negative ? 1UL << 63 : (ulong)long.MaxValue))
+            {
+                value = 0;
+                return false;
+            }
+            // The one extra negative magnitude represents long.MinValue.
+            value = negative ? unchecked(-(long)magnitude) : (long)magnitude;
+            return true;
+        }
+
+        internal static bool IsSafeIntegerRange(long min, long max) =>
+            min >= -MaxSafeInteger && max <= MaxSafeInteger;
+
+        internal static bool IsSafeInteger(double value) =>
+            value >= -MaxSafeInteger && value <= MaxSafeInteger &&
+            (long)value == value && (value != 0d || IsPositiveZero(value));
+
         /// <summary>
         /// Validates <paramref name="value"/> against an exact script type and
         /// returns the unchanged value.
@@ -285,39 +309,35 @@ namespace AuroraScript.Runtime
 
         /// <summary>Validates and normalizes an exact signed 64-bit integer.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum CheckInt64(ScriptDatum value)
-        {
-            switch (value.Kind)
-            {
-                case ValueKind.Int64:
-                    return value;
-                case ValueKind.UInt64 when value.UInt64 <= long.MaxValue:
-                    return ScriptDatum.FromInt64((long)value.UInt64);
-                case ValueKind.Number:
-                    var number = value.Number;
-                    if (IsInt64(number)) return ScriptDatum.FromInt64((long)number);
-                    break;
-            }
-            return Mismatch(CheckedType.Int64, value);
-        }
+        public static ScriptDatum CheckInt64(ScriptDatum value) =>
+            ScriptDatum.FromInt64(CheckInt64Value(value));
 
         /// <summary>Returns an exact signed 64-bit integer from a dynamic value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long CheckInt64Value(ScriptDatum value)
         {
+            if (!TryGetInt64(value, out var result)) Mismatch(CheckedType.Int64, value);
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryGetInt64(ScriptDatum value, out long result)
+        {
             switch (value.Kind)
             {
                 case ValueKind.Int64:
-                    return value.Int64;
+                    result = value.Int64;
+                    return true;
                 case ValueKind.UInt64 when value.UInt64 <= long.MaxValue:
-                    return (long)value.UInt64;
-                case ValueKind.Number:
-                    var number = value.Number;
-                    if (IsInt64(number)) return (long)number;
-                    break;
+                    result = (long)value.UInt64;
+                    return true;
+                case ValueKind.Number when IsInt64(value.Number):
+                    result = (long)value.Number;
+                    return true;
+                default:
+                    result = 0;
+                    return false;
             }
-            Mismatch(CheckedType.Int64, value);
-            return 0;
         }
 
         /// <summary>Validates a native Number and returns it as System.Int64.</summary>
@@ -347,39 +367,35 @@ namespace AuroraScript.Runtime
 
         /// <summary>Validates and normalizes an exact unsigned 64-bit integer.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum CheckUInt64(ScriptDatum value)
-        {
-            switch (value.Kind)
-            {
-                case ValueKind.UInt64:
-                    return value;
-                case ValueKind.Int64 when value.Int64 >= 0:
-                    return ScriptDatum.FromUInt64((ulong)value.Int64);
-                case ValueKind.Number:
-                    var number = value.Number;
-                    if (IsUInt64(number)) return ScriptDatum.FromUInt64((ulong)number);
-                    break;
-            }
-            return Mismatch(CheckedType.UInt64, value);
-        }
+        public static ScriptDatum CheckUInt64(ScriptDatum value) =>
+            ScriptDatum.FromUInt64(CheckUInt64Value(value));
 
         /// <summary>Returns an exact unsigned 64-bit integer from a dynamic value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ulong CheckUInt64Value(ScriptDatum value)
         {
+            if (!TryGetUInt64(value, out var result)) Mismatch(CheckedType.UInt64, value);
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryGetUInt64(ScriptDatum value, out ulong result)
+        {
             switch (value.Kind)
             {
                 case ValueKind.UInt64:
-                    return value.UInt64;
+                    result = value.UInt64;
+                    return true;
                 case ValueKind.Int64 when value.Int64 >= 0:
-                    return (ulong)value.Int64;
-                case ValueKind.Number:
-                    var number = value.Number;
-                    if (IsUInt64(number)) return (ulong)number;
-                    break;
+                    result = (ulong)value.Int64;
+                    return true;
+                case ValueKind.Number when IsUInt64(value.Number):
+                    result = (ulong)value.Number;
+                    return true;
+                default:
+                    result = 0;
+                    return false;
             }
-            Mismatch(CheckedType.UInt64, value);
-            return 0;
         }
 
         /// <summary>Validates a native Number and returns it as System.UInt64.</summary>

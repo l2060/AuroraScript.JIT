@@ -2,6 +2,7 @@
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
+using AuroraScript.Runtime;
 using System;
 using System.Reflection.Emit;
 
@@ -23,6 +24,38 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             EmitVariable(declaration);
             ConvertToDatum(EmitLocalValue(_code.GetDeclarationSlot(declaration)));
+        }
+
+        internal void EmitModuleContract(string name, TypeReference type)
+        {
+            _il.Emit(OpCodes.Ldarg_0);
+            _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
+            _session.Builder.LoadStringConstant(_il, name);
+            if (FlowValueTypeFacts.TryGetCheckedType(type.Name, out var builtin))
+            {
+                EmitInt32((int)builtin);
+                _il.Emit(OpCodes.Ldnull);
+            }
+            else
+            {
+                // Reuse the same structural, host or callable check for writes
+                // through a module object as for direct script assignments.
+                var entry = _session.Builder.DefineMethod(_module.Source.FullPath, name + "$store",
+                    typeof(ScriptDatum), [typeof(ScriptContext), typeof(ScriptDatum)]);
+                var previous = _il;
+                var proof = _lastShapeProof;
+                _il = entry.IL;
+                try
+                {
+                    _il.Emit(OpCodes.Ldarg_1);
+                    EmitDatumBoundary(type);
+                    _il.Emit(OpCodes.Ret);
+                }
+                finally { _il = previous; _lastShapeProof = proof; }
+                EmitInt32(0);
+                ClosureMaterializer.EmitDelegate(_session, _il, entry.Method, FunctionCallConvention.Fast1);
+            }
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetBindingContract);
         }
 
         private bool TryEmitModuleCachedRead(NameExpression name, out StackValueKind kind)

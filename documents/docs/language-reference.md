@@ -6,7 +6,7 @@ This document summarizes language features supported by the current parser, bind
 
 ## Author Tutorial
 
-AuroraScript is a dynamic script language with a compiler-inferred native path. A source declaration does not carry a C#-style type annotation; the compiler keeps a value in a native representation only when its flow is stable and doing so preserves script semantics. The sections below show the normal authoring workflow before the formal grammar details.
+AuroraScript is dynamically typed by default. Optional variable, parameter, return, field and callable annotations define checked contracts. The compiler can use native storage whenever it preserves script semantics. See the [language design principles](language-design.md) for the boundary between contracts and optimization.
 
 ### 1. Create a module
 
@@ -98,6 +98,20 @@ const settings = { retries: 2 };
 settings.retries = 3; // allowed
 // settings = {};     // compilation error
 ```
+
+Optional annotations go between the keyword and the name. A typed local or module variable requires an initializer. A typed iteration variable receives its value from the iterator on each step.
+
+```as
+var Number rate = 1.5;
+const Number scale = 2;
+func total(values) {
+    var Number sum = 0;
+    for (var Number value in values) sum += value;
+    return sum * rate * scale;
+}
+```
+
+Initializers, assignments, compound assignments, increments and decrements must satisfy the contract. This also applies to writes through closures and module properties. A failed check leaves the destination unchanged. Reference contracts accept an explicit `null`. In `var rate = value as Number`, only the initializer is checked and later assignments remain dynamic. An annotation applies to a single binding. Destructuring retains its existing syntax.
 
 Simple declarations bind one name. Destructuring requires an initializer:
 
@@ -218,12 +232,12 @@ The source-level primitive and collection forms are:
 
 | Type | Script spelling and construction | Notes |
 | --- | --- | --- |
-| `number` | `42`, `3.14`, `6e2`, `10000D`, `100_00` | Double-precision. Unsuffixed integers that fit `Int32` stay `Int32`; wider exact integers stay `Int64`. Suffix `D`/`d` forces `Number`. |
+| `number` | `42`, `3.14`, `6e2`, `10000D`, `100_00` | Unsuffixed numeric literals have double-precision Number semantics. The compiler may store exact values as `Int32`. Suffix `D`/`d` forces `Number`. |
 | `int32` constraint | `func index(int32 value) int32` | Compile-time/ABI constraint for an exact signed 32-bit integer. The runtime value remains a number and `typeof` remains `"number"`; `new int32` is invalid. |
 | `uint32` constraint | `func word(uint32 value) uint32`, `0xD76AA478u` | Compile-time/ABI constraint for an exact unsigned 32-bit integer. The runtime value remains a number and `typeof` remains `"number"`; suffix `U`/`u` selects unsigned 32-bit storage. |
 | `int64` | `1L`, `9223372036854775807L`, `func id(int64 v) int64` | First-class signed 64-bit integer. `typeof` is `"int64"`; `new int64` is invalid. Same-kind arithmetic wraps like CLR `long`. |
 | `uint64` | `1UL`, `18446744073709551615UL`, `func id(uint64 v) uint64` | First-class unsigned 64-bit integer. `typeof` is `"uint64"`; `new uint64` is invalid. Same-kind arithmetic wraps like CLR `ulong`. |
-| integer hex | `0xFFFF`, `0xD76AA478u`, `0x100000000L`, `0x8000000000000000UL` | Hexadecimal literals default to integer (`Int32` if they fit, otherwise `Int64`). Suffix `L`/`l` forces `Int64`; `I`/`i` forces `Int32`; `U`/`u` forces `UInt32`; `UL`/`LU` forces `UInt64`. `D` is a hex digit, so it is not a hex suffix. |
+| integer hex | `0xFFFF`, `0xD76AA478u`, `0x100000000L`, `0x8000000000000000UL` | Unsuffixed hexadecimal literals also have Number semantics. The suffixes `L`, `I`, `U` and `UL`/`LU` select `Int64`, `Int32`, `UInt32` and `UInt64` respectively. Suffixes ignore case. `D` is a hex digit. |
 | `string` | `'text'`, `"text"`, `` `value=${expr}` ``, `|> line` | Immutable UTF-16 text; templates interpolate expressions and block strings preserve physical newlines. |
 | `boolean` | `true`, `false` | Boolean value. |
 | `null` | `null` | Missing value. |
@@ -286,8 +300,10 @@ return checks that the result fits. `/` remains floating division;
 `((a - b) / c) as int32` asserts an exact quotient, while `(int32)((a - b) / c)`
 explicitly truncates it.
 
-32-bit bitwise operations use Number semantics: `>>` is signed and `>>>` is
-unsigned. Use `(a + b) | 0` or `(a + b) >>> 0` when intentional 32-bit wrapping
+For 32-bit bitwise operations on Number values, truncate toward zero and keep
+the low 32 bits. NaN and infinities contribute zero bits. `>>` shifts signed
+bits and `>>>` shifts unsigned bits. For example, `4294967295 >> 1` is -1 and
+`4294967295 >>> 1` is 2147483647. Use `(a + b) | 0` or `(a + b) >>> 0` when intentional 32-bit wrapping
 is required, including algorithms using `uint32` parameters and `U` literals.
 These constraints do not create distinct runtime types or constructors.
 
@@ -400,6 +416,13 @@ var flags = new BooleanArray(size);
 ```
 
 Each constructor accepts an optional non-negative length and zero-initializes contiguous primitive storage. `length` is read-only; `push`, `pop`, and element deletion are not supported. A general `Array` has writable `length`: shortening clears removed elements, while growing appends `null` slots. Use a general `Array` when the collection must grow or contain mixed values. `Int64Array` and `UInt64Array` reads produce exact `int64` and `uint64` values, respectively; they do not round through Number.
+
+Writes to 8-, 16- and 32-bit integer arrays truncate the Number toward zero and
+keep the low bits of the element width. NaN and infinities store zero. This
+conversion affects storage only. With a zero-initialized `Int32Array` named
+`a`, `var n = a[0] += 1.75;` yields 1.75 for `n` and stores 1 in `a[0]`.
+A compound assignment evaluates its target and index once. An outer type
+assertion runs after the write.
 
 `Conv8` reads and writes scalars and UTF-8 text on a `UInt8Array` only. Multi-byte integers and floats take `littleEndian` (default `true`). `typeof Conv8` is `"type"`; `new Conv8()` fails. There is no script `Encoding` global.
 
@@ -541,6 +564,8 @@ Rules:
 
 - Duplicate declarations in the same scope are rejected.
 - Function parameters and function-body root locals share the same function root scope.
+- Reading a local `var` before its first write yields `null`, including a read in its own initializer.
+- A `catch` variable starts with the error object and can be reassigned to a value of any type.
 - A child block may shadow an outer `var`.
 - A child block may not redeclare a visible outer `const`.
 - `const` cannot be assigned after declaration.
@@ -564,6 +589,8 @@ debugger;
 ```
 
 `break` and `continue` are only valid inside loops.
+
+In AuroraScript, `try { ... } finally { ... }` consumes exceptions from the try block and runs the cleanup. An explicit `catch { ... }` also discards the error. Use `catch (error) { ... }` to inspect it. Control transfers from nested finally blocks still take effect.
 
 ## Expressions
 

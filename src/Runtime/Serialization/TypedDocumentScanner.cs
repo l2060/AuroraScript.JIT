@@ -185,33 +185,20 @@ namespace AuroraScript.Runtime.Serialization
         internal bool TryGetInt64Exact(in TypedDocumentToken token, out long value)
         {
             var source = _source.AsSpan(token.Start, token.Length);
-            if (source.IndexOf('_') < 0)
-            {
-                return TryParseInt64Exact(source, out value);
-            }
-
-            char[] rented = null;
-            Span<char> clean = source.Length <= 128
-                ? stackalloc char[source.Length]
-                : (rented = ArrayPool<char>.Shared.Rent(source.Length));
-            var length = 0;
-            for (var index = 0; index < source.Length; index++)
-            {
-                var current = source[index];
-                if (current != '_') clean[length++] = current;
-            }
-
-            var parsed = TryParseInt64Exact(clean[..length], out value);
-            if (rented != null) ArrayPool<char>.Shared.Return(rented);
-            return parsed;
+            var negative = source.Length != 0 && source[0] == '-';
+            value = 0;
+            return TryParseUInt64Exact(negative ? source[1..] : source, out var magnitude) &&
+                TypeCheckOps.TryGetSignedInteger(magnitude, negative, out value);
         }
 
-        internal bool TryGetUInt64Exact(in TypedDocumentToken token, out ulong value)
+        internal bool TryGetUInt64Exact(in TypedDocumentToken token, out ulong value) =>
+            TryParseUInt64Exact(_source.AsSpan(token.Start, token.Length), out value);
+
+        internal static bool TryParseUInt64Exact(ReadOnlySpan<char> source, out ulong value)
         {
-            var source = _source.AsSpan(token.Start, token.Length);
             if (source.IndexOf('_') < 0)
             {
-                return TryParseUInt64Exact(source, out value);
+                return TryParseCleanUInt64(source, out value);
             }
 
             char[] rented = null;
@@ -225,7 +212,7 @@ namespace AuroraScript.Runtime.Serialization
                 if (current != '_') clean[length++] = current;
             }
 
-            var parsed = TryParseUInt64Exact(clean[..length], out value);
+            var parsed = TryParseCleanUInt64(clean[..length], out value);
             if (rented != null) ArrayPool<char>.Shared.Return(rented);
             return parsed;
         }
@@ -1304,71 +1291,7 @@ namespace AuroraScript.Runtime.Serialization
             return value;
         }
 
-        internal static bool TryParseInt64Exact(ReadOnlySpan<char> source, out long value)
-        {
-            var negative = source.Length != 0 && source[0] == '-';
-            var numberStart = negative ? 1 : 0;
-            if (source.Length >= numberStart + 3 &&
-                source[numberStart] == '0' &&
-                source[numberStart + 1] is 'x' or 'X')
-            {
-                if (!ulong.TryParse(
-                        source[(numberStart + 2)..],
-                        NumberStyles.AllowHexSpecifier,
-                        CultureInfo.InvariantCulture,
-                        out var magnitude))
-                {
-                    value = 0;
-                    return false;
-                }
-
-                if (!negative)
-                {
-                    if (magnitude > long.MaxValue)
-                    {
-                        value = 0;
-                        return false;
-                    }
-                    value = (long)magnitude;
-                    return true;
-                }
-
-                const ulong longMinimumMagnitude = 9223372036854775808UL;
-                if (magnitude > longMinimumMagnitude)
-                {
-                    value = 0;
-                    return false;
-                }
-                value = magnitude == longMinimumMagnitude ? long.MinValue : -(long)magnitude;
-                return true;
-            }
-
-            if (source.IndexOfAny('.', 'e', 'E') < 0)
-            {
-                return long.TryParse(
-                    source,
-                    NumberStyles.AllowLeadingSign,
-                    CultureInfo.InvariantCulture,
-                    out value);
-            }
-
-            if (decimal.TryParse(
-                    source,
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out var decimalValue) &&
-                decimal.Truncate(decimalValue) == decimalValue &&
-                decimalValue >= long.MinValue &&
-                decimalValue <= long.MaxValue)
-            {
-                value = decimal.ToInt64(decimalValue);
-                return true;
-            }
-            value = 0;
-            return false;
-        }
-
-        internal static bool TryParseUInt64Exact(ReadOnlySpan<char> source, out ulong value)
+        private static bool TryParseCleanUInt64(ReadOnlySpan<char> source, out ulong value)
         {
             if (source.Length != 0 && source[0] == '-')
             {
@@ -1387,28 +1310,9 @@ namespace AuroraScript.Runtime.Serialization
                     out value);
             }
 
-            if (source.IndexOfAny('.', 'e', 'E') < 0)
-            {
-                return ulong.TryParse(
-                    source[numberStart..],
-                    NumberStyles.AllowLeadingSign,
-                    CultureInfo.InvariantCulture,
-                    out value);
-            }
-
-            if (decimal.TryParse(
-                    source[numberStart..],
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out var decimalValue) &&
-                decimal.Truncate(decimalValue) == decimalValue &&
-                decimalValue >= 0m && decimalValue <= ulong.MaxValue)
-            {
-                value = decimal.ToUInt64(decimalValue);
-                return true;
-            }
-            value = 0;
-            return false;
+            // Parse into the integer target. An intermediate decimal or double
+            // could round a nonzero fraction to a whole number.
+            return ulong.TryParse(source[numberStart..], NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
 
         private bool SkipTrivia(out TypedDocumentToken error)

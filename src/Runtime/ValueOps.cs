@@ -555,6 +555,15 @@ namespace AuroraScript.Runtime
             return false;
         }
 
+        /// <summary>Truncates a Number and keeps its low 32 bits for bitwise operations and integer arrays.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int ToInt32Bits(double value)
+        {
+            // Direct double-to-int conversions saturate on some runtimes.
+            if (Math.Abs(value) < 9223372036854775808d) return unchecked((int)(long)value);
+            return double.IsFinite(value) ? unchecked((int)(long)(value % 4294967296d)) : 0;
+        }
+
         /// <summary>Implements 32-bit dynamic bitwise AND.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum BitwiseAnd(ScriptDatum left, ScriptDatum right)
@@ -571,8 +580,8 @@ namespace AuroraScript.Runtime
                 TryToBitwiseNumber(right, out var rightNumber))
             {
                 return ScriptDatum.FromNumber(
-                    unchecked((int)(long)leftNumber) &
-                    unchecked((int)(long)rightNumber));
+                    ToInt32Bits(leftNumber) &
+                    ToInt32Bits(rightNumber));
             }
 
             return left.Kind == ValueKind.Null || right.Kind == ValueKind.Null
@@ -603,8 +612,8 @@ namespace AuroraScript.Runtime
                 TryToBitwiseNumber(right, out var rightNumber))
             {
                 return ScriptDatum.FromNumber(
-                    unchecked((int)(long)leftNumber) |
-                    unchecked((int)(long)rightNumber));
+                    ToInt32Bits(leftNumber) |
+                    ToInt32Bits(rightNumber));
             }
 
             return left.Kind == ValueKind.Null ? right : ScriptDatum.NaN;
@@ -632,8 +641,8 @@ namespace AuroraScript.Runtime
             return TryToBitwiseNumber(left, out var leftNumber) &&
                 TryToBitwiseNumber(right, out var rightNumber)
                 ? ScriptDatum.FromNumber(
-                    unchecked((int)(long)leftNumber) ^
-                    unchecked((int)(long)rightNumber))
+                    ToInt32Bits(leftNumber) ^
+                    ToInt32Bits(rightNumber))
                 : ScriptDatum.NaN;
         }
 
@@ -658,7 +667,7 @@ namespace AuroraScript.Runtime
             }
             return TryToBitwiseNumber(left, out var leftNumber) &&
                 TryToBitwiseNumber(right, out var rightNumber)
-                ? ScriptDatum.FromNumber((int)leftNumber << (int)rightNumber)
+                ? ScriptDatum.FromNumber(ToInt32Bits(leftNumber) << ToInt32Bits(rightNumber))
                 : ScriptDatum.NaN;
         }
 
@@ -683,7 +692,7 @@ namespace AuroraScript.Runtime
             }
             return TryToBitwiseNumber(left, out var leftNumber) &&
                 TryToBitwiseNumber(right, out var rightNumber)
-                ? ScriptDatum.FromNumber((int)leftNumber >> (int)rightNumber)
+                ? ScriptDatum.FromNumber(ToInt32Bits(leftNumber) >> ToInt32Bits(rightNumber))
                 : ScriptDatum.NaN;
         }
 
@@ -710,7 +719,7 @@ namespace AuroraScript.Runtime
             return TryToBitwiseNumber(left, out var leftNumber) &&
                 TryToBitwiseNumber(right, out var rightNumber)
                 ? ScriptDatum.FromNumber(
-                    unchecked((uint)(int)leftNumber) >> (int)rightNumber)
+                    unchecked((uint)ToInt32Bits(leftNumber)) >> ToInt32Bits(rightNumber))
                 : ScriptDatum.NaN;
         }
 
@@ -775,6 +784,7 @@ namespace AuroraScript.Runtime
             {
                 return ScriptDatum.FromUInt64(~value.UInt64);
             }
+            if (value.Kind == ValueKind.Number) return ScriptDatum.FromNumber(~ToInt32Bits(value.Number));
             return ScriptDatum.TryToInteger(value, out var number)
                 ? ScriptDatum.FromNumber(~(int)number)
                 : ScriptDatum.NaN;

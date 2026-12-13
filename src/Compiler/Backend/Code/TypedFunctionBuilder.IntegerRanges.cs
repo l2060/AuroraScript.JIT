@@ -2,9 +2,12 @@ using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Plans;
+using AuroraScript.Runtime;
+using AuroraScript.Runtime.Types;
 using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
+using IntegerRanges = System.Collections.Generic.Dictionary<int, (long Min, long Max)>;
 
 namespace AuroraScript.Compiler.Backend.Code
 {
@@ -12,19 +15,59 @@ namespace AuroraScript.Compiler.Backend.Code
     {
         private sealed partial class TypeAnalyzer
         {
-            // Bounds are scoped to a dominating condition. Versions invalidate
-            // them on writes, including writes in only one branch of a join.
-            private readonly List<(int Index, int Version, int String, long Offset)> _stringIndexBounds = new();
-            private readonly Dictionary<int, int> _indexWriteVersions = new();
+            private IntegerRanges _guardedIntegerRanges;
+            private Stack<IntegerRanges> _freeRanges;
+            private IntegerRanges _invariantIntegerRanges;
+            private Dictionary<BinaryExpression, NameExpression> _reducedDividends;
 
-            private void RestoreStringBounds(int count) => _stringIndexBounds.RemoveRange(count, _stringIndexBounds.Count - count);
-            private int IndexVersion(int slot) => _indexWriteVersions.TryGetValue(slot, out var version) ? version : 0;
-
-            private void InvalidateStringBounds(AstNode node)
+            private bool TryGetDivisionRange(BinaryExpression division, out long min, out long max)
             {
-                foreach (var bound in _stringIndexBounds)
-                    if (bound.Version == IndexVersion(bound.Index) && WritesLocal(node, new LocalSlotId(bound.Index)))
-                        _indexWriteVersions[bound.Index] = bound.Version + 1;
+                min = max = 0;
+                if (!TryGetIntegerRange(division.Right, out var divisor, out var upper) ||
+                    divisor != upper || divisor <= 0 || divisor > TypeCheckOps.MaxSafeInteger) return false;
+
+                // Dropping a remainder is legal only for two reads of the same
+                // stable local and a side-effect-free modulus equal to the divisor.
+                if (UnwrapGroups(division.Left) is BinaryExpression sub && sub.Operator == Operator.Subtract &&
+                    UnwrapGroups(sub.Left) is NameExpression name && _names.TryGetValue(name, out var binding) &&
+                    binding.IsLocal && !IsCaptured(binding.Local) &&
+                    UnwrapGroups(sub.Right) is BinaryExpression rem && rem.Operator == Operator.Modulo &&
+                    IsLocalName(UnwrapGroups(rem.Left), binding.Local) &&
+                    TryEvaluateInt32Constant(UnwrapGroups(rem.Right), out var modulus) && modulus == divisor &&
+                    TryGetIntegerRange(name, out var low, out var high) && TypeCheckOps.IsSafeIntegerRange(low, high))
+                {
+                    (_reducedDividends ??= new(ReferenceEqualityComparer.Instance))[division] = name;
+                }
+                else if (!TryGetIntegerRange(division.Left, out low, out high) ||
+                    !TypeCheckOps.IsSafeIntegerRange(low, high) ||
+                    divisor != 1 && (low != high || low % divisor != 0)) return false;
+
+                min = low / divisor;
+                max = high / divisor;
+                return true;
+            }
+
+            private static bool TryGetPositiveStep(AstNode write, out int step)
+            {
+                step = 1;
+                if (write is UnaryExpression unary)
+                    return unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement;
+                return write is CompoundExpression compound && compound.Operator.SimplerOperator == Operator.Add &&
+                    TryEvaluateInt32Constant(compound.Right, out step) && step > 0;
+            }
+
+            // Bounds are scoped to a dominating condition. Writes invalidate
+            // them even when only one branch of a join changes the index.
+            private List<(int Index, int String, long Offset)> _stringIndexBounds;
+            private int StringBoundCount => _stringIndexBounds?.Count ?? 0;
+
+            private void RestoreStringBounds(int count) => _stringIndexBounds?.RemoveRange(count, _stringIndexBounds.Count - count);
+            private void InvalidateStringIndex(int slot)
+            {
+                if (_stringIndexBounds == null) return;
+                // Keep the list positions stable until the enclosing scope exits.
+                for (var i = 0; i < _stringIndexBounds.Count; i++)
+                    if (_stringIndexBounds[i].Index == slot) _stringIndexBounds[i] = (-1, -1, 0);
             }
 
             private static int StatementIndex(BlockStatement block, Statement statement)
@@ -57,7 +100,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 slot = -1;
                 if (UnwrapGroups(expression) is not NameExpression name || !_names.TryGetValue(name, out var binding) ||
                     !binding.IsLocal || IsCaptured(binding.Local) || FunctionWritesLocal(binding.Local) ||
-                    !_expressionTypes.TryGetValue(expression, out var type) || type != FlowValueType.String) return false;
+                    !_expressions.TryGetType(expression, out var type) || type != FlowValueType.String) return false;
                 slot = binding.Local.Value;
                 return true;
             }
@@ -69,16 +112,16 @@ namespace AuroraScript.Compiler.Backend.Code
                 var length = ResolveLengthBound(condition.Right);
                 if (length is GetPropertyExpression property && IsStaticProperty(property.Property, "length") &&
                     TryGetStableString(property.Object, out var receiver))
-                    _stringIndexBounds.Add((index, IndexVersion(index), receiver, offset));
+                    (_stringIndexBounds ??= new()).Add((index, receiver, offset));
             }
 
             private bool IsBoundedCharacterRead(FunctionCallExpression call, GetPropertyExpression target)
             {
-                if (call.Arguments.Count != 1 || !TryGetStableString(target.Object, out var receiver) ||
+                if (_stringIndexBounds == null || call.Arguments.Count != 1 || !TryGetStableString(target.Object, out var receiver) ||
                     !TryGetIntegerRange(call.Arguments[0], out var min, out var max) || min < 0 || max > int.MaxValue ||
                     !TryGetIndexOffset(call.Arguments[0], out var index, out var offset)) return false;
                 foreach (var bound in _stringIndexBounds)
-                    if (bound.Index == index && bound.Version == IndexVersion(index) &&
+                    if (bound.Index == index &&
                         bound.String == receiver && offset <= bound.Offset) return true;
                 return false;
             }
@@ -87,7 +130,7 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 min = max = 0;
                 if (_function.LocalSlots[slot].Declaration is not VariableDeclaration declaration ||
-                    declaration.Initializer == null || !_expressionIntegerRanges.TryGetValue(declaration.Initializer, out var initial))
+                    declaration.Initializer == null || !_expressions.TryGetRange(declaration.Initializer, out var initial))
                     return false;
                 ForStatement loop = null;
                 foreach (var definition in _localDefinitions[slot])
@@ -100,29 +143,29 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
                 if (loop == null || declaration.Parent is not BlockStatement block || !ReferenceEquals(loop.Parent, block) ||
                     StatementIndex(block, declaration) >= StatementIndex(block, loop) ||
-                    !TryGetSafeInt32Induction(loop, out var induction, out _) || induction.Value == slot ||
                     loop.Initializer is not VariableDeclaration iterator ||
-                    !_expressionIntegerRanges.TryGetValue(iterator.Initializer, out var start) ||
-                    !_expressionIntegerRanges.TryGetValue(((BinaryExpression)loop.Condition).Right, out var end) ||
+                    !_declarations.TryGetValue(iterator, out var induction) ||
+                    !_slotStates[induction.Value].IsBoundedCounter ||
+                    !_expressions.TryGetRange(iterator.Initializer, out var start) ||
+                    !_expressions.TryGetRange(((BinaryExpression)loop.Condition).Right, out var end) ||
                     WritesLocal(loop.Initializer, new LocalSlotId(slot)) ||
                     WritesLocal(loop.Condition, new LocalSlotId(slot))) return false;
                 // Require an unconditional positive step; body increments may
                 // shorten the loop, but cannot increase this iteration bound.
-                var increment = loop.Incrementor;
-                if (!(increment is UnaryExpression unary && IsLocalName(unary.Expression, induction) &&
-                        (unary.Operator == Operator.PreIncrement || unary.Operator == Operator.PostIncrement)) &&
-                    !(increment is CompoundExpression compound && IsLocalName(compound.Left, induction) &&
-                        compound.Operator.SimplerOperator == Operator.Add &&
-                        TryEvaluateInt32Constant(compound.Right, out var step) && step > 0)) return false;
+                if (!IsLocalName(WriteTargetOf(loop.Incrementor), induction) ||
+                    !TryGetPositiveStep(loop.Incrementor, out var step)) return false;
                 var writes = new Int32InductionWriteAnalyzer(this, new LocalSlotId(slot));
                 writes.Analyze(loop.Body, rejectNestedLoops: true);
                 writes.Analyze(loop.Incrementor, rejectNestedLoops: true);
                 if (!writes.IsValid || writes.MaximumDelta <= 0) return false;
-                var iterations = Math.Max(0, end.Max - start.Min + (((BinaryExpression)loop.Condition).Operator == Operator.LessThanOrEqual ? 1 : 0));
-                try { max = checked(initial.Max + checked(iterations * writes.MaximumDelta)); }
-                catch (OverflowException) { return false; }
+                var distance = Math.Max(0, end.Max - start.Min + (((BinaryExpression)loop.Condition).Operator == Operator.LessThanOrEqual ? 1 : 0));
+                var iterations = (distance + step - 1) / step;
+                const long exactLimit = TypeCheckOps.MaxSafeInteger;
+                if (initial.Min < 0 || initial.Max > exactLimit ||
+                    iterations > (exactLimit - initial.Max) / writes.MaximumDelta) return false;
                 min = initial.Min;
-                return min >= 0 && max <= 9007199254740991L;
+                max = initial.Max + iterations * writes.MaximumDelta;
+                return true;
             }
 
             private bool TryGetResetCounterRange(int slot, out long min, out long max)
@@ -134,31 +177,498 @@ namespace AuroraScript.Compiler.Backend.Code
                 // equality with the limit cannot be skipped by an overshoot.
                 foreach (var definition in _localDefinitions[slot])
                 {
-                    if (definition.Value is not CompoundExpression compound) continue;
-                    if (compound.Operator.SimplerOperator != Operator.Add ||
-                        !TryEvaluateInt32Constant(compound.Right, out var delta) || delta <= 0 || step != 0 && step != delta ||
-                        compound.Parent is not ExpressionStatement statement || statement.Parent is not BlockStatement block)
+                    if (definition.Write is not (CompoundExpression or UnaryExpression)) continue;
+                    if (!TryGetPositiveStep(definition.Write, out var delta) || step != 0 && step != delta ||
+                        definition.Write.Parent is not ExpressionStatement statement || statement.Parent is not BlockStatement block)
                         return false;
                     var index = StatementIndex(block, statement);
-                    if (index + 1 >= block.Statements.Count || block.Statements[index + 1] is not IfStatement conditional ||
+                    if (index < 0 || index + 1 >= block.Statements.Count || block.Statements[index + 1] is not IfStatement conditional ||
                         conditional.Condition is not BinaryExpression condition || condition.Operator != Operator.Equal ||
                         !IsLocalName(condition.Left, new LocalSlotId(slot)) || !TryEvaluateInt32Constant(condition.Right, out var bound) ||
                         bound <= 0 || limit != 0 && limit != bound) return false;
                     var body = conditional.Body is BlockStatement resetBlock && resetBlock.Statements.Count != 0
                         ? resetBlock.Statements[0] : conditional.Body;
                     if (body is not ExpressionStatement { Expression: AssignmentExpression reset } ||
-                        !IsLocalName(reset.Left, new LocalSlotId(slot)) || !TryEvaluateInt32Constant(reset.Right, out var resetValue) ||
-                        resetValue < 0 || resetValue >= bound || (bound - resetValue) % delta != 0) return false;
+                        !IsLocalName(reset.Left, new LocalSlotId(slot))) return false;
                     step = delta;
                     limit = bound;
                 }
                 if (step == 0) return false;
                 foreach (var definition in _localDefinitions[slot])
-                    if (definition.Value is not CompoundExpression &&
+                    if (definition.Write is not (CompoundExpression or UnaryExpression) &&
                         (!TryEvaluateInt32Constant(definition.Value, out var value) || value < 0 || value >= limit || (limit - value) % step != 0))
                         return false;
                 max = limit;
                 return true;
+            }
+
+            private static bool TryEvaluateInt32Constant(Expression expression, out int value)
+            {
+                switch (expression)
+                {
+                    case LiteralExpression { Token: NumberToken number }
+                        when number.Suffix != NumericLiteralSuffix.Number &&
+                            number.Suffix != NumericLiteralSuffix.Int64 &&
+                            number.Suffix != NumericLiteralSuffix.UInt64 &&
+                            number.Suffix != NumericLiteralSuffix.UInt32 &&
+                            TypeCheckOps.IsInt32(number.NumberValue):
+                        value = (int)number.NumberValue;
+                        return true;
+                    case UnaryExpression unary:
+                        if (!TryEvaluateInt32Constant(unary.Expression, out var operand)) break;
+                        if (unary.Operator == Operator.Negate &&
+                            operand != 0 && operand != int.MinValue)
+                        {
+                            value = -operand;
+                            return true;
+                        }
+                        if (unary.Operator == Operator.BitwiseNot)
+                        {
+                            value = ~operand;
+                            return true;
+                        }
+                        break;
+                    case BinaryExpression binary
+                        when TryEvaluateInt32Constant(binary.Left, out var left) &&
+                            TryEvaluateInt32Constant(binary.Right, out var right):
+                        return TryFoldInt32(binary.Operator, left, right, out value);
+                }
+                value = 0;
+                return false;
+            }
+
+            private static bool TryFoldInt32(Operator op, int left, int right, out int value)
+            {
+                long result;
+                if (op == Operator.Add) result = (long)left + right;
+                else if (op == Operator.Subtract) result = (long)left - right;
+                else if (op == Operator.Multiply &&
+                    !(left == 0 && right < 0 || right == 0 && left < 0)) result = (long)left * right;
+                else if (op == Operator.BitwiseAnd) result = left & right;
+                else if (op == Operator.BitwiseOr) result = left | right;
+                else if (op == Operator.BitwiseXor) result = left ^ right;
+                else if (op == Operator.LeftShift) result = left << right;
+                else if (op == Operator.SignedRightShift) result = left >> right;
+                else
+                {
+                    value = 0;
+                    return false;
+                }
+                value = unchecked((int)result);
+                return result == value;
+            }
+
+            private bool TryGetBinaryIntegerRange(Operator op, Expression left, Expression right, out long min, out long max)
+            {
+                min = max = 0;
+                if (!TryGetIntegerRange(left, out var a, out var b) || !TryGetIntegerRange(right, out var c, out var d)) return false;
+                // Use Number arithmetic at the endpoints as well. Integral doubles
+                // remain integral even when rounded beyond the exact integer range.
+                double lower, upper;
+                if (op == Operator.Add)
+                {
+                    lower = (double)a + c;
+                    upper = (double)b + d;
+                }
+                else if (op == Operator.Subtract)
+                {
+                    lower = (double)a - d;
+                    upper = (double)b - c;
+                }
+                else if (op == Operator.Multiply)
+                {
+                    // An integer representation must preserve the sign of zero.
+                    if (a <= 0 && b >= 0 && c < 0 || c <= 0 && d >= 0 && a < 0) return false;
+                    var ac = (double)a * c;
+                    var ad = (double)a * d;
+                    var bc = (double)b * c;
+                    var bd = (double)b * d;
+                    lower = Math.Min(Math.Min(ac, ad), Math.Min(bc, bd));
+                    upper = Math.Max(Math.Max(ac, ad), Math.Max(bc, bd));
+                }
+                else if (op == Operator.Modulo)
+                {
+                    if (a < 0 || c <= 0 && d >= 0) return false;
+                    lower = 0;
+                    upper = Math.Min(b, Math.Max(Math.Abs(c), Math.Abs(d)) - 1);
+                }
+                else if (a == b && c == d && FitsInt32(a, b) && FitsInt32(c, d) &&
+                    TryFoldInt32(op, (int)a, (int)c, out var constant))
+                {
+                    min = max = constant;
+                    return true;
+                }
+                else return false;
+                if (lower < -(1L << 62) || upper > (1L << 62)) return false;
+                min = (long)lower;
+                max = (long)upper;
+                return true;
+            }
+
+            private void RecordIntegerRange(LocalSlotId slot, bool valid, long min, long max)
+            {
+                if (!IsCaptured(slot) && FlowValueTypeFacts.IsNumberCompatible(_locals[slot.Value]) &&
+                    valid && min <= max && min >= -(1L << 62) && max <= (1L << 62))
+                    WritableRanges[slot.Value] = (min, max);
+                else _guardedIntegerRanges?.Remove(slot.Value);
+            }
+
+            private bool NeedsRange(int slot) =>
+                _definitionCandidates[slot] && FlowValueTypeFacts.IsNumberCompatible(_locals[slot]) &&
+                (_slotStates[slot].Dependency == ReadDependency.Range || _locals[slot] == FlowValueType.Number);
+
+            private bool ApplyProvenIntegerRanges()
+            {
+                var order = _binding.LocalDefinitions.CopyOrder;
+                var changed = false;
+                for (var i = 0; i < _locals.Length; i++)
+                {
+                    var slot = order?[i] ?? i;
+                    if (NeedsRange(slot)) changed |= ApplyLocalRange(slot);
+                }
+                return changed;
+            }
+
+            private bool ApplyLocalRange(int slot)
+            {
+                if (!TryGetDefinitionRange(slot, out var min, out var max)) return false;
+                ref var state = ref _slotStates[slot];
+                var storage = _locals[slot];
+                if (_invariantIntegerRanges?.TryGetValue(slot, out var previous) == true)
+                {
+                    if (previous == (min, max)) return false;
+                }
+                else if (storage == FlowValueType.Int32 && min == int.MinValue && max == int.MaxValue)
+                    return false; // Unconstrained Int32 reads already have this range.
+                (_invariantIntegerRanges ??= new())[slot] = (min, max);
+                if (storage == FlowValueType.Number && FitsInt32(min, max))
+                {
+                    _locals[slot] = state.FixedStorage = FlowValueType.Int32;
+                    return state.Dependency != ReadDependency.None;
+                }
+                return state.Dependency == ReadDependency.Range;
+            }
+
+            private bool TryGetDefinitionRange(int slot, out long min, out long max)
+            {
+                var definitions = _localDefinitions[slot];
+                if (definitions.Count > 1 && (TryGetResetCounterRange(slot, out min, out max) ||
+                    TryGetCountedAccumulationRange(slot, out min, out max))) return true;
+
+                min = long.MaxValue;
+                max = long.MinValue;
+                var increments = false;
+                var decrements = false;
+                foreach (var definition in definitions)
+                {
+                    var value = definition.Value;
+                    if (value == null && _unobservedInitialNulls?[slot] == true) continue;
+                    if (definition.IsMutation && value is UnaryExpression mutation)
+                    {
+                        if (mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement)
+                            increments = true;
+                        else decrements = true;
+                        continue;
+                    }
+                    if (value == null) return false;
+                    var known = _expressions.TryGetRange(value, out var range);
+                    // Only a whole-slot invariant can refine an earlier read.
+                    // The current path may describe a different iteration.
+                    var source = _binding.LocalDefinitions.CopySource(value);
+                    if (source >= 0 && _invariantIntegerRanges?.TryGetValue(source, out var invariant) == true)
+                    {
+                        range = known ? (Math.Max(range.Min, invariant.Min), Math.Min(range.Max, invariant.Max)) : invariant;
+                        known = true;
+                    }
+                    if (!known || range.Min > range.Max) return false;
+                    min = Math.Min(min, range.Min);
+                    max = Math.Max(max, range.Max);
+                }
+                if (min > max) return false;
+                if (increments || decrements)
+                {
+                    // Unit steps stay integral and stop at +/-2^53 under Number
+                    // semantics. Start with every nonmutation definition; then
+                    // intersect this induction fact with each evaluated operand.
+                    const long limit = TypeCheckOps.UnitStepLimit;
+                    if (min < -limit || max > limit) return false;
+                    var initialMin = min;
+                    var initialMax = max;
+                    foreach (var definition in definitions)
+                    {
+                        if (!definition.IsMutation || definition.Value is not UnaryExpression mutation) continue;
+                        var delta = mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement ? 1 : -1;
+                        var range = _expressions.TryGetRange(mutation.Expression, out var evaluated)
+                            ? evaluated : (-limit, limit);
+                        var nextMin = Math.Max(-limit, range.Item1 + delta);
+                        var nextMax = Math.Min(limit, range.Item2 + delta);
+                        min = Math.Min(min, decrements ? nextMin : Math.Max(initialMin, nextMin));
+                        max = Math.Max(max, increments ? nextMax : Math.Min(initialMax, nextMax));
+                    }
+                }
+                return true;
+            }
+
+            // These facts describe the current path, not all writes in a function.
+            // A branch join widens them; loop back edges retain only invariants.
+            // An empty predecessor needs no storage, but still kills all ranges at a join.
+            // Nonempty snapshots are private to this analyzer and reused across passes.
+            private IntegerRanges WritableRanges => _guardedIntegerRanges ??= RentRanges();
+
+            private IntegerRanges RentRanges() =>
+                _freeRanges != null && _freeRanges.TryPop(out var ranges) ? ranges : new();
+
+            private IntegerRanges StartAlternatePath(IntegerRanges entry)
+            {
+                var completed = _guardedIntegerRanges;
+                _guardedIntegerRanges = entry;
+                return completed;
+            }
+
+            private IntegerRanges SnapshotIntegerRanges()
+            {
+                if (_guardedIntegerRanges is not { Count: > 0 }) return null;
+                var snapshot = RentRanges();
+                snapshot.EnsureCapacity(_guardedIntegerRanges.Count);
+                foreach (var pair in _guardedIntegerRanges) snapshot.Add(pair.Key, pair.Value);
+                return snapshot;
+            }
+
+            private void ReleaseIntegerRanges(IntegerRanges snapshot)
+            {
+                if (snapshot == null) return;
+                snapshot.Clear();
+                (_freeRanges ??= new()).Push(snapshot);
+            }
+
+            private void RestoreIntegerRanges(IntegerRanges ranges)
+            {
+                if (ranges == null)
+                {
+                    _guardedIntegerRanges?.Clear();
+                    return;
+                }
+                // Restore consumes the snapshot. Reuse the discarded path as scratch.
+                ReleaseIntegerRanges(_guardedIntegerRanges);
+                _guardedIntegerRanges = ranges;
+            }
+
+            private void MergeIntegerRanges(IntegerRanges other)
+            {
+                if (other == null)
+                {
+                    _guardedIntegerRanges?.Clear();
+                    return;
+                }
+                if (_guardedIntegerRanges == null)
+                {
+                    ReleaseIntegerRanges(other);
+                    return;
+                }
+                foreach (var (slot, current) in _guardedIntegerRanges)
+                {
+                    if (other.TryGetValue(slot, out var range))
+                        _guardedIntegerRanges[slot] = (Math.Min(current.Min, range.Min), Math.Max(current.Max, range.Max));
+                    else _guardedIntegerRanges.Remove(slot);
+                }
+                ReleaseIntegerRanges(other);
+            }
+
+            private void RefineIntegerCondition(Expression condition, bool truth = true, bool pure = false)
+            {
+                condition = UnwrapGroups(condition);
+                if (condition is UnaryExpression unary && unary.Operator == Operator.LogicalNot)
+                {
+                    RefineIntegerCondition(unary.Expression, !truth, pure);
+                    return;
+                }
+                if (condition is GetElementExpression element && IsRangeCondition(element) &&
+                    TryGetIntegerRange(element.Index, out _, out _))
+                {
+                    RefineIntegerRange(element.Index, 0, MaxNativeLength - 1);
+                    return;
+                }
+                if (condition is not BinaryExpression binary) return;
+                if (binary.Operator == (truth ? Operator.LogicalAnd : Operator.LogicalOr))
+                {
+                    if (!pure && !IsRangeCondition(binary)) return;
+                    RefineIntegerCondition(binary.Left, truth, pure: true);
+                    RefineIntegerCondition(binary.Right, truth, pure: true);
+                    return;
+                }
+                if (!FlowValueTypeFacts.IsComparison(binary.Operator)) return;
+                RefineStringIndexBound(binary, truth);
+                // Only numeric operands have recorded ranges. Both must still
+                // describe the same values at the branch.
+                if (!TryGetIntegerRange(binary.Left, out var leftMin, out var leftMax) ||
+                    !TryGetIntegerRange(binary.Right, out var rightMin, out var rightMax) ||
+                    !IsRangeOperand(binary.Left) || !IsRangeOperand(binary.Right)) return;
+                var op = binary.Operator;
+                if (!truth)
+                    op = op == Operator.LessThan ? Operator.GreaterThanOrEqual :
+                        op == Operator.LessThanOrEqual ? Operator.GreaterThan :
+                        op == Operator.GreaterThan ? Operator.LessThanOrEqual :
+                        op == Operator.GreaterThanOrEqual ? Operator.LessThan :
+                        op == Operator.NotEqual ? Operator.Equal : op == Operator.Equal ? Operator.NotEqual : null;
+                if (op == Operator.LessThan || op == Operator.LessThanOrEqual)
+                {
+                    var delta = op == Operator.LessThan ? 1 : 0;
+                    RefineIntegerRange(binary.Left, leftMin, Math.Min(leftMax, rightMax - delta));
+                    RefineIntegerRange(binary.Right, Math.Max(rightMin, leftMin + delta), rightMax);
+                }
+                else if (op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual)
+                {
+                    var delta = op == Operator.GreaterThan ? 1 : 0;
+                    RefineIntegerRange(binary.Left, Math.Max(leftMin, rightMin + delta), leftMax);
+                    RefineIntegerRange(binary.Right, rightMin, Math.Min(rightMax, leftMax - delta));
+                }
+                else if (op == Operator.Equal)
+                {
+                    RefineIntegerRange(binary.Left, Math.Max(leftMin, rightMin), Math.Min(leftMax, rightMax));
+                    RefineIntegerRange(binary.Right, Math.Max(leftMin, rightMin), Math.Min(leftMax, rightMax));
+                }
+                else if (op == Operator.NotEqual)
+                {
+                    if (rightMin == rightMax)
+                        RefineIntegerRange(binary.Left, leftMin == rightMin ? leftMin + 1 : leftMin,
+                            leftMax == rightMax ? leftMax - 1 : leftMax);
+                    if (leftMin == leftMax)
+                        RefineIntegerRange(binary.Right, rightMin == leftMin ? rightMin + 1 : rightMin,
+                            rightMax == leftMax ? rightMax - 1 : rightMax);
+                }
+            }
+
+            private bool IsRangeOperand(Expression expression)
+            {
+                expression = UnwrapGroups(expression);
+                return expression is NameExpression || TryEvaluateInt32Constant(expression, out _) ||
+                    expression is GetPropertyExpression property && IsStaticProperty(property.Property, "length") &&
+                    IsRangeCondition(property.Object) && _expressions.TryGetType(property.Object, out var receiver) &&
+                    (receiver == FlowValueType.String || FlowValueTypeFacts.IsPackedArray(receiver));
+            }
+
+            private bool IsRangeCondition(Expression expression) => UnwrapGroups(expression) switch
+            {
+                NameExpression or LiteralExpression => true,
+                BinaryExpression binary => IsRangeCondition(binary.Left) && IsRangeCondition(binary.Right),
+                UnaryExpression unary when !IsMutation(unary.Operator) => IsRangeCondition(unary.Expression),
+                GetElementExpression element => _expressions.TryGetType(element.Object, out var receiver) &&
+                    FlowValueTypeFacts.IsPackedArray(receiver) && IsRangeCondition(element.Object) && IsRangeCondition(element.Index),
+                GetPropertyExpression property => IsRangeOperand(property),
+                _ => false
+            };
+
+            private void RefineIntegerRange(Expression expression, long min, long max)
+            {
+                if (UnwrapGroups(expression) is NameExpression name && _names.TryGetValue(name, out var binding) &&
+                    binding.IsLocal && !IsCaptured(binding.Local) && min <= max)
+                {
+                    if (_guardedIntegerRanges?.TryGetValue(binding.Local.Value, out var previous) == true)
+                    {
+                        min = Math.Max(min, previous.Min);
+                        max = Math.Min(max, previous.Max);
+                    }
+                    if (min <= max) WritableRanges[binding.Local.Value] = (min, max);
+                }
+            }
+
+            // Only read facts captured when this operand was evaluated. Absence is
+            // meaningful: a later write must not retroactively narrow an earlier read.
+            private bool TryGetIntegerRange(Expression expression, out long min, out long max)
+            {
+                if (expression != null && _expressions.TryGetRange(expression, out var evaluated))
+                {
+                    min = evaluated.Min;
+                    max = evaluated.Max;
+                    return true;
+                }
+                min = max = 0;
+                return false;
+            }
+
+            private bool ComputeIntegerRange(Expression expression, FlowValueType type, out long min, out long max)
+            {
+                if (expression is GroupExpression { Expressions.Count: 1 } group &&
+                    TryGetIntegerRange(group.Expression, out min, out max)) return true;
+                if (expression is GetPropertyExpression length && IsStaticProperty(length.Property, "length") &&
+                    _expressions.TryGetType(length.Object, out var receiverType) &&
+                    (receiverType == FlowValueType.String || FlowValueTypeFacts.IsPackedArray(receiverType) ||
+                        _nativeObjectTypes?.TryGetValue(length.Object, out var lengthOwner) == true && lengthOwner.ClrType == typeof(ScriptArray)))
+                {
+                    min = 0;
+                    max = receiverType == FlowValueType.String || FlowValueTypeFacts.IsPackedArray(receiverType)
+                        ? MaxNativeLength : int.MaxValue;
+                    return true;
+                }
+                if (expression is GetPropertyExpression property &&
+                    _function.CompileTimeProperties.TryGetValue(property, out var constant) &&
+                    constant.Value.Kind == ValueKind.Number &&
+                    TypeCheckOps.IsSafeInteger(constant.Value.Number))
+                {
+                    min = max = (long)constant.Value.Number;
+                    return true;
+                }
+                if (expression is LiteralExpression { Token: NumberToken literal } &&
+                    literal.Suffix is not (NumericLiteralSuffix.Number or NumericLiteralSuffix.Int64 or NumericLiteralSuffix.UInt64) &&
+                    literal.NumberValue >= -(1L << 62) && literal.NumberValue <= (1L << 62) &&
+                    Math.Truncate(literal.NumberValue) == literal.NumberValue &&
+                    BitConverter.DoubleToInt64Bits(literal.NumberValue) != long.MinValue)
+                {
+                    min = max = (long)literal.NumberValue;
+                    return true;
+                }
+                if (expression is GetElementExpression packed && _expressions.TryGetType(packed.Object, out var packedType))
+                {
+                    (min, max) = packedType switch
+                    {
+                        FlowValueType.Int8Array => (sbyte.MinValue, sbyte.MaxValue),
+                        FlowValueType.UInt8Array => (byte.MinValue, byte.MaxValue),
+                        FlowValueType.Int16Array => (short.MinValue, short.MaxValue),
+                        FlowValueType.UInt16Array => (ushort.MinValue, ushort.MaxValue),
+                        _ => (0L, -1L)
+                    };
+                    if (min <= max) return true;
+                }
+                if (expression is FunctionCallExpression call && type == FlowValueType.Int32 &&
+                    _nativeCalls != null && _nativeCalls.TryGetValue(call, out var nativeCall) &&
+                    nativeCall?.Method.DeclaringType == typeof(StringValue) && nativeCall.Method.Name == nameof(StringValue.CharCodeAtCore))
+                {
+                    min = 0; max = char.MaxValue;
+                    return true;
+                }
+                if (expression is BinaryExpression binary)
+                {
+                    if (binary.Operator == Operator.Divide) return TryGetDivisionRange(binary, out min, out max);
+                    if (TryGetBinaryIntegerRange(binary.Operator, binary.Left, binary.Right, out min, out max)) return true;
+                }
+                if (expression is UnaryExpression unary &&
+                    TryGetIntegerRange(unary.Expression, out var operandMin, out var operandMax))
+                {
+                    if (unary.Operator == Operator.BitwiseNot && operandMin == operandMax && FitsInt32(operandMin, operandMax))
+                    {
+                        min = max = ~(int)operandMin;
+                        return true;
+                    }
+                    if (unary.Operator == Operator.Negate && (operandMin > 0 || operandMax < 0))
+                    {
+                        min = -operandMax;
+                        max = -operandMin;
+                        return true;
+                    }
+                }
+                min = 0;
+                max = 0;
+                return false;
+            }
+
+            private static bool FitsInt32(long min, long max)
+            {
+                return min >= int.MinValue && max <= int.MaxValue;
+            }
+
+            private static bool FitsUInt32(long min, long max)
+            {
+                return min >= uint.MinValue && max <= uint.MaxValue;
             }
         }
     }

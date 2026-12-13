@@ -109,28 +109,6 @@ namespace AuroraScript.Tokens
                 (source[1] == 'x' || source[1] == 'X');
         }
 
-        public static bool IsExactInt32(double value)
-        {
-            return value >= int.MinValue && value <= int.MaxValue &&
-                value == Math.Truncate(value) &&
-                (value != 0d || BitConverter.DoubleToInt64Bits(value) >= 0);
-        }
-
-        public static bool IsExactUInt32(double value)
-        {
-            return value >= uint.MinValue && value <= uint.MaxValue &&
-                value == Math.Truncate(value) &&
-                (value != 0d || BitConverter.DoubleToInt64Bits(value) >= 0);
-        }
-
-        public static bool IsExactInt64(double value)
-        {
-            return value >= -9007199254740991d &&
-                value <= 9007199254740991d &&
-                value == Math.Truncate(value) &&
-                (value != 0d || BitConverter.DoubleToInt64Bits(value) >= 0);
-        }
-
         private static bool IsIdentifierPart(char c)
         {
             return (c >= 'a' && c <= 'z') ||

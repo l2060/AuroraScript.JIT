@@ -1336,8 +1336,11 @@ namespace AuroraScript.Runtime.Serialization
                     var index = 0;
                     while (true)
                     {
-                        if (TryReadExactInt64(index, out var exact))
+                        if (TryReadRawPackedNumber(index, out var token))
                         {
+                            if (!_scanner.TryGetInt64Exact(token, out var exact))
+                                throw PackedElementError(token, index, "Int64Array elements must be exactly representable integers.");
+                            AdvancePacked();
                             buffer.Add(exact);
                         }
                         else
@@ -1348,7 +1351,7 @@ namespace AuroraScript.Runtime.Serialization
                                 var location = Current();
                                 var value = ReadTypedValue();
                                 ValidatePackedElement(TypedDocumentPackedKind.Int64, value, location);
-                                TryGetPackedInt64(value, out exact);
+                                TryGetPackedInt64(value, out var exact);
                                 buffer.Add(exact);
                             }
                             finally
@@ -1393,8 +1396,11 @@ namespace AuroraScript.Runtime.Serialization
                     var index = 0;
                     while (true)
                     {
-                        if (TryReadExactUInt64(index, out var exact))
+                        if (TryReadRawPackedNumber(index, out var token))
                         {
+                            if (!_scanner.TryGetUInt64Exact(token, out var exact))
+                                throw PackedElementError(token, index, "UInt64Array elements must be exactly representable integers.");
+                            AdvancePacked();
                             buffer.Add(exact);
                         }
                         else
@@ -1405,7 +1411,7 @@ namespace AuroraScript.Runtime.Serialization
                                 var location = Current();
                                 var value = ReadTypedValue();
                                 ValidatePackedElement(TypedDocumentPackedKind.UInt64, value, location);
-                                TryGetPackedUInt64(value, out exact);
+                                TryGetPackedUInt64(value, out var exact);
                                 buffer.Add(exact);
                             }
                             finally
@@ -1423,70 +1429,6 @@ namespace AuroraScript.Runtime.Serialization
             {
                 buffer.Dispose();
             }
-        }
-
-        private bool TryReadExactInt64(int index, out long value)
-        {
-            var token = CurrentPacked(index);
-            if (token.Kind == TypedDocumentTokenKind.Number)
-            {
-                if (!_scanner.TryGetInt64Exact(token, out value)) return false;
-                Advance();
-                return true;
-            }
-            if (token.Kind == TypedDocumentTokenKind.Identifier && TypeEquals(token, "Number"))
-            {
-                Advance();
-                token = CurrentPacked(index);
-                if (token.Kind != TypedDocumentTokenKind.Number)
-                {
-                    throw PackedElementError(token, index, "Type 'Number' requires a number value.");
-                }
-                if (!_scanner.TryGetInt64Exact(token, out value))
-                {
-                    Advance();
-                    throw PackedElementError(
-                        token,
-                        index,
-                        "Int64Array elements must be exactly representable integers.");
-                }
-                Advance();
-                return true;
-            }
-            value = 0;
-            return false;
-        }
-
-        private bool TryReadExactUInt64(int index, out ulong value)
-        {
-            var token = CurrentPacked(index);
-            if (token.Kind == TypedDocumentTokenKind.Number)
-            {
-                if (!_scanner.TryGetUInt64Exact(token, out value)) return false;
-                Advance();
-                return true;
-            }
-            if (token.Kind == TypedDocumentTokenKind.Identifier && TypeEquals(token, "Number"))
-            {
-                Advance();
-                token = CurrentPacked(index);
-                if (token.Kind != TypedDocumentTokenKind.Number)
-                {
-                    throw PackedElementError(token, index, "Type 'Number' requires a number value.");
-                }
-                if (!_scanner.TryGetUInt64Exact(token, out value))
-                {
-                    Advance();
-                    throw PackedElementError(
-                        token,
-                        index,
-                        "UInt64Array elements must be exactly representable integers.");
-                }
-                Advance();
-                return true;
-            }
-            value = 0;
-            return false;
         }
 
         private ScriptDatum ReadRegisteredObject(

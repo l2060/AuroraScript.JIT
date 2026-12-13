@@ -101,7 +101,7 @@ public sealed class IncludesOptimizationTests
             if (index == 2) throw new InvalidOperationException("packed sentinel");
             return ScriptDatum.FromNumber(index + 1);
         }
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => throw new NotSupportedException();
+        internal override void StoreElement(int index, ScriptDatum value) => throw new NotSupportedException();
         internal override void FillDatum(ScriptDatum value) => throw new NotSupportedException();
         internal override ScriptPackedArray ClonePackedArray() => throw new NotSupportedException();
     }

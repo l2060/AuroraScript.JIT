@@ -23,7 +23,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             while (target is GroupExpression { Expressions.Count: 1 } group) target = group.Expression;
             if (!_code.TryGetCallableType(_module, target, out var callable, out var scope) || !callable.IsStrong) return false;
             var plan = GetCallablePlan(callable, scope);
-            if (!HasSpread(call.Arguments))
+            if (!call.HasSpread)
             {
                 if (call.Arguments.Count != callable.Parameters.Count)
                     throw new AuroraCompilationException(AuroraCompilationStage.Emission, call,
@@ -97,7 +97,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private bool CanUseCallableThunk(FunctionCallExpression call, CallablePlan plan)
         {
-            if (plan.DelegateType == null || HasSpread(call.Arguments) ||
+            if (plan.DelegateType == null || call.HasSpread ||
                 plan.ParameterTypes.Length != call.Arguments.Count)
                 return false;
             for (var i = 0; i < plan.ParameterTypes.Length; i++)

@@ -166,15 +166,8 @@ internal sealed class ExpressionTypeResolver
                 return true;
             }
 
-            VariableDeclaration moduleVariable;
-            return TryFindModuleVariable(name.Identifier.Value, out moduleVariable) &&
-                moduleVariable.Initializer != null &&
-                TryResolve(
-                    moduleVariable.Initializer,
-                    visited,
-                    out reference,
-                    out declaringModule,
-                    out declaringPath);
+            if (!TryFindModuleVariable(name.Identifier.Value, out var moduleVariable)) return false;
+            declaration = moduleVariable;
         }
 
         if (declaration is not VariableDeclaration variable)
@@ -182,10 +175,9 @@ internal sealed class ExpressionTypeResolver
             return false;
         }
 
-        if (variable is ParameterDeclaration parameter &&
-            parameter.DeclaredType != null)
+        if (variable.DeclaredType != null)
         {
-            reference = parameter.DeclaredType;
+            reference = variable.DeclaredType;
             return true;
         }
 

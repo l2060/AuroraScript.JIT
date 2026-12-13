@@ -349,13 +349,6 @@ namespace AuroraScript.Compiler.Backend.Plans
             return false;
         }
 
-        public bool HasDefaultParameter(FunctionId function, int parameterIndex)
-        {
-            var index = GetFunctionIndex(function);
-            return index >= 0 && (uint)parameterIndex < (uint)_functions[index].Declaration.Parameters.Count &&
-                _functions[index].Declaration.Parameters[parameterIndex].Initializer != null;
-        }
-
         public void RecordContextualParameter(
             FunctionId function,
             int parameterIndex,

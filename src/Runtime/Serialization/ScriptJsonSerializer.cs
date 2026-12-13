@@ -142,24 +142,7 @@ namespace AuroraScript.Runtime.Serialization
                 case JsonValueKind.String:
                     return ScriptDatum.FromString(element.GetString());
                 case JsonValueKind.Number:
-                    if (element.TryGetInt64(out var longValue))
-                    {
-                        return longValue >= -9007199254740991L &&
-                            longValue <= 9007199254740991L
-                            ? ScriptDatum.FromNumber(longValue)
-                            : ScriptDatum.FromInt64(longValue);
-                    }
-                    if (element.TryGetUInt64(out var ulongValue))
-                    {
-                        return ulongValue <= 9007199254740991UL
-                            ? ScriptDatum.FromNumber(ulongValue)
-                            : ScriptDatum.FromUInt64(ulongValue);
-                    }
-                    if (element.TryGetDouble(out var doubleValue))
-                    {
-                        return ScriptDatum.FromNumber(doubleValue);
-                    }
-                    return ScriptDatum.Null;
+                    return ReadNumericDatum(element);
                 case JsonValueKind.True:
                     return ScriptDatum.True;
                 case JsonValueKind.False:
@@ -223,24 +206,17 @@ namespace AuroraScript.Runtime.Serialization
         /// </summary>
         protected virtual ScriptObject ReadScriptNumber(JsonElement element, in ScriptSerializationContext context)
         {
-            if (element.TryGetInt64(out var longValue))
-            {
-                return longValue >= -9007199254740991L &&
-                    longValue <= 9007199254740991L
-                    ? NumberValue.Of(longValue)
-                    : new Int64Value(longValue);
-            }
-            if (element.TryGetUInt64(out var ulongValue))
-            {
-                return ulongValue <= 9007199254740991UL
-                    ? NumberValue.Of(ulongValue)
-                    : new UInt64Value(ulongValue);
-            }
-            if (element.TryGetDouble(out var doubleValue))
-            {
-                return NumberValue.Of(doubleValue);
-            }
-            return ScriptObject.Null;
+            return ScriptDatum.ToObject(ReadNumericDatum(element));
+        }
+
+        private static ScriptDatum ReadNumericDatum(JsonElement element)
+        {
+            if (element.TryGetInt64(out var signed))
+                return signed is >= -TypeCheckOps.MaxSafeInteger and <= TypeCheckOps.MaxSafeInteger
+                    ? ScriptDatum.FromNumber(signed) : ScriptDatum.FromInt64(signed);
+            // Any unsigned integer that did not fit Int64 is outside the safe Number range.
+            if (element.TryGetUInt64(out var unsigned)) return ScriptDatum.FromUInt64(unsigned);
+            return element.TryGetDouble(out var number) ? ScriptDatum.FromNumber(number) : ScriptDatum.Null;
         }
 
         /// <summary>

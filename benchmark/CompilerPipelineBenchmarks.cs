@@ -3,6 +3,7 @@ using AuroraScript.Compiler.Analyzer;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Backend;
 using AuroraScript.Compiler.Backend.Builders;
+using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Core;
 using AuroraScript.Source;
@@ -284,7 +285,8 @@ export func run(value = 10) {
         public static async Task RunSlimmingProbe(string scenario, int size)
         {
             if (size <= 0 || scenario is not ("W1" or "W2" or "W2-native" or "W3" or "W3-native" or
-                "W4" or "W5" or "W6" or "W9" or "W10-astar" or "W10-md5")) throw new ArgumentException("Invalid slimming sample.");
+                "W4" or "W5" or "W6" or "W9" or "W10-astar" or "W10-md5" or "W11-shapes" or "W12-branches" or "W12-bind" or "W12-infer" or "W12-chain" or
+                "W13-forward" or "W14-expressions" or "W16-loops" or "W17-copies" or "W17-reverse" or "W17-mixed" or "W19-widen" or "W19-number" or "W18-null")) throw new ArgumentException("Invalid slimming sample.");
             if (scenario == "W4" && size is not (1 or 10 or 100)) throw new ArgumentException("W4 uses 1, 10 or 100 modules.");
             var benchmark = new CompilerPipelineBenchmarks();
             benchmark.Setup();
@@ -311,10 +313,90 @@ export func run(value = 10) {
                 var moduleCount = scenario == "W4" ? size : 1;
                 var functionCount = scenario == "W4" ? 1000 / moduleCount : size;
                 var sources = new ScriptSource[moduleCount];
+                string branchSource = null;
                 for (var module = 0; module < moduleCount; module++)
                 {
                     var source = new StringBuilder($"@module(PROBE{module});\n");
-                    if (scenario == "W6")
+                    // Only the local count grows. Transient writes to value must
+                    // not force an extra whole-function pass for each new slot.
+                    if (scenario == "W11-shapes")
+                    {
+                        source.AppendLine("export func run() { var value = new Array(1); value = null; value = new Array(2);");
+                        for (var local = 0; local < size; local++)
+                            source.Append("var u").Append(local).AppendLine(" = true;");
+                        source.AppendLine("return value; }");
+                        functionCount = 0;
+                    }
+                    else if (scenario == "W12-chain")
+                    {
+                        source.Append("export func run(int32 n) { if (n > 0");
+                        for (var i = 1; i <= size; i++) source.Append($" && n > {i}");
+                        source.AppendLine(") return n; return 0; }");
+                        functionCount = 0;
+                    }
+                    else if (scenario is "W12-branches" or "W12-bind" or "W12-infer")
+                    {
+                        source.AppendLine("export func run(int32 n) { var x = 0;");
+                        for (var branch = 0; branch < size; branch++)
+                            source.Append("if (n > ").Append(branch).AppendLine(" && n < 10000) { x += n; } else { x--; }");
+                        source.AppendLine("return x; }");
+                        if (scenario != "W12-branches") branchSource = source.ToString();
+                        functionCount = 0;
+                    }
+                    else if (scenario == "W18-null")
+                    {
+                        source.AppendLine("export func run(int32 n) { var sum = 0;");
+                        for (var i = 0; i < size; i++)
+                            source.AppendLine($"var x{i}; if (n < {i}) x{i} = n; else x{i} = {i}; sum += x{i};");
+                        source.AppendLine("return sum; }");
+                        functionCount = 0;
+                    }
+                    else if (scenario is "W17-copies" or "W17-reverse" or "W17-mixed" or "W19-widen" or "W19-number")
+                    {
+                        // Reads use the previous iteration's value. Declaration order
+                        // must not determine the number of whole-function passes.
+                        source.AppendLine("export func run() {");
+                        for (var i = 0; i < size; i++)
+                        {
+                            var slot = scenario switch
+                            {
+                                "W17-reverse" => size - i - 1,
+                                "W17-mixed" => i < (size + 1) / 2 ? 2 * i : 2 * (i - (size + 1) / 2) + 1,
+                                _ => i
+                            };
+                            source.AppendLine($"var v{slot} = 0;");
+                        }
+                        source.AppendLine($"for (var i = 0; i < {size + 1}; i++) {{");
+                        for (var i = size - 1; i > 0; i--) source.AppendLine($"v{i} = v{i - 1};");
+                        // A type change at the end of the chain reaches earlier reads on the back edge.
+                        var seed = scenario switch
+                        {
+                            "W19-widen" => "'end'",
+                            "W19-number" => "0.5",
+                            _ => "i"
+                        };
+                        source.AppendLine($"v0 = {seed}; }} return v{size - 1} + 1; }}");
+                        functionCount = 0;
+                    }
+                    else if (scenario == "W16-loops")
+                    {
+                        // Each loop writes only its counter and the shared accumulator.
+                        source.AppendLine("export func run(int32 n) { var total = 0;");
+                        for (var i = 0; i < size; i++) source.AppendLine($"var limit{i} = n;");
+                        for (var i = 0; i < size; i++)
+                            source.AppendLine($"for (var i{i} = 0; i{i} < limit{i}; i{i}++) {{ total += i{i}; }}");
+                        source.AppendLine("return total; }");
+                        functionCount = 0;
+                    }
+                    else if (scenario == "W14-expressions")
+                    {
+                        // An unknown prefix must not cause a fresh walk of the left subtree.
+                        source.Append("export func run(Number x) { return x");
+                        for (var term = 0; term < size; term++) source.Append(" + 1");
+                        source.AppendLine("; }");
+                        functionCount = 0;
+                    }
+                    else if (scenario == "W6")
                     {
                         source.Append("export func run(Number x) { var s = 'abc'; return [Math.abs(x), Math.pow(x, 2), s.substring(0), s.substring(0, 1, 2), Math.abs(...[x])]; }\n");
                         functionCount = 0;
@@ -328,6 +410,12 @@ export func run(value = 10) {
                     }
                     for (var function = 0; function < functionCount; function++)
                     {
+                        if (scenario == "W13-forward")
+                        {
+                            var result = function + 1 < functionCount ? $"f{function + 1}(x)" : "x * 2";
+                            source.AppendLine($"native func f{function}(x) Number {{ return {result}; }}");
+                            continue;
+                        }
                         if (scenario == "W5")
                         {
                             var body = (function % 4) switch
@@ -346,9 +434,27 @@ export func run(value = 10) {
                         source.Append("; }\n");
                     }
                     sources[module] = new MemorySource(benchmark.baseDirectory,
-                        Path.Combine(benchmark.baseDirectory, $"probe{module}.as"), source.ToString());
+                        Path.Combine(benchmark.baseDirectory, $"probe{module}.as"), branchSource ?? source.ToString());
                 }
-                compile = () => new AuroraEngine(benchmark.CreateOptions()).BuildAsync(sources);
+                if (branchSource == null)
+                    compile = () => new AuroraEngine(benchmark.CreateOptions()).BuildAsync(sources);
+                else
+                {
+                    // Prepare the input once to isolate binding from type propagation.
+                    var options = benchmark.benchmarkOptions;
+                    var compiler = new BackendCompiler(new DynamicBuilder(options), options);
+                    var parsed = (ModuleDeclaration)benchmark.Parse("probe0.as", branchSource);
+                    var plan = compiler.CreateModulePlans([parsed]).Modules[0];
+                    var function = plan.Functions[0];
+                    var binding = TypedFunctionBuilder.Bind(plan, function);
+                    var exports = new HostExportCatalog(Array.Empty<Type>());
+                    compile = () =>
+                    {
+                        if (scenario == "W12-bind") TypedFunctionBuilder.Bind(plan, function);
+                        else TypedFunctionBuilder.Analyze(binding, exports);
+                        return Task.CompletedTask;
+                    };
+                }
             }
             Console.WriteLine("Run,ElapsedMs,AllocatedBytes,Gen0,Gen1,Gen2");
             for (var run = 0; run < 16; run++)

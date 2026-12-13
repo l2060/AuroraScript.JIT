@@ -24,7 +24,7 @@ namespace AuroraScript.Runtime.Types
 
         internal abstract ScriptDatum GetElementDatumUnchecked(int index);
 
-        internal abstract void SetElementDatumUnchecked(int index, ScriptDatum value);
+        internal abstract void StoreElement(int index, ScriptDatum value);
 
         internal abstract void FillDatum(ScriptDatum value);
 
@@ -39,173 +39,63 @@ namespace AuroraScript.Runtime.Types
             switch (this)
             {
                 case ScriptInt32Array int32:
-                    if ((uint)index >= (uint)int32._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int32._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(int32._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(int32._items, index));
                 case ScriptInt8Array int8:
-                    if ((uint)index >= (uint)int8._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int8._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(int8._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(int8._items, index));
                 case ScriptFloat32Array float32:
-                    if ((uint)index >= (uint)float32._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, float32._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(float32._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(float32._items, index));
                 case ScriptFloat64Array float64:
-                    if ((uint)index >= (uint)float64._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, float64._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(float64._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(float64._items, index));
                 case ScriptBooleanArray boolean:
-                    if ((uint)index >= (uint)boolean._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, boolean._items.Length);
-                    }
-                    return ScriptDatum.FromBoolean(boolean._items[index]);
+                    return ScriptDatum.FromBoolean(ElementAt(boolean._items, index));
                 case ScriptUInt8Array uint8:
-                    if ((uint)index >= (uint)uint8._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint8._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(uint8._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(uint8._items, index));
                 case ScriptInt16Array int16:
-                    if ((uint)index >= (uint)int16._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int16._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(int16._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(int16._items, index));
                 case ScriptUInt16Array uint16:
-                    if ((uint)index >= (uint)uint16._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint16._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(uint16._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(uint16._items, index));
                 case ScriptUInt32Array uint32:
-                    if ((uint)index >= (uint)uint32._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint32._items.Length);
-                    }
-                    return ScriptDatum.FromNumber(uint32._items[index]);
+                    return ScriptDatum.FromNumber(ElementAt(uint32._items, index));
                 case ScriptInt64Array int64:
-                    if ((uint)index >= (uint)int64._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int64._items.Length);
-                    }
-                    return ScriptDatum.FromInt64(int64._items[index]);
+                    return ScriptDatum.FromInt64(ElementAt(int64._items, index));
                 case ScriptUInt64Array uint64:
-                    if ((uint)index >= (uint)uint64._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint64._items.Length);
-                    }
-                    return ScriptDatum.FromUInt64(uint64._items[index]);
+                    return ScriptDatum.FromUInt64(ElementAt(uint64._items, index));
                 default:
-                    ValidateIndex(index);
+                    if ((uint)index >= (uint)Length) ThrowIndexOutOfRange(index, Length);
                     return GetElementDatumUnchecked(index);
             }
         }
 
+        // Dispatch to sealed stores so the JIT can inline each conversion and
+        // bounds check without a virtual call in the dynamic indexing loop.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void SetElementDatum(int index, ScriptDatum value)
         {
             switch (this)
             {
-                case ScriptInt32Array int32:
-                    if ((uint)index >= (uint)int32._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int32._items.Length);
-                    }
-                    int32._items[index] = unchecked((int)ValueOps.ToArithmeticNumber(value));
-                    return;
-                case ScriptInt8Array int8:
-                    if ((uint)index >= (uint)int8._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int8._items.Length);
-                    }
-                    int8._items[index] = unchecked((sbyte)(int)ValueOps.ToArithmeticNumber(value));
-                    return;
-                case ScriptFloat32Array float32:
-                    if ((uint)index >= (uint)float32._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, float32._items.Length);
-                    }
-                    float32._items[index] = (float)ValueOps.ToArithmeticNumber(value);
-                    return;
-                case ScriptFloat64Array float64:
-                    if ((uint)index >= (uint)float64._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, float64._items.Length);
-                    }
-                    float64._items[index] = ValueOps.ToArithmeticNumber(value);
-                    return;
-                case ScriptBooleanArray boolean:
-                    if ((uint)index >= (uint)boolean._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, boolean._items.Length);
-                    }
-                    boolean._items[index] = ValueOps.ToBoolean(value);
-                    return;
-                case ScriptUInt8Array uint8:
-                    if ((uint)index >= (uint)uint8._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint8._items.Length);
-                    }
-                    uint8._items[index] = unchecked((byte)(int)ValueOps.ToArithmeticNumber(value));
-                    return;
-                case ScriptInt16Array int16:
-                    if ((uint)index >= (uint)int16._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int16._items.Length);
-                    }
-                    int16._items[index] = unchecked((short)(int)ValueOps.ToArithmeticNumber(value));
-                    return;
-                case ScriptUInt16Array uint16:
-                    if ((uint)index >= (uint)uint16._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint16._items.Length);
-                    }
-                    uint16._items[index] = unchecked((ushort)(int)ValueOps.ToArithmeticNumber(value));
-                    return;
-                case ScriptUInt32Array uint32:
-                    if ((uint)index >= (uint)uint32._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint32._items.Length);
-                    }
-                    uint32._items[index] = unchecked((uint)ValueOps.ToArithmeticNumber(value));
-                    return;
-                case ScriptInt64Array int64:
-                    if ((uint)index >= (uint)int64._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, int64._items.Length);
-                    }
-                    int64._items[index] = TypeCheckOps.CheckInt64Value(value);
-                    return;
-                case ScriptUInt64Array uint64:
-                    if ((uint)index >= (uint)uint64._items.Length)
-                    {
-                        ThrowIndexOutOfRange(index, uint64._items.Length);
-                    }
-                    uint64._items[index] = TypeCheckOps.CheckUInt64Value(value);
-                    return;
+                case ScriptInt32Array a: a.StoreElement(index, value); return;
+                case ScriptInt8Array a: a.StoreElement(index, value); return;
+                case ScriptFloat32Array a: a.StoreElement(index, value); return;
+                case ScriptFloat64Array a: a.StoreElement(index, value); return;
+                case ScriptBooleanArray a: a.StoreElement(index, value); return;
+                case ScriptUInt8Array a: a.StoreElement(index, value); return;
+                case ScriptInt16Array a: a.StoreElement(index, value); return;
+                case ScriptUInt16Array a: a.StoreElement(index, value); return;
+                case ScriptUInt32Array a: a.StoreElement(index, value); return;
+                case ScriptInt64Array a: a.StoreElement(index, value); return;
+                case ScriptUInt64Array a: a.StoreElement(index, value); return;
                 default:
-                    ValidateIndex(index);
-                    SetElementDatumUnchecked(index, value);
+                    if ((uint)index >= (uint)Length) ThrowIndexOutOfRange(index, Length);
+                    StoreElement(index, value);
                     return;
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void ValidateIndex(int index)
+        private protected static ref T ElementAt<T>(T[] items, int index)
         {
-            if ((uint)index >= (uint)Length)
-            {
-                ThrowIndexOutOfRange(index, Length);
-            }
+            if ((uint)index >= (uint)items.Length) ThrowIndexOutOfRange(index, items.Length);
+            return ref items[index];
         }
 
         /// <summary>
@@ -374,9 +264,9 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = unchecked((int)ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value));
 
-        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((int)ValueOps.ToArithmeticNumber(value)));
+        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
         internal override ScriptPackedArray ClonePackedArray() => new ScriptInt32Array((int[])_items.Clone());
 
@@ -413,9 +303,9 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = unchecked((sbyte)(int)ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((sbyte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
-        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((sbyte)(int)ValueOps.ToArithmeticNumber(value)));
+        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((sbyte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
         internal override ScriptPackedArray ClonePackedArray() => new ScriptInt8Array((sbyte[])_items.Clone());
 
@@ -452,7 +342,7 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = (float)ValueOps.ToArithmeticNumber(value);
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = (float)ValueOps.ToArithmeticNumber(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, (float)ValueOps.ToArithmeticNumber(value));
 
@@ -491,7 +381,7 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = ValueOps.ToArithmeticNumber(value);
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = ValueOps.ToArithmeticNumber(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, ValueOps.ToArithmeticNumber(value));
 
@@ -530,7 +420,7 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromBoolean(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = ValueOps.ToBoolean(value);
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = ValueOps.ToBoolean(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, ValueOps.ToBoolean(value));
 
@@ -563,9 +453,9 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = unchecked((byte)(int)ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((byte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
-        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((byte)(int)ValueOps.ToArithmeticNumber(value)));
+        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((byte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
         internal override ScriptPackedArray ClonePackedArray() => new ScriptUInt8Array((byte[])_items.Clone());
 
@@ -596,9 +486,9 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = unchecked((short)(int)ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((short)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
-        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((short)(int)ValueOps.ToArithmeticNumber(value)));
+        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((short)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
         internal override ScriptPackedArray ClonePackedArray() => new ScriptInt16Array((short[])_items.Clone());
 
@@ -629,9 +519,9 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = unchecked((ushort)(int)ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((ushort)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
-        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((ushort)(int)ValueOps.ToArithmeticNumber(value)));
+        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((ushort)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
         internal override ScriptPackedArray ClonePackedArray() => new ScriptUInt16Array((ushort[])_items.Clone());
 
@@ -662,9 +552,9 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = unchecked((uint)ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((uint)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
-        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((uint)ValueOps.ToArithmeticNumber(value)));
+        internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((uint)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
         internal override ScriptPackedArray ClonePackedArray() => new ScriptUInt32Array((uint[])_items.Clone());
 
@@ -695,7 +585,7 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt64(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = TypeCheckOps.CheckInt64Value(value);
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = TypeCheckOps.CheckInt64Value(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, TypeCheckOps.CheckInt64Value(value));
 
@@ -728,7 +618,7 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromUInt64(_items[index]);
 
-        internal override void SetElementDatumUnchecked(int index, ScriptDatum value) => _items[index] = TypeCheckOps.CheckUInt64Value(value);
+        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = TypeCheckOps.CheckUInt64Value(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, TypeCheckOps.CheckUInt64Value(value));
 

@@ -25,7 +25,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 _reportCollector = new FunctionReportCollector(
                     module,
-                    session.CompileSession.HostExports);
+                    typed == null ? null : session.CallableReturns.Bindings);
             }
 
             _directCallCandidateSymbols = session.CollectDiagnostics

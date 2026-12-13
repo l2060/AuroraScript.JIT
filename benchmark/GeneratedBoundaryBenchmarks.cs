@@ -84,7 +84,7 @@ public class GeneratedBoundaryBenchmarks
 
     public static async Task RunSlimmingRuntimeProbe(string scenario, int invocations)
     {
-        if (scenario is not ("W7-hit" or "W7-miss" or "W7-noop" or "W8") || invocations <= 0)
+        if (scenario is not ("W7-hit" or "W7-miss" or "W7-noop" or "W8" or "W15-dynamic" or "W20-checked" or "W21-array" or "W22-long" or "W23-read" or "W23-update" or "W23-assert" or "W23-repeat" or "W23-add") || invocations <= 0)
             throw new ArgumentException("Invalid runtime sample.");
         var root = Path.Combine(Path.GetTempPath(), "aurora-slimming-runtime");
         var engine = new AuroraEngine(EngineOptions.Default
@@ -103,6 +103,64 @@ public class GeneratedBoundaryBenchmarks
             export func noop(int32 count) {
                 var total = 0;
                 for (var i = 0; i < count; i++) { var kind = typeof source(); total += kind.length; }
+                return total;
+            }
+            export func dynamicArray(int32 count, values) {
+                var total = 0;
+                for (var i = 0; i < count; i++) {
+                    values[0] = i;
+                    total += values[0];
+                }
+                return total;
+            }
+            var rate = 1.5;
+            var balance = 0;
+            export func readNumber(int32 count) {
+                var total = 0;
+                for (var i = 0; i < count; i++) total += rate * 2;
+                return total;
+            }
+            export func assertedNumber(int32 count) {
+                var total = 0;
+                for (var i = 0; i < count; i++) total += (rate as Number) * 2;
+                return total;
+            }
+            export func addNumber(int32 count) {
+                var total = 0;
+                for (var i = 0; i < count; i++) total += rate + 1;
+                return total;
+            }
+            export func readTwice(int32 count) {
+                var total = 0;
+                for (var i = 0; i < count; i++) { total += rate + rate; }
+                return total;
+            }
+            export func updateNumber(int32 count) {
+                balance = 0;
+                for (var i = 0; i < count; i++) balance += rate;
+                return balance;
+            }
+            var items = [1, 2, 3];
+            var many = new Array(2048);
+            export func iterateLong(int32 count) {
+                const values = many as Array;
+                var total = 0;
+                for (var i = 0; i < count; i++)
+                    for (var item in values) total++;
+                return total;
+            }
+            export func iterate(int32 count) {
+                var total = 0;
+                for (var i = 0; i < count; i++) {
+                    const values = items as Array;
+                    for (var item in values) total++;
+                }
+                return total;
+            }
+            native func pair(int32 x, int32 y) Number { return x + y; }
+            export native func checkedCalls(int32 count, Number value) Number {
+                var total = 0;
+                for (var i = 0; i < count; i++) total += pair(value, i);
                 return total;
             }
             export native func arrays(int32 count) Number {
@@ -124,9 +182,27 @@ public class GeneratedBoundaryBenchmarks
             """));
         using var domain = engine.CreateDomain();
         if (scenario == "W7-miss") domain.Execute("SLIMMING", "replace", ScriptObject.Null, Array.Empty<ScriptDatum>());
-        var method = scenario == "W8" ? "arrays" : scenario == "W7-noop" ? "noop" : "guarded";
-        var arguments = new[] { ScriptDatum.FromNumber(512) };
-        var expected = scenario == "W8" ? 5120 : 3072;
+        var (method, expected) = scenario switch
+        {
+            "W8" => ("arrays", 5120),
+            "W20-checked" => ("checkedCalls", 512 * 513 / 2),
+            "W21-array" => ("iterate", 512 * 3),
+            "W22-long" => ("iterateLong", 512 * 2048),
+            "W23-read" => ("readNumber", 512 * 3),
+            "W23-assert" => ("assertedNumber", 512 * 3),
+            "W23-add" => ("addNumber", 512 * 5 / 2),
+            "W23-repeat" => ("readTwice", 512 * 3),
+            "W23-update" => ("updateNumber", 512 * 3 / 2),
+            "W15-dynamic" => ("dynamicArray", 512 * 511 / 2),
+            "W7-noop" => ("noop", 3072),
+            _ => ("guarded", 3072)
+        };
+        ScriptDatum[] arguments = scenario switch
+        {
+            "W15-dynamic" => [ScriptDatum.FromNumber(512), ScriptDatum.FromObject(new ScriptInt32Array(1))],
+            "W20-checked" => [ScriptDatum.FromNumber(512), ScriptDatum.FromNumber(1)],
+            _ => [ScriptDatum.FromNumber(512)]
+        };
         for (var warmup = 0; warmup < 100; warmup++)
             if (domain.Execute("SLIMMING", method, ScriptObject.Null, arguments).Number != expected)
                 throw new InvalidOperationException("Runtime sample result mismatch.");

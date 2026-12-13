@@ -26,7 +26,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 _declared[i] = slot.Declaration is ParameterDeclaration parameter
                     ? TypeReferenceFacts.GetFlowType(module.Declaration, parameter.DeclaredType)
                     : FlowValueType.None;
-                NeedsEvidence |= _declared[i] == FlowValueType.None;
+                // Only a scalar lambda retains a generic entry for incompatible callers.
+                NeedsEvidence |= _declared[i] == FlowValueType.None &&
+                    !function.IsNativeDeclared && function.CallableType == null;
                 if (_declared[i] == FlowValueType.None ||
                     (_declared[i] == FlowValueType.Number && function.CallableType == null))
                     _demands ??= new NativeCoercionKind?[_declared.Length];
@@ -44,25 +46,38 @@ namespace AuroraScript.Compiler.Backend.Code
                 _demands[index] == NativeCoercionKind.None ||
                 (name.Parent is AssignmentExpression assignment && ReferenceEquals(assignment.Left, name)))
                 return;
-            AstNode current = name;
-            while (current.Parent is GroupExpression group &&
-                group.Expressions.Count == 1 &&
-                ReferenceEquals(group.Expression, current))
-            {
-                current = group;
-            }
+            var current = GetUse(name);
+            if (TryGetForwardedArgument(module, names, current, out var callee, out var argument))
+                (_forwarded ??= new()).Add((index, callee, argument));
+            else
+                Merge(ref _demands[index], GetLocalDemand(current));
+        }
 
-            if (current.Parent is FunctionCallExpression call && call.Target is NameExpression target &&
-                names.TryGetValue(target, out var binding) && binding.DirectFunction.IsValid)
+        public static AstNode GetUse(NameExpression name)
+        {
+            AstNode current = name;
+            while (current.Parent is GroupExpression group && group.Expressions.Count == 1 &&
+                ReferenceEquals(group.Expression, current))
+                current = group;
+            return current;
+        }
+
+        // Both parameter inference and local storage must establish the same positional mapping.
+        public static bool TryGetForwardedArgument(ModulePlan module, Dictionary<NameExpression, BoundName> names,
+            AstNode use, out int callee, out int argument)
+        {
+            callee = argument = -1;
+            if (use.Parent is not FunctionCallExpression { HasSpread: false, Target: NameExpression target } call ||
+                !names.TryGetValue(target, out var binding) || !binding.DirectFunction.IsValid)
+                return false;
+            for (var i = 0; i < call.Arguments.Count; i++)
             {
-                for (var i = 0; i < call.Arguments.Count; i++)
-                {
-                    if (!ReferenceEquals(call.Arguments[i], current)) continue;
-                    (_forwarded ??= new()).Add((index, module.GetFunctionIndex(binding.DirectFunction), i));
-                    return;
-                }
+                if (!ReferenceEquals(call.Arguments[i], use)) continue;
+                argument = i;
+                callee = module.GetFunctionIndex(binding.DirectFunction);
+                return callee >= 0;
             }
-            Merge(ref _demands[index], GetLocalDemand(current));
+            return false;
         }
 
         public NativeCoercionKind?[] GetDemands(DirectParameterType[][] parameters)
@@ -84,9 +99,6 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             if (use == NativeCoercionKind.None) current = NativeCoercionKind.None;
             else if (current == null) current = use;
-            else if (current is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift &&
-                     use is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift)
-                current = NativeCoercionKind.Int32Bitwise;
             else if (current != use) current = NativeCoercionKind.None;
         }
 
@@ -96,31 +108,22 @@ namespace AuroraScript.Compiler.Backend.Code
                 (ReferenceEquals(binary.Left, current) ||
                     ReferenceEquals(binary.Right, current)))
             {
-                if (binary.Operator == Operator.Add ||
-                    binary.Operator == Operator.Subtract ||
-                    binary.Operator == Operator.Multiply ||
-                    binary.Operator == Operator.Divide ||
-                    binary.Operator == Operator.Modulo)
+                // Addition can concatenate. It cannot demand a numeric conversion.
+                if (FlowValueTypeFacts.IsCoercingArithmetic(binary.Operator))
                 {
-                    var coercion = GetContainingInt32Coercion(binary);
-                    if (coercion != NativeCoercionKind.None)
-                    {
-                        return coercion;
-                    }
-                    return NativeCoercionKind.ArithmeticNumber;
+                    // Preserve exact 64-bit operations unless the other operand
+                    // establishes Number arithmetic. Apply any outer truncation last.
+                    var other = ReferenceEquals(binary.Left, current) ? binary.Right : binary.Left;
+                    return other is LiteralExpression literal &&
+                        FlowValueTypeFacts.IsNumberCompatible(LiteralTypeFacts.GetType(literal))
+                            ? NativeCoercionKind.ArithmeticNumber : NativeCoercionKind.None;
                 }
-                if (binary.Operator == Operator.BitwiseAnd ||
-                    binary.Operator == Operator.BitwiseOr ||
-                    binary.Operator == Operator.BitwiseXor)
-                {
-                    return NativeCoercionKind.Int32Bitwise;
-                }
-                if (binary.Operator == Operator.LeftShift ||
-                    binary.Operator == Operator.SignedRightShift ||
-                    binary.Operator == Operator.UnSignedRightShift)
-                {
-                    return NativeCoercionKind.Int32Shift;
-                }
+                // A null left operand returns the right value unchanged. At
+                // binding time an arbitrary left expression may still be null.
+                if (binary.Operator == Operator.BitwiseOr && ReferenceEquals(binary.Right, current) &&
+                    !(binary.Left is LiteralExpression left && FlowValueTypeFacts.IsNumeric(LiteralTypeFacts.GetType(left))))
+                    return NativeCoercionKind.None;
+                if (FlowValueTypeFacts.IsBitwise(binary.Operator)) return NativeCoercionKind.Int32Bitwise;
                 return NativeCoercionKind.None;
             }
 
@@ -131,61 +134,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     return NativeCoercionKind.Int32Bitwise;
                 }
-                if (unary.Operator == Operator.Negate)
-                {
-                    return NativeCoercionKind.ArithmeticNumber;
-                }
-                return unary.Operator == Operator.LogicalNot
-                    ? NativeCoercionKind.Boolean
-                    : NativeCoercionKind.None;
+                return FlowValueTypeFacts.UnaryDemand(unary.Operator, FlowValueType.Dynamic);
             }
 
-            if (current.Parent is IfStatement @if &&
-                ReferenceEquals(@if.Condition, current))
-            {
-                return NativeCoercionKind.Boolean;
-            }
-            if (current.Parent is WhileStatement @while &&
-                ReferenceEquals(@while.Condition, current))
-            {
-                return NativeCoercionKind.Boolean;
-            }
-            if (current.Parent is ForStatement @for &&
-                ReferenceEquals(@for.Condition, current))
-            {
-                return NativeCoercionKind.Boolean;
-            }
-            return NativeCoercionKind.None;
-        }
-
-        private static NativeCoercionKind GetContainingInt32Coercion(
-            Expression expression)
-        {
-            AstNode current = expression;
-            while (current.Parent is GroupExpression group &&
-                group.Expressions.Count == 1 &&
-                ReferenceEquals(group.Expression, current))
-            {
-                current = group;
-            }
-            if (current.Parent is not BinaryExpression binary ||
-                (!ReferenceEquals(binary.Left, current) &&
-                    !ReferenceEquals(binary.Right, current)))
-            {
-                return NativeCoercionKind.None;
-            }
-            var op = binary.Operator;
-            if (op == Operator.BitwiseAnd ||
-                op == Operator.BitwiseOr ||
-                op == Operator.BitwiseXor)
-            {
-                return NativeCoercionKind.Int32Bitwise;
-            }
-            return op == Operator.LeftShift ||
-                op == Operator.SignedRightShift ||
-                op == Operator.UnSignedRightShift
-                    ? NativeCoercionKind.Int32Shift
-                    : NativeCoercionKind.None;
+            return FlowValueTypeFacts.IsCondition(current) ? NativeCoercionKind.Boolean : NativeCoercionKind.None;
         }
     }
 }

@@ -2,6 +2,7 @@
 using AuroraScript.Runtime.Property;
 using AuroraScript.Core;
 using System.ComponentModel;
+using System.Collections.Generic;
 
 namespace AuroraScript.Runtime
 {
@@ -30,6 +31,24 @@ namespace AuroraScript.Runtime
         /// <inheritdoc />
         protected internal override ScriptDatum GetPropertyDatum(ScriptContext context, string name) =>
             CanRead(context, name) ? base.GetPropertyDatum(context, name) : ScriptDatum.Null;
+
+        // Property writes through an import, a computed key or a host do not
+        // have the compiler's lexical binding. Only typed modules need this map.
+        private Dictionary<string, (CheckedType Type, ScriptFunctionDelegate1 Check)> _contracts;
+
+        internal void SetBindingContract(string name, CheckedType type, ScriptFunctionDelegate1 check) =>
+            (_contracts ??= new())[name] = (type, check);
+
+        /// <inheritdoc />
+        protected internal override void SetPropertyDatum(ScriptContext context, string name, ScriptDatum value)
+        {
+            if (_contracts != null && _contracts.TryGetValue(name, out var contract))
+                value = contract.Check == null ? TypeCheckOps.Check(value, contract.Type) : contract.Check(context, value);
+            base.SetPropertyDatum(context, name, value);
+        }
+
+        internal void SetBoundValue(ScriptContext context, string name, ScriptDatum value) =>
+            base.SetPropertyDatum(context, name, value);
 
         internal bool TryGetExport(string name, out ScriptDatum value, out bool readOnly)
         {
@@ -119,6 +138,7 @@ namespace AuroraScript.Runtime
                     : 0)
                 | (nativeFunction ? PropertyFlags.NativeFunction : 0);
             InternalDefine(name, value, propertyFlags, force);
+            _contracts?.Remove(name);
         }
 
         /// <summary>

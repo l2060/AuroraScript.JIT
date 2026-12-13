@@ -256,7 +256,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             bool useDynamicForExtraArguments = false)
         {
             var hasParams = HostExportArgumentFacts.HasParams(parameterKinds);
-            if (HasSpread(call.Arguments) || call.Arguments.Count < requiredCount ||
+            if (call.HasSpread || call.Arguments.Count < requiredCount ||
                 !hasParams && useDynamicForExtraArguments && call.Arguments.Count > parameterKinds.Length)
             {
                 return false;
@@ -422,7 +422,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (!TryGetNativeField(property.Object, memberName, out var owner, out var field) ||
                 field.IsReadOnly ||
                 field.Kind is not (AuroraExportValueKind.Number or AuroraExportValueKind.Int32) ||
-                !IsNativeFieldCompoundOperator(field.Kind, op) ||
+                field.Kind == AuroraExportValueKind.Int32 && (op == Operator.Divide || op == Operator.Modulo) ||
                 !HostExportArgumentFacts.CanPass(
                     field.Kind,
                     field.Field.FieldType,
@@ -444,7 +444,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             else
             {
-                EmitNativeInt32BinaryRight(op, expression.Right);
+                EmitInt32Value(expression.Right);
+                EmitInt32ArithmeticOperator(op);
             }
             _il.Emit(OpCodes.Stloc, result);
 
@@ -502,40 +503,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 unary.Operator == Operator.PostDecrement;
             _il.Emit(OpCodes.Ldloc, postfix ? previous : current);
             return GetNativeStackKind(field.Kind);
-        }
-
-        private static bool IsNativeFieldCompoundOperator(
-            AuroraExportValueKind kind,
-            Operator op)
-        {
-            if (kind == AuroraExportValueKind.Int32)
-            {
-                return op == Operator.Add || op == Operator.Subtract ||
-                    op == Operator.Multiply || op == Operator.BitwiseAnd ||
-                    op == Operator.BitwiseOr || op == Operator.BitwiseXor ||
-                    op == Operator.LeftShift || op == Operator.SignedRightShift;
-            }
-            return op == Operator.Add || op == Operator.Subtract ||
-                op == Operator.Multiply || op == Operator.Divide ||
-                op == Operator.Modulo || op == Operator.BitwiseAnd ||
-                op == Operator.BitwiseOr || op == Operator.BitwiseXor ||
-                op == Operator.LeftShift || op == Operator.SignedRightShift ||
-                op == Operator.UnSignedRightShift;
-        }
-
-        private void EmitNativeInt32BinaryRight(Operator op, Expression right)
-        {
-            EmitInt32Operand(right, truncateThroughInt64: false);
-            _il.Emit(op == Operator.Add ? OpCodes.Add :
-                op == Operator.Subtract ? OpCodes.Sub :
-                op == Operator.Multiply ? OpCodes.Mul :
-                op == Operator.BitwiseAnd ? OpCodes.And :
-                op == Operator.BitwiseOr ? OpCodes.Or :
-                op == Operator.BitwiseXor ? OpCodes.Xor :
-                op == Operator.LeftShift ? OpCodes.Shl :
-                op == Operator.SignedRightShift ? OpCodes.Shr :
-                throw new NotSupportedException(
-                    "Unsupported native Int32 field compound operator."));
         }
 
         private StackValueKind EmitNativeMethodCall(

@@ -9,6 +9,7 @@ Contents:
 - `docs/aurora-script-ai.md`: compact AI reference for syntax, semantics, runtime APIs, and pitfalls.
 - `docs/script-authoring-best-practices.md`: recommended defaults for AI-generated AuroraScript modules and blocks.
 - `docs/language-reference.md`: human-readable language reference.
+- [Language design principles](docs/language-design.md) covers type boundaries, observable behavior and allocation policy in Chinese.
 - `docs/performance-best-practices.md`: compiler and runtime performance guidance.
 - `docs/host-integration.md`: .NET host API and advanced integration guide, including custom source resolver rules, `[NativeType]` / `AddNativeType` / `WithNativeTypes`, and `declare type` contracts.
 - `schema/aurora-script.ebnf`: grammar summary.

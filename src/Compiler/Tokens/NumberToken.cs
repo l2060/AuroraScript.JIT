@@ -1,3 +1,5 @@
+using AuroraScript.Runtime;
+using AuroraScript.Runtime.Serialization;
 ﻿using System;
 using System.Globalization;
 
@@ -53,10 +55,8 @@ namespace AuroraScript.Tokens
 
             ValidateSuffix();
 
-            // Only large numbers need their original spelling for TDoc's exact
-            // Int64/UInt64 checks. Normal numeric tokens retain the existing lazy
-            // Value allocation behavior.
-            if (Math.Abs(this.NumberValue) > 9007199254740991d)
+            // Preserve the original spelling when formatting NumberValue could lose digits.
+            if (Math.Abs(this.NumberValue) > TypeCheckOps.MaxSafeInteger)
             {
                 base.Value = value.ToString();
             }
@@ -117,46 +117,27 @@ namespace AuroraScript.Tokens
             !IntegerIsNegative &&
             IntegerValue == 0x8000_0000_0000_0000UL;
 
+        // TDoc allows decimal and exponent notation for exact integer targets.
+        // Keep the magnitude on the token so validation and emission agree.
+        internal void ReadDocumentInteger(string source)
+        {
+            if (!HasFractionOrExponent || !double.IsInteger(NumberValue)) return;
+            var text = NumericLiteralFacts.WithoutSuffix(source.AsSpan(Range.Offset, Range.Length));
+            HasIntegerValue = TypedDocumentScanner.TryParseUInt64Exact(text, out var integer);
+            IntegerValue = integer;
+        }
+
         internal bool TryGetInt64(out long value)
         {
-            if (!HasIntegerValue)
-            {
-                value = 0;
-                return false;
-            }
-            if (IntegerIsNegative)
-            {
-                if (IntegerValue > 0x8000_0000_0000_0000UL)
-                {
-                    value = 0;
-                    return false;
-                }
-                value = IntegerValue == 0x8000_0000_0000_0000UL
-                    ? long.MinValue
-                    : -(long)IntegerValue;
-                return true;
-            }
-            if (IntegerValue <= long.MaxValue)
-            {
-                value = (long)IntegerValue;
-                return true;
-            }
             value = 0;
-            return false;
+            return HasIntegerValue && TypeCheckOps.TryGetSignedInteger(IntegerValue, IntegerIsNegative, out value);
         }
 
         internal bool TryGetNegatedInt64(out long value)
         {
-            if (!HasIntegerValue || IntegerIsNegative ||
-                IntegerValue > 0x8000_0000_0000_0000UL)
-            {
-                value = 0;
-                return false;
-            }
-            value = IntegerValue == 0x8000_0000_0000_0000UL
-                ? long.MinValue
-                : -(long)IntegerValue;
-            return true;
+            value = 0;
+            return HasIntegerValue && !IntegerIsNegative &&
+                TypeCheckOps.TryGetSignedInteger(IntegerValue, negative: true, out value);
         }
 
         internal bool TryGetUInt64(out ulong value)

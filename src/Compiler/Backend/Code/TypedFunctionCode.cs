@@ -45,8 +45,7 @@ namespace AuroraScript.Compiler.Backend.Code
         None,
         ArithmeticNumber,
         Boolean,
-        Int32Bitwise,
-        Int32Shift
+        Int32Bitwise
     }
 
     internal readonly struct DirectParameterType : IEquatable<DirectParameterType>
@@ -66,7 +65,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public NativeCoercionKind Coercion { get; }
         public bool IsCoercion => Coercion != NativeCoercionKind.None;
         public bool IsInt32Coercion =>
-            Coercion is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift;
+            Coercion == NativeCoercionKind.Int32Bitwise;
 
         public static DirectParameterType FromCoercion(NativeCoercionKind coercion)
         {
@@ -78,7 +77,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 NativeCoercionKind.Boolean => new DirectParameterType(
                     FlowValueType.Boolean,
                     coercion),
-                NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift =>
+                NativeCoercionKind.Int32Bitwise =>
                     new DirectParameterType(FlowValueType.Int32, coercion),
                 _ => new DirectParameterType(FlowValueType.Dynamic)
             };
@@ -108,6 +107,11 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             return !left.Equals(right);
         }
+    }
+
+    internal interface IExpressionTypes
+    {
+        FlowValueType GetExpressionType(Expression expression);
     }
 
     internal static class FlowValueTypeFacts
@@ -160,7 +164,7 @@ namespace AuroraScript.Compiler.Backend.Code
             return TryGetCheckedType(typeName, out _);
         }
 
-        private static bool TryGetCheckedType(
+        internal static bool TryGetCheckedType(
             string typeName,
             out Runtime.CheckedType checkedType)
         {
@@ -213,17 +217,61 @@ namespace AuroraScript.Compiler.Backend.Code
 
         public static bool IsPackedArray(FlowValueType type)
         {
-            return type is FlowValueType.Int32Array or
-                FlowValueType.Int8Array or
-                FlowValueType.Float32Array or
-                FlowValueType.Float64Array or
-                FlowValueType.BooleanArray or
-                FlowValueType.UInt8Array or
-                FlowValueType.Int16Array or
-                FlowValueType.UInt16Array or
-                FlowValueType.UInt32Array or
-                FlowValueType.Int64Array or
-                FlowValueType.UInt64Array;
+            return ContainsPackedArray(type) && System.Numerics.BitOperations.IsPow2((uint)type);
+        }
+
+        public static bool IsCondition(AstNode node) =>
+            node.Parent is IfStatement branch && ReferenceEquals(branch.Condition, node) ||
+            node.Parent is WhileStatement loop && ReferenceEquals(loop.Condition, node) ||
+            node.Parent is ForStatement forLoop && ReferenceEquals(forLoop.Condition, node);
+
+        public static bool IsRelationalComparison(Operator op) =>
+            op == Operator.LessThan || op == Operator.LessThanOrEqual ||
+            op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual;
+
+        public static bool IsComparison(Operator op) =>
+            op == Operator.Equal || op == Operator.NotEqual || IsRelationalComparison(op);
+
+        // Language result before any range-based choice of integer storage.
+        public static FlowValueType BinaryResult(Operator op, FlowValueType left, FlowValueType right,
+            bool concatenates = false)
+        {
+            if (op == Operator.LogicalAnd || op == Operator.LogicalOr) return Merge(left, right);
+            if (IsComparison(op)) return FlowValueType.Boolean;
+            if (op == Operator.Add)
+            {
+                if (concatenates) return FlowValueType.String;
+                if (((left | right) & References) != 0) return FlowValueType.Dynamic;
+            }
+            if (op == Operator.BitwiseOr && (left & FlowValueType.Null) != 0)
+                return left == FlowValueType.Null ? right : Merge(FlowValueType.Number, right);
+
+            var arithmetic = IsArithmetic(op);
+            if (!arithmetic && !IsBitwise(op)) return FlowValueType.Dynamic;
+            if (left == right && left is FlowValueType.Int64 or FlowValueType.UInt64)
+                return op == Operator.UnSignedRightShift ? FlowValueType.UInt64 : left;
+            if (MayShareExact64(left, right)) return FlowValueType.Dynamic;
+            if (arithmetic || ContainsExact64(left | right)) return FlowValueType.Number;
+            // Non-numeric operands can yield NaN on the dynamic path.
+            if (!IsNumberCompatible(left) || !IsNumberCompatible(right)) return FlowValueType.Number;
+            return op == Operator.UnSignedRightShift ? FlowValueType.UInt32 : FlowValueType.Int32;
+        }
+
+        public static bool IsBitwise(Operator op) =>
+            op == Operator.BitwiseAnd || op == Operator.BitwiseOr || op == Operator.BitwiseXor ||
+            op == Operator.LeftShift || op == Operator.SignedRightShift || op == Operator.UnSignedRightShift;
+
+        public static bool IsArithmetic(Operator op) => op == Operator.Add || IsCoercingArithmetic(op);
+
+        public static bool IsCoercingArithmetic(Operator op) =>
+            op == Operator.Subtract || op == Operator.Multiply || op == Operator.Divide || op == Operator.Modulo;
+
+        public static NativeCoercionKind UnaryDemand(Operator op, FlowValueType operand)
+        {
+            if (op == Operator.LogicalNot) return NativeCoercionKind.Boolean;
+            // Negation preserves signed and unsigned 64-bit operands, including wraparound.
+            if (op == Operator.Negate && !ContainsExact64(operand)) return NativeCoercionKind.ArithmeticNumber;
+            return NativeCoercionKind.None;
         }
 
         internal const FlowValueType PackedArrays = FlowValueType.Int32Array |
@@ -280,6 +328,36 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             return type is FlowValueType.Int32 or FlowValueType.UInt32 or
                 FlowValueType.Number;
+        }
+
+        // Before a cross-module entry exists only the declared contract is known.
+        // Emission always checks the actual entry, including inferred coercions.
+        public static bool CanPassArguments(FunctionCallExpression call, FunctionPlan target,
+            DirectParameterType[] parameters, IExpressionTypes types, bool scalarLambda = false)
+        {
+            var arguments = call.Arguments;
+            var declarations = target.Declaration.Parameters;
+            var count = parameters?.Length ?? declarations.Count;
+            if (call.HasSpread || scalarLambda && arguments.Count != count) return false;
+            for (var i = 0; i < count; i++)
+            {
+                var parameter = parameters != null ? parameters[i] :
+                    new DirectParameterType(TypeReferenceFacts.GetFlowType(
+                        target.Declaration.Parent as ModuleDeclaration, declarations[i].DeclaredType));
+                if (scalarLambda)
+                {
+                    if (!CanPassScalarLambdaArgument(parameter, types.GetExpressionType(arguments[i]))) return false;
+                }
+                else if (IsNativeDirectParameter(parameter))
+                {
+                    if (i >= arguments.Count)
+                    {
+                        if (declarations[i].Initializer == null) return false;
+                    }
+                    else if (!CanPassNativeArgument(parameter, types.GetExpressionType(arguments[i]))) return false;
+                }
+            }
+            return true;
         }
 
         // An unannotated lambda also accepts script values on its ordinary entry. Only
@@ -438,11 +516,68 @@ namespace AuroraScript.Compiler.Backend.Code
             (!ModuleSymbol.IsValid || IsDeclaredOnly);
     }
 
-    internal sealed class TypedFunctionCode
+    // One identity lookup supplies both the flow type and an optional range.
+    // Index zero needs no range storage: Int32 already implies its full domain.
+    internal sealed class ExpressionFacts(int capacity)
+    {
+        internal readonly Dictionary<Expression, (FlowValueType Type, int Range)> Entries =
+            new(capacity, ReferenceEqualityComparer.Instance);
+        private List<(long Min, long Max)> _ranges;
+
+        public FlowValueType this[Expression expression] => Entries[expression].Type;
+
+        public void Clear()
+        {
+            Entries.Clear();
+            _ranges?.Clear();
+        }
+
+        public void Record(Expression expression, FlowValueType type, bool known, long min, long max)
+        {
+            var index = 0;
+            if (known)
+            {
+                (_ranges ??= new()).Add((min, max));
+                index = _ranges.Count;
+            }
+            Entries[expression] = (type, index);
+        }
+
+        public bool TryGetType(Expression expression, out FlowValueType type)
+        {
+            var found = Entries.TryGetValue(expression, out var entry);
+            type = entry.Type;
+            return found;
+        }
+
+        public bool IsRefinedInt32(Expression expression) =>
+            Entries.TryGetValue(expression, out var entry) && entry.Type == FlowValueType.Int32 && entry.Range != 0;
+
+        public bool TryGetRange(Expression expression, out (long Min, long Max) range)
+        {
+            if (Entries.TryGetValue(expression, out var entry))
+            {
+                if (entry.Range != 0)
+                {
+                    range = _ranges[entry.Range - 1];
+                    return true;
+                }
+                if (entry.Type == FlowValueType.Int32)
+                {
+                    range = (int.MinValue, int.MaxValue);
+                    return true;
+                }
+            }
+            range = default;
+            return false;
+        }
+    }
+
+    internal sealed class TypedFunctionCode : IExpressionTypes
     {
         private readonly Dictionary<NameExpression, BoundName> _names;
         private readonly Dictionary<VariableDeclaration, LocalSlotId> _declarations;
-        private readonly Dictionary<Expression, FlowValueType> _expressionTypes;
+        internal readonly ExpressionFacts Expressions;
         private readonly Dictionary<Expression, TypeDeclaration> _structuralTypes;
         private readonly Dictionary<Expression, HostNativeObjectDescriptor> _nativeObjectTypes;
         private readonly Dictionary<Expression, Type> _clrTypes;
@@ -457,7 +592,7 @@ namespace AuroraScript.Compiler.Backend.Code
             FunctionPlan function,
             Dictionary<NameExpression, BoundName> names,
             Dictionary<VariableDeclaration, LocalSlotId> declarations,
-            Dictionary<Expression, FlowValueType> expressionTypes,
+            ExpressionFacts expressions,
             Dictionary<Expression, TypeDeclaration> structuralTypes,
             Dictionary<Expression, HostNativeObjectDescriptor> nativeObjectTypes,
             FlowValueType[] localTypes,
@@ -467,16 +602,15 @@ namespace AuroraScript.Compiler.Backend.Code
             Dictionary<FunctionCallExpression, HostNativeMethodDescriptor> nativeCalls = null,
             Dictionary<FunctionCallExpression, HostExportDescriptor> hostCalls = null,
             Dictionary<Expression, Type> clrTypes = null,
-            Type[] localClrTypes = null,
             Dictionary<FunctionCallExpression, MethodBase> clrCalls = null,
             Dictionary<Expression, MemberInfo> clrMembers = null)
         {
             Function = function ?? throw new ArgumentNullException(nameof(function));
             _names = names ?? throw new ArgumentNullException(nameof(names));
             _declarations = declarations ?? throw new ArgumentNullException(nameof(declarations));
-            _expressionTypes = expressionTypes ?? throw new ArgumentNullException(nameof(expressionTypes));
-            _structuralTypes = structuralTypes ?? throw new ArgumentNullException(nameof(structuralTypes));
-            _nativeObjectTypes = nativeObjectTypes ?? throw new ArgumentNullException(nameof(nativeObjectTypes));
+            Expressions = expressions ?? throw new ArgumentNullException(nameof(expressions));
+            _structuralTypes = structuralTypes;
+            _nativeObjectTypes = nativeObjectTypes;
             LocalTypes = localTypes ?? throw new ArgumentNullException(nameof(localTypes));
             LocalNativeObjectTypes = localNativeObjectTypes ??
                 throw new ArgumentNullException(nameof(localNativeObjectTypes));
@@ -484,8 +618,7 @@ namespace AuroraScript.Compiler.Backend.Code
             ReturnType = returnType;
             _nativeCalls = nativeCalls;
             _hostCalls = hostCalls;
-            _clrTypes = clrTypes ?? new Dictionary<Expression, Type>(ReferenceEqualityComparer.Instance);
-            LocalClrTypes = localClrTypes ?? new Type[localTypes.Length];
+            _clrTypes = clrTypes;
             _clrCalls = clrCalls;
             _clrMembers = clrMembers;
         }
@@ -511,28 +644,32 @@ namespace AuroraScript.Compiler.Backend.Code
         public FunctionPlan Function { get; }
         public FlowValueType[] LocalTypes { get; }
         public HostNativeObjectDescriptor[] LocalNativeObjectTypes { get; }
-        public Type[] LocalClrTypes { get; }
         public bool[] WrittenLocals { get; }
-        public FlowValueType ReturnType { get; }
+        public FlowValueType ReturnType { get; private set; }
 
         // These describe Number values, not the language's distinct int64 type.
-        internal IReadOnlyDictionary<Expression, (long Min, long Max)> IntegerRanges { get; init; }
+        internal IReadOnlyDictionary<BinaryExpression, NameExpression> ReducedDividends { get; init; }
         internal IReadOnlyDictionary<int, (long Min, long Max)> LocalIntegerRanges { get; init; }
 
-        internal bool IsIntegerNumber(Expression expression) => expression != null &&
-            FlowValueTypeFacts.IsNumberCompatible(GetExpressionType(expression)) &&
-            IntegerRanges?.ContainsKey(expression) == true;
+        internal bool TryGetIntegerRange(Expression expression, out (long Min, long Max) range)
+        {
+            range = default;
+            return expression != null && Expressions.TryGetRange(expression, out range) &&
+                (_guardedTypes == null || !_guardedTypes.TryGetValue(expression, out var type) ||
+                    FlowValueTypeFacts.IsNumberCompatible(type));
+        }
 
-        internal bool IsExactIntegerNumber(Expression expression) => IsIntegerNumber(expression) &&
-            IntegerRanges[expression].Min >= -9007199254740991L &&
-            IntegerRanges[expression].Max <= 9007199254740991L;
+        internal bool IsIntegerNumber(Expression expression) => TryGetIntegerRange(expression, out _);
+
+        internal bool IsExactIntegerNumber(Expression expression) =>
+            TryGetIntegerRange(expression, out var range) && TypeCheckOps.IsSafeIntegerRange(range.Min, range.Max);
 
         // Integral values alone do not justify integer storage. At the Number
         // precision boundary, integer increments would need rounding branches;
         // keep native floating arithmetic there instead.
         internal bool UsesWideIntegerStorage(LocalSlotId slot) => GetLocalType(slot) == FlowValueType.Number &&
             LocalIntegerRanges != null && LocalIntegerRanges.TryGetValue(slot.Value, out var range) &&
-            range.Min >= -9007199254740991L && range.Max <= 9007199254740991L;
+            TypeCheckOps.IsSafeIntegerRange(range.Min, range.Max);
 
         // Reads dominated by a module declaration with no intervening callback.
         internal Dictionary<NameExpression, VariableDeclaration> ModuleCachedReads { get; init; }
@@ -547,81 +684,72 @@ namespace AuroraScript.Compiler.Backend.Code
                 expression != null && Types != null && Types.TryGetValue(expression, out var type) ? type : fallback;
             public HostNativeObjectDescriptor GetNativeObjectType(Expression expression) =>
                 expression != null && NativeTypes != null && NativeTypes.TryGetValue(expression, out var native) ? native : null;
-
-            internal PredictionFacts KeepDifferences(TypedFunctionCode generic, TypedFunctionCode direct)
-            {
-                if (Types != null)
-                    foreach (var pair in Types)
-                        if (generic.GetExpressionType(pair.Key) == pair.Value &&
-                            (direct == null || direct.GetExpressionType(pair.Key) == pair.Value)) Types.Remove(pair.Key);
-                if (NativeTypes != null)
-                    foreach (var pair in NativeTypes)
-                        if (ReferenceEquals(generic.GetNativeObjectType(pair.Key), pair.Value) &&
-                            (direct == null || ReferenceEquals(direct.GetNativeObjectType(pair.Key), pair.Value)))
-                            NativeTypes.Remove(pair.Key);
-                return new(ReturnType, Types?.Count > 0 ? Types : null, NativeTypes?.Count > 0 ? NativeTypes : null);
-            }
         }
 
         public PredictionFacts? Prediction { get; internal set; }
-        internal PredictionFacts GetPredictionFacts() => new(ReturnType, _expressionTypes, _nativeObjectTypes);
 
-        internal void ApplyContextualParameterPredictions(
-            IReadOnlyDictionary<int, ContextualParameterType?> parameters)
+        // Keep only differences. Prediction consumers must never receive range
+        // indices or modify the proven expression table.
+        internal PredictionFacts GetPredictionDifferences(TypedFunctionCode generic, TypedFunctionCode direct)
         {
-            if (parameters == null || parameters.Count == 0)
-            {
-                return;
-            }
+            Dictionary<Expression, FlowValueType> types = null;
+            Dictionary<Expression, HostNativeObjectDescriptor> nativeTypes = null;
+            foreach (var (key, entry) in Expressions.Entries)
+                if (generic.GetExpressionType(key) != entry.Type ||
+                    direct != null && direct.GetExpressionType(key) != entry.Type)
+                    (types ??= new(ReferenceEqualityComparer.Instance))[key] = entry.Type;
+            if (_nativeObjectTypes != null)
+                foreach (var (key, native) in _nativeObjectTypes)
+                    if (!ReferenceEquals(generic.GetNativeObjectType(key), native) ||
+                        direct != null && !ReferenceEquals(direct.GetNativeObjectType(key), native))
+                        (nativeTypes ??= new(ReferenceEqualityComparer.Instance))[key] = native;
+            return new(ReturnType, types, nativeTypes);
+        }
 
-            var current = Prediction;
-            var types = current?.Types != null
-                ? new Dictionary<Expression, FlowValueType>(
-                    current.Value.Types,
-                    ReferenceEqualityComparer.Instance)
-                : new Dictionary<Expression, FlowValueType>(
-                    ReferenceEqualityComparer.Instance);
-            var nativeTypes = current?.NativeTypes != null
-                ? new Dictionary<Expression, HostNativeObjectDescriptor>(
-                    current.Value.NativeTypes,
-                    ReferenceEqualityComparer.Instance)
-                : new Dictionary<Expression, HostNativeObjectDescriptor>(
-                    ReferenceEqualityComparer.Instance);
-
-            var parameterIndex = 0;
-            for (var slotIndex = 0; slotIndex < Function.LocalSlots.Length; slotIndex++)
+        internal PredictionFacts WithBindingPredictions(PredictionFacts facts, ModulePlan module,
+            TypedFunctionCode initializer)
+        {
+            var parameters = module.GetContextualParameters(Function.Id);
+            var types = facts.Types;
+            var nativeTypes = facts.NativeTypes;
+            foreach (var (expression, binding) in _names)
             {
-                var slot = Function.LocalSlots[slotIndex];
-                if (!slot.IsParameter)
+                if (binding.IsLocal)
                 {
+                    if (parameters == null) continue;
+                    var index = binding.Local.Value - Function.FirstParameterSlot;
+                    if ((uint)index >= (uint)Function.ParameterCount ||
+                        !parameters.TryGetValue(index, out var parameter) || !parameter.HasValue) continue;
+                    (types ??= new(ReferenceEqualityComparer.Instance))[expression] = parameter.Value.Type;
+                    if (parameter.Value.NativeObject != null)
+                        (nativeTypes ??= new(ReferenceEqualityComparer.Instance))[expression] = parameter.Value.NativeObject;
                     continue;
                 }
-                if (parameters.TryGetValue(parameterIndex, out var parameterType) &&
-                    parameterType.HasValue)
-                {
-                    foreach (var pair in _names)
-                    {
-                        if (pair.Value.IsLocal && pair.Value.Local.Equals(slot.Id))
-                        {
-                            types[pair.Key] = parameterType.Value.Type;
-                            if (parameterType.Value.NativeObject != null)
-                            {
-                                nativeTypes[pair.Key] =
-                                    parameterType.Value.NativeObject;
-                            }
-                        }
-                    }
-                }
-                parameterIndex++;
-            }
 
-            if (types.Count != 0)
-            {
-                Prediction = new PredictionFacts(
-                    current?.ReturnType ?? ReturnType,
-                    types,
-                    nativeTypes);
+                // A module initializer predicts later reads, but cannot prove them:
+                // calls, host writes and early reads may all observe another kind.
+                if (!binding.ModuleSymbol.IsValid || binding.HasConstant || binding.IsDeclaredOnly ||
+                    expression.Parent is not BinaryExpression binary || GetExpressionType(binary) != FlowValueType.Dynamic ||
+                    !(FlowValueTypeFacts.IsArithmetic(binary.Operator) || FlowValueTypeFacts.IsBitwise(binary.Operator)) ||
+                    module.Symbols[binding.ModuleSymbol].Declaration is not VariableDeclaration
+                        { Pattern: null, DeclaredType: null, Initializer: { } value }) continue;
+                var type = initializer.GetExpressionType(value);
+                if (!FlowValueTypeFacts.IsNumeric(type)) continue;
+                // A datum tag proves Number, never its range or integer storage.
+                (types ??= new(ReferenceEqualityComparer.Instance))[expression] =
+                    FlowValueTypeFacts.IsNumberCompatible(type) ? FlowValueType.Number : type;
             }
+            return new(facts.ReturnType, types, nativeTypes);
+        }
+
+        // A native body may return a narrower machine type than its contract.
+        // The datum view shares body facts but exposes only the declared type.
+        internal TypedFunctionCode ForDatumEntry(FlowValueType contract)
+        {
+            if (ReturnType == contract) return this;
+            var entry = (TypedFunctionCode)MemberwiseClone();
+            entry.ReturnType = contract;
+            return entry;
         }
 
         public TypedFunctionCode WithGuardedTypes(
@@ -635,11 +763,10 @@ namespace AuroraScript.Compiler.Backend.Code
             IReadOnlyDictionary<Expression, FlowValueType> guardedTypes,
             IReadOnlyDictionary<Expression, HostNativeObjectDescriptor> guardedNativeTypes)
             : this(original.Function, original._names, original._declarations,
-                original._expressionTypes, original._structuralTypes, original._nativeObjectTypes,
+                original.Expressions, original._structuralTypes, original._nativeObjectTypes,
                 original.LocalTypes, original.LocalNativeObjectTypes, original.WrittenLocals,
                 original.ReturnType,
                 clrTypes: original._clrTypes,
-                localClrTypes: original.LocalClrTypes,
                 clrCalls: original._clrCalls,
                 clrMembers: original._clrMembers)
         {
@@ -650,7 +777,7 @@ namespace AuroraScript.Compiler.Backend.Code
             _guardedTypes = guardedTypes;
             _guardedNativeTypes = guardedNativeTypes;
             ModuleCachedReads = original.ModuleCachedReads;
-            IntegerRanges = original.IntegerRanges;
+            ReducedDividends = original.ReducedDividends;
             LocalIntegerRanges = original.LocalIntegerRanges;
         }
 
@@ -683,7 +810,7 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             if (expression != null && _guardedTypes != null && _guardedTypes.TryGetValue(expression, out var guarded))
                 return guarded;
-            return expression != null && _expressionTypes.TryGetValue(expression, out var type)
+            return expression != null && Expressions.TryGetType(expression, out var type)
                 ? type
                 : FlowValueType.Null;
         }
@@ -711,10 +838,7 @@ namespace AuroraScript.Compiler.Backend.Code
 
         public TypeDeclaration GetStructuralType(Expression expression)
         {
-            return expression != null &&
-                _structuralTypes.TryGetValue(expression, out var type)
-                    ? type
-                    : null;
+            return expression == null ? null : _structuralTypes?.GetValueOrDefault(expression);
         }
 
         /// <summary>
@@ -737,24 +861,12 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             if (expression != null && _guardedNativeTypes != null && _guardedNativeTypes.TryGetValue(expression, out var guarded))
                 return guarded;
-            return expression != null &&
-                _nativeObjectTypes.TryGetValue(expression, out var descriptor)
-                    ? descriptor
-                    : null;
+            return expression == null ? null : _nativeObjectTypes?.GetValueOrDefault(expression);
         }
 
         public Type GetClrType(Expression expression)
         {
-            return expression != null && _clrTypes.TryGetValue(expression, out var type)
-                ? type
-                : null;
-        }
-
-        public Type GetLocalClrType(LocalSlotId slot)
-        {
-            return slot.IsValid && (uint)slot.Value < (uint)LocalClrTypes.Length
-                ? LocalClrTypes[slot.Value]
-                : null;
+            return expression == null ? null : _clrTypes?.GetValueOrDefault(expression);
         }
 
         public bool TryGetClrCall(FunctionCallExpression call, out MethodBase method)

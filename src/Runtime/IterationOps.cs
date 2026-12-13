@@ -6,11 +6,11 @@ namespace AuroraScript.Runtime
     internal static class IterationOps
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptEnumerator GetEnumerator(ScriptDatum value) =>
-            ScriptDatum.ToObject(value).GetEnumerator();
+        public static ScriptEnumerator GetEnumerator(ScriptObject value) =>
+            (value ?? ScriptObject.Null).GetEnumerator();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool MoveNext(ScriptEnumerator iterator, out ScriptDatum value) =>
+        public static bool MoveNext(ref ScriptEnumerator iterator, out ScriptDatum value) =>
             iterator.NextValue(out value);
     }
 }

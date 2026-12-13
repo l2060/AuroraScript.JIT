@@ -11,6 +11,19 @@ namespace AuroraScript.LanguageServices.Tests;
 public sealed class TypedDocumentLanguageFeatureTests
 {
     [Fact]
+    public void VariableAnnotationsUseTypeTokensAndAllowUntypedNeighbors()
+    {
+        const string source = "var Number rate = 1.5; func f(v) { const String text = v; var x = rate; }";
+        var service = new AuroraLanguageService(
+            BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        Assert.Empty(service.GetDiagnostics("main.as", source));
+        var result = service.GetSemanticTokens("main.as", source);
+        AssertToken(source, result, "Number", AuroraSemanticTokenTypes.Type);
+        AssertToken(source, result, "String", AuroraSemanticTokenTypes.Type);
+        AssertToken(source, result, "rate", AuroraSemanticTokenTypes.Variable);
+    }
+
+    [Fact]
     public void TypeAssertionsAndTypedParametersUseSemanticTokens()
     {
         const string source =

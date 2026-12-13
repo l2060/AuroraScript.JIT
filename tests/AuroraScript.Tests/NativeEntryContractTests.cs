@@ -11,6 +11,58 @@ namespace AuroraScript.Tests;
 
 public sealed class NativeEntryContractTests
 {
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task DiscardedExceptionsDoNotMaterializeErrors(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            func throwTest() { throw 'first'; }
+            export func swallow() {
+                try { throwTest(); } finally {}
+                var count = 0;
+                try { throwTest(); } catch { count++; } finally { count++; }
+                return count;
+            }
+            export func nested() {
+                try { try { throwTest(); } finally { return 7; } } finally {}
+                return 0;
+            }
+            export func loop() {
+                var count = 0;
+                for (var i = 0; i < 3; i++) {
+                    try { try {} finally { if (i == 0) continue; break; } }
+                    finally { count++; }
+                }
+                return count;
+            }
+            export func observed() {
+                try { throw 'second'; } catch (e) { return e.message; }
+            }
+            """, mode);
+        using var scope = domain;
+        ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "swallow"));
+        ScriptAssert.Equal(7, TestWorkspace.Execute(domain, "nested"));
+        ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "loop"));
+        ScriptAssert.Equal("second", TestWorkspace.Execute(domain, "observed"));
+#if NET9_0_OR_GREATER
+        if (mode == CompilationMode.Persistence)
+        {
+            var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(t => t.GetMethods()).ToArray();
+            var calls = StringOptimizationTests.GetCalls(methods.Single(m => m.Name == "swallow$typed"));
+            Assert.DoesNotContain(calls, m => m.DeclaringType == typeof(ExceptionOps));
+            Assert.Contains(StringOptimizationTests.GetCalls(methods.Single(m => m.Name == "observed$typed")),
+                m => m.DeclaringType == typeof(ExceptionOps) && m.Name == nameof(ExceptionOps.ToScriptError));
+        }
+#endif
+    }
+
     [Fact]
     public async Task SharedLocalFactsKeepShadowedCapturedAndDestructuredSlotsSeparate()
     {

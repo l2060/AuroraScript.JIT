@@ -234,6 +234,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldc_I4_0);
             _il.Emit(_session.ForceModuleDefinitions ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
             _il.Emit(OpCodes.Callvirt, GetModuleDefineMethod(exported));
+            if (writable && declaration.DeclaredType != null)
+                _typed.EmitModuleContract(name, declaration.DeclaredType);
         }
 
         private void EmitEnum(EnumDeclaration enumDeclaration)

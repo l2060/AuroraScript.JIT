@@ -33,7 +33,69 @@ public sealed class ModuleReadOptimizationTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
-    public async Task RepeatedModuleReadsUseOneDynamicLocalWithoutTypeBranches(CompilationMode mode)
+    public async Task CachedPositionFollowsPropertyChangesDuringACall(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        ScriptDatum backing = 4;
+        var writes = 0;
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            var first = 0;
+            var rate = 1;
+            var other = 7;
+            export func run() {
+                rate = 2;
+                REPLACE();
+                rate += 0.5;
+                return [rate, other];
+            }
+            """, mode, configureGlobal: global => global.Define("REPLACE", ScriptDatum.FromBonding(
+                (ScriptContext context, ScriptObject _, Span<ScriptDatum> args, ref ScriptDatum result) =>
+                {
+                    var module = context.Module;
+                    Assert.True(module.DeletePropertyValue("first"));
+                    module.DefineExport("rate", ScriptDatum.FromObject(new BondingAccessor(
+                        (ScriptObject _, ref ScriptDatum value) => value = backing,
+                        (_, _, value) => { writes++; backing = value; })), true, false, true);
+                }), false, false));
+        using var scope = domain;
+        ScriptAssert.Equal(new object[] { 4.5, 7 }, TestWorkspace.Execute(domain, "run"));
+        Assert.Equal(1, writes);
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task NumericInitializerCannotSuppressLaterGetterReads(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            var rate = 1.5;
+            export func read() { return rate + rate; }
+            """, mode);
+        using var scope = domain;
+        ScriptAssert.Equal(3, TestWorkspace.Execute(domain, "read"));
+        Assert.True(domain.Global.TryGetModule("TEST", out var module));
+        var reads = 0;
+        module.DefineInternal("rate", ScriptDatum.FromObject(new BondingGetter(
+            (ScriptObject _, ref ScriptDatum result) => result = ScriptDatum.FromNumber(++reads))), true, false, true);
+        ScriptAssert.Equal(3, TestWorkspace.Execute(domain, "read"));
+        Assert.Equal(2, reads);
+        module.DefineInternal("rate", ScriptDatum.FromString("x"), true, false, true);
+        ScriptAssert.Equal("xx", TestWorkspace.Execute(domain, "read"));
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task RepeatedModuleReadsShareLookupPositionWithoutCachingTheValue(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync(MutationSource, mode);
@@ -55,7 +117,7 @@ public sealed class ModuleReadOptimizationTests
                 Assert.NotEqual(OpCodes.Isinst, opcode);
                 Assert.NotEqual(OpCodes.Castclass, opcode);
             });
-            Assert.Single(calls, call => call.DeclaringType == typeof(ScopeOps) && call.Name == nameof(ScopeOps.GetModule));
+            Assert.Equal(2, calls.Count(call => call.DeclaringType == typeof(ScopeOps) && call.Name == nameof(ScopeOps.GetModule)));
             Assert.Equal(2, calls.Count(call => call.DeclaringType == typeof(ObjectOps) && call.Name == nameof(ObjectOps.GetElementIndex)));
             Assert.DoesNotContain(calls, call => call.DeclaringType == typeof(ScriptArray) && call.Name == "get_Item");
         }
@@ -68,7 +130,7 @@ public sealed class ModuleReadOptimizationTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
-    public async Task ScalarReadRegionsHandleTypeChangesCallsAndBranches(CompilationMode mode)
+    public async Task ScalarReadsHandleTypeChangesCallsAndBranches(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
@@ -76,6 +138,7 @@ public sealed class ModuleReadOptimizationTests
             var value = 3;
             var stable = 7;
             export func sum() { return stable + stable; }
+            export func increment() { return stable + 1; }
             export func replace(next) { value = next; }
             export func read(flag) { if (flag) return value + value; return 0; }
             export func acrossCall() {
@@ -88,6 +151,7 @@ public sealed class ModuleReadOptimizationTests
         using (domain)
         {
             ScriptAssert.Equal(14, TestWorkspace.Execute(domain, "sum"));
+            ScriptAssert.Equal(8, TestWorkspace.Execute(domain, "increment"));
             ScriptAssert.Equal(6, TestWorkspace.Execute(domain, "read", arguments: [ScriptDatum.FromBoolean(true)]));
             ScriptAssert.Equal(new object[] { 6, 20 }, TestWorkspace.Execute(domain, "acrossCall"));
             TestWorkspace.Execute(domain, "replace", arguments: [ScriptDatum.FromString("x")]);
@@ -111,8 +175,12 @@ public sealed class ModuleReadOptimizationTests
             Assert.Equal(5, StringOptimizationTests.GetCalls(method).Count(
                 call => call.DeclaringType == typeof(ScopeOps) && call.Name == nameof(ScopeOps.GetModule)));
             var sumCalls = StringOptimizationTests.GetCalls(methods.Single(method => method.Name == "sum$typed"));
-            Assert.Single(sumCalls, call => call.DeclaringType == typeof(ScopeOps) && call.Name == nameof(ScopeOps.GetModule));
+            Assert.Equal(2, sumCalls.Count(call => call.DeclaringType == typeof(ScopeOps) && call.Name == nameof(ScopeOps.GetModule)));
+            Assert.DoesNotContain(sumCalls, call => call.DeclaringType == typeof(ScriptDatum) && call.Name == "get_Kind");
             Assert.Contains(sumCalls, call => call.DeclaringType == typeof(ValueOps) && call.Name == nameof(ValueOps.Add));
+            var increment = StringOptimizationTests.GetCalls(methods.Single(method => method.Name == "increment$typed"));
+            Assert.Contains(increment, call => call.DeclaringType == typeof(ScriptDatum) && call.Name == "get_Kind");
+            Assert.Contains(increment, call => call.DeclaringType == typeof(ValueOps) && call.Name == nameof(ValueOps.Add));
         }
 #endif
     }

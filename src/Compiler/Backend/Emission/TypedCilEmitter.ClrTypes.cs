@@ -65,7 +65,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     isStatic,
                     write: false);
             }
-            if (_directMode || owner == null || !isStatic && owner.IsValueType || HasSpread(call.Arguments)) return false;
+            if (_directMode || owner == null || !isStatic && owner.IsValueType || call.HasSpread) return false;
             if (name == null && (!isStatic || owner.IsAbstract)) return false;
             if (name != null)
             {

@@ -9,6 +9,9 @@ namespace AuroraScript.Compiler.Backend.Code
 {
     internal sealed class TypedModuleCode
     {
+        [Flags]
+        private enum Work : byte { None = 0, Generic = 1, Direct = 2, Arguments = 4 }
+
         private readonly ModulePlan _module;
         private readonly TypedFunctionCode[] _generic;
         private readonly TypedFunctionCode[] _direct;
@@ -19,8 +22,11 @@ namespace AuroraScript.Compiler.Backend.Code
             TypedFunctionCode[] generic,
             TypedFunctionCode[] direct,
             DirectParameterType[][] directParameters,
-            TypedFunctionCode initializer)
+            TypedFunctionCode initializer,
+            IReadOnlyDictionary<FunctionId, FlowValueType> universalReturns)
         {
+            for (var i = 0; i < generic.Length; i++)
+                generic[i] ??= direct[i].ForDatumEntry(universalReturns[module.Functions[i].Id]);
             _module = module;
             Initializer = initializer;
             _generic = generic;
@@ -47,21 +53,22 @@ namespace AuroraScript.Compiler.Backend.Code
             return (callableReturns ?? CallableReturnPredictions.Build(new[] { module }, hostExports)).GetModuleCode(module);
         }
 
-        internal void ApplyPredictions(CallableReturnPredictions predictions)
+        internal void ApplyPredictions(TypedFunctionCode[] predictions, TypedFunctionCode initializer)
         {
-            predictions.Apply(_module, _generic, _direct, Initializer);
+            if (initializer != null)
+                Initializer.Prediction = initializer.GetPredictionDifferences(Initializer, null);
             for (var i = 0; i < _module.Functions.Count; i++)
             {
                 var function = _module.Functions[i];
-                var parameters = _module.GetContextualParameters(function.Id);
-                if (parameters == null)
-                {
-                    continue;
-                }
-                _generic[function.ModuleIndex]
-                    .ApplyContextualParameterPredictions(parameters);
-                _direct[function.ModuleIndex]?
-                    .ApplyContextualParameterPredictions(parameters);
+                var generic = _generic[i];
+                var direct = ReferenceEquals(_direct[i], generic) ? null : _direct[i];
+                var predicted = predictions?[function.Id.Value];
+                var facts = predicted != null && !ReferenceEquals(predicted, generic)
+                    ? predicted.GetPredictionDifferences(generic, direct)
+                    : new TypedFunctionCode.PredictionFacts(generic.ReturnType, null, null);
+                facts = generic.WithBindingPredictions(facts, _module, Initializer);
+                generic.Prediction = facts;
+                if (direct != null) direct.Prediction = facts;
             }
         }
 
@@ -77,6 +84,7 @@ namespace AuroraScript.Compiler.Backend.Code
             var bindings = callableReturns.Bindings;
             var initializerBinding = callableReturns.GetInitializerBinding(module);
             var returns = new Dictionary<FunctionId, FlowValueType>();
+            var universalReturns = new Dictionary<FunctionId, FlowValueType>(size);
             for (var i = 0; i < module.Functions.Count; i++)
             {
                 var function = module.Functions[i];
@@ -86,21 +94,30 @@ namespace AuroraScript.Compiler.Backend.Code
                 // inference (Number | Dynamic == Dynamic), preventing an otherwise
                 // pure numeric recursive graph from ever reaching the double ABI.
                 if (function.IsDirectCallCandidate) returns[function.Id] = FlowValueType.None;
+                // Native datum entries only check arguments and forward to the
+                // direct body. Its declared return is available before inference.
+                // Captures and scalar lambdas still need the initial generic facts.
+                if (function.IsNativeDeclared && function.IsDirectCallCandidate &&
+                    function.CapturedLocalSlots.Length == 0 && function.DirectLambdaCalls == null)
+                {
+                    var contract = TypeReferenceFacts.GetFlowType(module.Declaration, function.Declaration.ReturnType, hostExports);
+                    if (contract != FlowValueType.None)
+                    {
+                        universalReturns[function.Id] = contract;
+                        continue;
+                    }
+                }
                 generic[function.ModuleIndex] = TypedFunctionBuilder.Analyze(
                     binding,
                     hostExports,
                     directReturnTypes: returns,
                     directParameterTypes: directParameters);
-            }
-            var universalReturns = new Dictionary<FunctionId, FlowValueType>();
-            for (var i = 0; i < module.Functions.Count; i++)
-            {
-                var function = module.Functions[i];
                 universalReturns[function.Id] = generic[function.ModuleIndex].ReturnType;
             }
 
             var capturedCells = callableReturns.GetCapturedCells(module);
-            var upvalueTypes = capturedCells.Analyze(generic, module);
+            var upvalueTypes = new Dictionary<FunctionId, FlowValueType[]>();
+            capturedCells.Update(generic, upvalueTypes, module);
             var initializer = TypedFunctionBuilder.Analyze(
                 initializerBinding, hostExports, directReturnTypes: returns,
                 directParameterTypes: directParameters, universalReturnTypes: universalReturns);
@@ -110,197 +127,136 @@ namespace AuroraScript.Compiler.Backend.Code
                     module,
                     hostExports,
                     bindings,
-                    generic,
                     direct,
                     directParameters,
                     universalReturns,
                     upvalueTypes);
-                return new TypedModuleCode(module, generic, direct, directParameters, initializer);
+                return new TypedModuleCode(module, generic, direct, directParameters, initializer, universalReturns);
             }
 
-            var converged = false;
-            var passLimit = Math.Min(64, Math.Max(6, module.Functions.Count + 2));
-            var evidence = IndexEvidenceSites(module, bindings, initializerBinding);
-            var previousParameters = new DirectParameterType[size][];
-            var proposals = new DirectParameterType[size][];
+            // Return and signature changes flow to callers. Lambda argument evidence
+            // flows in the other direction, even if the caller's return did not change.
+            // The module initializer occupies the last slot and has no direct entry.
             var callers = new List<int>[size];
-            var genericDirty = new bool[size + 1];
-            var directDirty = new bool[size + 1];
+            List<int>[] observers = null;
+            ParameterEvidence[] evidence = null;
+            var queue = new Queue<int>(size + 1);
+            var pending = new Work[size + 1];
+            var proposals = new DirectParameterType[size][];
+
+            void Schedule(int index, Work work)
+            {
+                if (pending[index] == Work.None) queue.Enqueue(index);
+                pending[index] |= work;
+            }
+
             for (var index = 0; index <= size; index++)
             {
                 var binding = index == size ? initializerBinding : bindings[module.Functions[index].Id.Value];
-                genericDirty[index] = binding.HasDirectFunctionReference || binding.HasUpvalueReference;
-                foreach (var name in binding.Names.Values)
+                if (!binding.HasDirectFunctionReference) continue;
+                for (var i = 0; i < binding.Calls.Count; i++)
                 {
-                    if (!name.DirectFunction.IsValid) continue;
-                    var callee = module.GetFunctionIndex(name.DirectFunction);
-                    if (callee >= 0) AddCaller(callee, index);
+                    var call = binding.Calls[i];
+                    if (!binding.TryGetCallee(call, out var id, out _)) continue;
+                    var target = bindings[id.Value];
+                    var callee = target.Function.ModuleIndex;
+                    var dependents = callers[callee] ??= new();
+                    if (dependents.Count == 0 || dependents[^1] != index) dependents.Add(index);
+                    // Spread can use a universal return but gives no positional evidence.
+                    if (call.HasSpread || i < binding.BodyCallStart || target.Parameters?.NeedsEvidence != true) continue;
+                    evidence ??= new ParameterEvidence[size];
+                    observers ??= new List<int>[size + 1];
+                    var observed = evidence[callee] ??= new ParameterEvidence(target);
+                    if (observed.AddSite(index, call)) (observers[index] ??= new()).Add(callee);
                 }
-                if (binding.Function.DirectLambdaCalls is { } lambdaCalls)
-                    foreach (var lambda in lambdaCalls.Values) AddCaller(lambda.ModuleIndex, index);
             }
 
-            void AddCaller(int callee, int index)
+            for (var index = size - 1; index >= 0; index--)
             {
-                var dependents = callers[callee] ??= new();
-                if (dependents.Count == 0 || dependents[^1] != index) dependents.Add(index);
+                var function = module.Functions[index];
+                if (function.IsDirectCallCandidate) Schedule(index, Work.Direct);
+                if (bindings[function.Id.Value].HasUpvalueReference) Schedule(index, Work.Generic);
             }
 
-            for (var pass = 0; pass < passLimit; pass++)
-            {
-                // Read the previous round's parameter contracts even when the callee occurs first.
-                foreach (var observed in evidence) observed?.Refresh(generic, direct, initializer);
-                Array.Copy(directParameters, previousParameters, size);
-                var nextReturns = new Dictionary<FunctionId, FlowValueType>(returns.Count);
-                var changed = false;
+            void InvalidateClosure(FunctionId id) =>
+                Schedule(module.GetFunctionIndex(id), Work.Generic | Work.Direct);
 
-                foreach (var function in module.Functions)
+            // Bound total work for oscillating recursive graphs, not the depth of a call chain.
+            var remaining = 32L * (size + 1);
+            Action<FunctionId> onCellChanged = InvalidateClosure;
+            do
+            {
+                while (queue.TryDequeue(out var index))
                 {
-                    if (!function.IsDirectCallCandidate) continue;
-                    var index = function.ModuleIndex;
-                    var binding = bindings[function.Id.Value];
-                    var proposal = NormalizeParameterTypes(binding, evidence[index], previousParameters, proposals[index]);
-                    var code = direct[index];
-                    if (code == null || directDirty[index] || !ReferenceEquals(proposal, proposals[index]))
+                    if (--remaining < 0) break;
+                    var work = pending[index];
+                    pending[index] = Work.None;
+                    var binding = index == size ? initializerBinding : bindings[module.Functions[index].Id.Value];
+                    var function = binding.Function;
+                    var changed = false;
+                    if (index < size && function.IsDirectCallCandidate && (work & (Work.Direct | Work.Arguments)) != 0)
                     {
+                        var observed = evidence?[index];
+                        observed?.Refresh(generic, direct, initializer);
+                        var proposal = NormalizeParameterTypes(binding, observed, directParameters, proposals[index]);
+                        if ((work & Work.Direct) == 0 && ReferenceEquals(proposal, proposals[index])) continue;
                         proposals[index] = proposal;
+                        var previous = directParameters[index];
                         directParameters[index] = proposal;
-                        code = direct[index] = AnalyzeDirect(binding, hostExports,
-                            directParameters, returns, universalReturns, upvalueTypes);
-                        if (!SameTypes(previousParameters[index], directParameters[index]))
+                        direct[index] = AnalyzeDirect(binding, hostExports, directParameters, returns, universalReturns, upvalueTypes);
+                        var result = direct[index].ReturnType;
+                        changed = !SameTypes(previous, directParameters[index]) || returns[function.Id] != result;
+                        returns[function.Id] = result;
+                    }
+                    if ((work & Work.Generic) != 0 && (index == size || generic[index] != null))
+                    {
+                        var code = TypedFunctionBuilder.Analyze(binding, hostExports,
+                            directReturnTypes: returns, directParameterTypes: directParameters,
+                            universalReturnTypes: universalReturns, upvalueTypes: upvalueTypes);
+                        if (index == size) initializer = code;
+                        else
                         {
-                            InvalidateCallers(index, callers, genericDirty, directDirty);
-                            changed = true;
-                        }
-                        directDirty[index] = false;
-                    }
-                    nextReturns[function.Id] = code.ReturnType;
-                    if (!returns.TryGetValue(function.Id, out var oldReturn) || oldReturn != code.ReturnType)
-                    {
-                        changed = true;
-                    }
-                }
-
-                foreach (var pair in nextReturns)
-                    if (!returns.TryGetValue(pair.Key, out var previous) || previous != pair.Value)
-                        InvalidateCallers(module.GetFunctionIndex(pair.Key), callers, genericDirty, directDirty);
-                returns = nextReturns;
-                var nextUniversalReturns =
-                    new Dictionary<FunctionId, FlowValueType>(universalReturns.Count);
-                for (var i = 0; i < module.Functions.Count; i++)
-                {
-                    var function = module.Functions[i];
-                    if (genericDirty[function.ModuleIndex])
-                    {
-                        generic[function.ModuleIndex] = TypedFunctionBuilder.Analyze(
-                            bindings[function.Id.Value],
-                            hostExports,
-                            directReturnTypes: returns,
-                            directParameterTypes: directParameters,
-                            universalReturnTypes: universalReturns,
-                            upvalueTypes: upvalueTypes);
-                        genericDirty[function.ModuleIndex] = false;
-                    }
-                    var universalReturn = generic[function.ModuleIndex].ReturnType;
-                    nextUniversalReturns[function.Id] = universalReturn;
-                    if (!universalReturns.TryGetValue(function.Id, out var oldUniversal) ||
-                        oldUniversal != universalReturn)
-                    {
-                        changed = true;
-                    }
-                }
-                foreach (var pair in nextUniversalReturns)
-                    if (!universalReturns.TryGetValue(pair.Key, out var previous) || previous != pair.Value)
-                        InvalidateCallers(module.GetFunctionIndex(pair.Key), callers, genericDirty, directDirty);
-                universalReturns = nextUniversalReturns;
-                if (genericDirty[size])
-                {
-                    initializer = TypedFunctionBuilder.Analyze(
-                        initializerBinding, hostExports, directReturnTypes: returns,
-                        directParameterTypes: directParameters, universalReturnTypes: universalReturns);
-                    genericDirty[size] = false;
-                }
-
-                // A closure cell is typed from the declaring function's freshly
-                // rebuilt code, so the fact only reaches the closure body on the
-                // next pass.
-                var nextUpvalueTypes = capturedCells.Analyze(generic, module);
-                if (!CapturedCellTypes.SameTypes(upvalueTypes, nextUpvalueTypes))
-                {
-                    changed = true;
-                    foreach (var pair in nextUpvalueTypes)
-                    {
-                        upvalueTypes.TryGetValue(pair.Key, out var previous);
-                        if (!CapturedCellTypes.SameTypes(previous, pair.Value))
-                        {
-                            var index = module.GetFunctionIndex(pair.Key);
-                            genericDirty[index] = directDirty[index] = true;
+                            generic[index] = code;
+                            changed |= universalReturns[function.Id] != code.ReturnType;
+                            universalReturns[function.Id] = code.ReturnType;
                         }
                     }
-                }
-                upvalueTypes = nextUpvalueTypes;
-
-                if (!changed && pass > 0)
-                {
-                    // A rebuilt caller can change an argument without changing its own return type.
-                    // Check those last observations against the proposals consumed by this pass.
-                    foreach (var function in module.Functions)
-                    {
-                        var index = function.ModuleIndex;
-                        if (evidence[index]?.Refresh(generic, direct, initializer) != true) continue;
-                        var next = NormalizeParameterTypes(bindings[function.Id.Value], evidence[index], directParameters, proposals[index]);
-                        if (!ReferenceEquals(next, proposals[index])) changed = true;
-                    }
-                    if (!changed)
-                    {
-                        converged = true;
-                        break;
-                    }
+                    if (changed && callers[index] is { } dependents)
+                        foreach (var caller in dependents) Schedule(caller, Work.Generic | Work.Direct);
+                    if (observers?[index] is { } targets)
+                        foreach (var target in targets) Schedule(target, Work.Arguments);
                 }
             }
+            while (remaining >= 0 && capturedCells.Update(generic, upvalueTypes, module, onCellChanged));
 
-            if (!converged)
+            if (remaining < 0)
             {
-                // Never let an optimistic bottom value escape into emission. A very
-                // deep or unstable graph may lose native specialization here, but its
-                // generic code remains semantically correct.
-                var conservativeReturns = new Dictionary<FunctionId, FlowValueType>(returns.Count);
-                for (var i = 0; i < module.Functions.Count; i++)
-                {
-                    conservativeReturns[module.Functions[i].Id] = FlowValueType.Dynamic;
-                }
-
-                initializer = TypedFunctionBuilder.Analyze(
-                    initializerBinding, hostExports, directReturnTypes: conservativeReturns,
-                    directParameterTypes: directParameters, universalReturnTypes: universalReturns);
-                for (var i = 0; i < module.Functions.Count; i++)
+                // An unstable signature cannot justify a conversion, including in a caller.
+                // Discard all inferred contracts and keep only the declared boundaries.
+                for (var i = 0; i < size; i++)
                 {
                     var function = module.Functions[i];
-                    direct[function.ModuleIndex] = function.IsDirectCallCandidate ? TypedFunctionBuilder.Analyze(
-                        bindings[function.Id.Value],
-                        hostExports,
-                        directParameters[function.ModuleIndex],
-                        conservativeReturns,
-                        directParameters,
-                        universalReturns,
-                        upvalueTypes) : null;
-                    generic[function.ModuleIndex] = TypedFunctionBuilder.Analyze(
-                        bindings[function.Id.Value],
-                        hostExports,
-                        directReturnTypes: conservativeReturns,
-                        directParameterTypes: directParameters,
-                        universalReturnTypes: universalReturns,
-                        upvalueTypes: upvalueTypes);
+                    if (!function.IsDirectCallCandidate) continue;
+                    var binding = bindings[function.Id.Value];
+                    var parameters = new DirectParameterType[function.ParameterCount];
+                    for (var j = 0; j < parameters.Length; j++)
+                    {
+                        var type = binding.Parameters.DeclaredType(j);
+                        parameters[j] = new DirectParameterType(type == FlowValueType.None ? FlowValueType.Dynamic : type);
+                    }
+                    directParameters[i] = parameters;
+                }
+                initializer = TypedFunctionBuilder.Analyze(initializerBinding, hostExports);
+                for (var i = 0; i < size; i++)
+                {
+                    var binding = bindings[module.Functions[i].Id.Value];
+                    generic[i] = TypedFunctionBuilder.Analyze(binding, hostExports);
+                    if (binding.Function.IsDirectCallCandidate)
+                        direct[i] = TypedFunctionBuilder.Analyze(binding, hostExports, directParameters[i]);
                 }
             }
 
-            return new TypedModuleCode(module, generic, direct, directParameters, initializer);
-        }
-
-        private static void InvalidateCallers(int callee, List<int>[] callers, bool[] genericDirty, bool[] directDirty)
-        {
-            if (callers[callee] == null) return;
-            foreach (var caller in callers[callee]) genericDirty[caller] = directDirty[caller] = true;
+            return new TypedModuleCode(module, generic, direct, directParameters, initializer, universalReturns);
         }
 
         private static bool CanAnalyzeIndependently(
@@ -323,7 +279,6 @@ namespace AuroraScript.Compiler.Backend.Code
             ModulePlan module,
             HostExportCatalog hostExports,
             TypedFunctionBuilder.FunctionBinding[] bindings,
-            TypedFunctionCode[] generic,
             TypedFunctionCode[] direct,
             DirectParameterType[][] directParameters,
             IReadOnlyDictionary<FunctionId, FlowValueType> universalReturns,
@@ -380,27 +335,6 @@ namespace AuroraScript.Compiler.Backend.Code
         public DirectParameterType[] GetDirectParameters(FunctionId function) =>
             _module.GetFunctionIndex(function) is var index && index >= 0 ? _directParameters[index] : null;
 
-        private static ParameterEvidence[] IndexEvidenceSites(ModulePlan module,
-            TypedFunctionBuilder.FunctionBinding[] bindings, TypedFunctionBuilder.FunctionBinding initializer)
-        {
-            var result = new ParameterEvidence[module.Functions.Count];
-            for (var caller = 0; caller <= module.Functions.Count; caller++)
-            {
-                var binding = caller == module.Functions.Count ? initializer : bindings[module.Functions[caller].Id.Value];
-                if (!binding.HasDirectFunctionReference) continue;
-                for (var i = binding.BodyCallStart; i < binding.Calls.Count; i++)
-                {
-                    var call = binding.Calls[i];
-                    if (!binding.TryGetDirectCallee(call, out var id, out _)) continue;
-                    var callee = bindings[id.Value];
-                    if (callee.Parameters?.NeedsEvidence != true) continue;
-                    var observed = result[callee.Function.ModuleIndex] ??= new ParameterEvidence(callee);
-                    observed.AddSite(caller, call);
-                }
-            }
-            return result;
-        }
-
         private static DirectParameterType[] NormalizeParameterTypes(
             TypedFunctionBuilder.FunctionBinding binding, ParameterEvidence observed,
             DirectParameterType[][] previousParameters, DirectParameterType[] previousProposal = null)
@@ -428,18 +362,21 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 return function.CallableType == null &&
                     checkedType == FlowValueType.Number &&
-                    demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift
+                    demand == NativeCoercionKind.Int32Bitwise
                         ? DirectParameterType.FromCoercion(demand)
                         : new DirectParameterType(checkedType);
             }
             if (function.CallableType != null) return new DirectParameterType(FlowValueType.Dynamic);
+            // The datum shell must accept unseen values. A sampled argument cannot
+            // justify a native ABI, especially for bitwise operators with null,
+            // non-number or exact 64-bit semantics.
+            if (function.IsNativeDeclared)
+                return demand is NativeCoercionKind.ArithmeticNumber or NativeCoercionKind.Boolean
+                    ? DirectParameterType.FromCoercion(demand)
+                    : new DirectParameterType(FlowValueType.Dynamic);
             var type = observed != null
                 ? observed.Types[parameterIndex]
                 : FlowValueType.None;
-            // A native declaration exposes its datum shell to unobserved callers.
-            // Call-site samples cannot turn an unannotated parameter into a contract.
-            if (function.IsNativeDeclared && demand == NativeCoercionKind.None)
-                type = FlowValueType.Dynamic;
             var sawNonNative = observed != null &&
                 observed.SawNonNative[parameterIndex];
             var exact = new DirectParameterType(type);
@@ -449,7 +386,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 return DirectParameterType.FromCoercion(demand);
             }
             if (FlowValueTypeFacts.IsNumberCompatible(type) &&
-                demand is NativeCoercionKind.Int32Bitwise or NativeCoercionKind.Int32Shift)
+                demand == NativeCoercionKind.Int32Bitwise)
             {
                 return DirectParameterType.FromCoercion(demand);
             }
@@ -491,14 +428,7 @@ namespace AuroraScript.Compiler.Backend.Code
         private sealed class ParameterEvidence
         {
             private readonly DirectParameterInference _parameters;
-            private readonly List<CallerSites> _callers = new();
-
-            private sealed class CallerSites(int index)
-            {
-                public readonly int Index = index;
-                public readonly List<FunctionCallExpression> Calls = new();
-                public TypedFunctionCode Generic, Direct;
-            }
+            private readonly List<(int Caller, FunctionCallExpression Call)> _sites = new();
 
             public ParameterEvidence(TypedFunctionBuilder.FunctionBinding binding)
             {
@@ -513,38 +443,28 @@ namespace AuroraScript.Compiler.Backend.Code
             public bool[] NativeConflict { get; }
             public bool[] SawNonNative { get; }
 
-            public void AddSite(int caller, FunctionCallExpression call)
+            public bool AddSite(int caller, FunctionCallExpression call)
             {
-                if (_callers.Count == 0 || _callers[^1].Index != caller)
-                    _callers.Add(new CallerSites(caller));
-                _callers[^1].Calls.Add(call);
+                var first = _sites.Count == 0 || _sites[^1].Caller != caller;
+                _sites.Add((caller, call));
+                return first;
             }
 
-            public bool Refresh(TypedFunctionCode[] generic, TypedFunctionCode[] direct, TypedFunctionCode initializer)
+            public void Refresh(TypedFunctionCode[] generic, TypedFunctionCode[] direct, TypedFunctionCode initializer)
             {
-                var changed = false;
-                foreach (var caller in _callers)
-                {
-                    var isInitializer = caller.Index == generic.Length;
-                    var genericCode = isInitializer ? initializer : generic[caller.Index];
-                    var directCode = isInitializer ? null : direct[caller.Index];
-                    changed |= !ReferenceEquals(caller.Generic, genericCode) || !ReferenceEquals(caller.Direct, directCode);
-                    caller.Generic = genericCode;
-                    caller.Direct = directCode;
-                }
-                if (!changed) return false;
-
-                // Replace all evidence for this callee, preserving caller and generic/direct order.
                 Array.Clear(Types);
                 Array.Clear(NativeConflict);
                 Array.Clear(SawNonNative);
-                foreach (var caller in _callers)
+                foreach (var (caller, call) in _sites)
                 {
-                    foreach (var call in caller.Calls) AddEvidence(call, caller.Generic);
-                    if (caller.Direct != null && !ReferenceEquals(caller.Direct, caller.Generic))
-                        foreach (var call in caller.Calls) AddEvidence(call, caller.Direct);
+                    if (caller == generic.Length) AddEvidence(call, initializer);
+                    else
+                    {
+                        if (generic[caller] != null) AddEvidence(call, generic[caller]);
+                        if (direct[caller] is { } entry && !ReferenceEquals(entry, generic[caller]))
+                            AddEvidence(call, entry);
+                    }
                 }
-                return true;
             }
 
             private void AddEvidence(FunctionCallExpression call, TypedFunctionCode code)

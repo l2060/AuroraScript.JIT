@@ -485,6 +485,14 @@ public sealed class IntegerRangeOptimizationTests
                 }
                 return shift;
             }
+            export native func unitReset(int32 count) Number {
+                var shift = 1;
+                for (var i = 0; i < count; i++) {
+                    shift++;
+                    if (shift == 5) shift = 1;
+                }
+                return shift;
+            }
             export native func missedReset() Number {
                 var value = 2147483640;
                 for (var i = 0; i < 2; i++) {
@@ -505,15 +513,22 @@ public sealed class IntegerRangeOptimizationTests
             """, mode);
         using var scope = domain;
         foreach (var count in new[] { 0, 1, 3, 4, 5, 1001 })
+        {
             ScriptAssert.Equal(count % 4 * 8, TestWorkspace.Execute(domain, "reset", arguments: [ScriptDatum.FromNumber(count)]));
+            ScriptAssert.Equal(count % 4 + 1, TestWorkspace.Execute(domain, "unitReset", arguments: [ScriptDatum.FromNumber(count)]));
+        }
         ScriptAssert.Equal(2147483656D, TestWorkspace.Execute(domain, "missedReset"));
         ScriptAssert.Equal(2147483648D, TestWorkspace.Execute(domain, "interruptedReset"));
 #if NET9_0_OR_GREATER
         if (mode == CompilationMode.Persistence)
         {
-            var method = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
-                .GetTypes().SelectMany(type => type.GetMethods()).Single(method => method.Name == "reset$native");
-            Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, local => local.LocalType == typeof(double));
+            var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(type => type.GetMethods());
+            foreach (var name in new[] { "reset$native", "unitReset$native" })
+            {
+                var method = methods.Single(method => method.Name == name);
+                Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, local => local.LocalType == typeof(double));
+            }
         }
 #endif
     }

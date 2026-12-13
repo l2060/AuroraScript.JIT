@@ -21,17 +21,11 @@ namespace AuroraScript.Compiler.Backend.Code
         private readonly Dictionary<ModulePlan, TypedFunctionBuilder.FunctionBinding> _initializers = new();
         private readonly Dictionary<ModulePlan, CapturedCellTypes> _capturedCells = new();
         private readonly Dictionary<ModulePlan, TypedModuleCode> _moduleCodes = new();
-        private readonly TypedFunctionCode.PredictionFacts?[] _predictions;
-        private readonly Dictionary<ModulePlan, TypedFunctionCode.PredictionFacts> _initializerPredictions = new();
-        private readonly Dictionary<FunctionDeclaration, FunctionPlan> _declarations =
-            new(ReferenceEqualityComparer.Instance);
-        private readonly Dictionary<SymbolId, AstNode> _symbols = new();
         private readonly Dictionary<Expression, FunctionPlan> _resolvedCallables = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<AstNode> _resolveVisited = new(ReferenceEqualityComparer.Instance);
-        private readonly FunctionPlan[] _functions;
         private readonly List<int>[] _dependents;
         private readonly bool[] _requiresPrediction;
-        private readonly Dictionary<ModulePlan, bool> _initializerRequiresPrediction = new();
+        private readonly HashSet<ModulePlan> _predictedInitializers = new();
         private CallableReturnPrediction[] _returns;
 
         internal TypedFunctionBuilder.FunctionBinding[] Bindings => _bindings;
@@ -45,38 +39,19 @@ namespace AuroraScript.Compiler.Backend.Code
             foreach (var module in modules)
                 foreach (var function in module.Functions) maxId = Math.Max(maxId, function.Id.Value);
             _bindings = new TypedFunctionBuilder.FunctionBinding[maxId + 1];
-            _predictions = new TypedFunctionCode.PredictionFacts?[maxId + 1];
-            _returns = new CallableReturnPrediction[maxId + 1];
             foreach (var module in modules)
             {
                 _initializers[module] = TypedFunctionBuilder.BindModule(module, _bindings);
                 _capturedCells[module] = new CapturedCellTypes(module, _bindings);
-                foreach (var function in module.Functions)
-                {
-                    _declarations[function.Declaration] = function;
-                    if (function.IsModuleFunction && module.TryGetSymbol(function.Name, out var symbol))
-                        _symbols[symbol] = function.Declaration;
-                }
-                foreach (var statement in module.Declaration.Statements)
-                    if (statement is VariableDeclaration variable && variable.Name != null &&
-                        module.TryGetSymbol(variable.Name.Value, out var symbol))
-                        _symbols[symbol] = variable;
             }
 
-            _functions = new FunctionPlan[maxId + 1];
             _dependents = new List<int>[maxId + 1];
             _requiresPrediction = new bool[maxId + 1];
-            for (var i = 0; i < modules.Count; i++)
-            {
-                var module = modules[i];
-                for (var functionIndex = 0; functionIndex < module.Functions.Count; functionIndex++)
-                {
-                    var function = module.Functions[functionIndex];
-                    _functions[function.Id.Value] = function;
-                }
-            }
-
-            BuildDependencies(modules);
+            for (var i = 0; i < _bindings.Length; i++)
+                if (_bindings[i] is { } binding)
+                    _requiresPrediction[i] = IndexDependencies(binding, i);
+            foreach (var module in modules)
+                if (IndexDependencies(_initializers[module], -1)) _predictedInitializers.Add(module);
         }
 
         public static CallableReturnPredictions Build(IReadOnlyList<ModulePlan> modules, HostExportCatalog hostExports)
@@ -84,150 +59,71 @@ namespace AuroraScript.Compiler.Backend.Code
             var analysis = new CallableReturnPredictions(modules);
             foreach (var module in modules)
                 analysis._moduleCodes[module] = TypedModuleCode.Analyze(module, hostExports, analysis);
-            var predictions = new TypedFunctionCode[analysis._predictions.Length];
-            var upvalues = new Dictionary<FunctionId, FlowValueType[]>();
-            var queue = new Queue<int>();
-            var queued = new bool[analysis._functions.Length];
-            var iterations = new byte[analysis._functions.Length];
-
-            // Seed the lattice with the already computed generic code. Recursive
-            // functions deliberately keep the bottom value until the worklist
-            // analyzes them, preserving the old recursive inference behavior.
-            for (var i = 0; i < analysis._functions.Length; i++)
+            // Direct calls already have proven summaries. Build a speculative graph only
+            // when a callable crossed a dynamic boundary or a closure reads a cell.
+            TypedFunctionCode[] predictions = null;
+            if (analysis._predictedInitializers.Count != 0 || analysis._requiresPrediction.AsSpan().Contains(true))
             {
-                var function = analysis._functions[i];
-                if (function == null)
-                {
-                    continue;
-                }
-
-                var binding = analysis._bindings[i];
-                var generic = analysis._moduleCodes[binding.Module].GetGeneric(function.Id);
-                predictions[i] = generic;
-                if (!analysis._requiresPrediction[i])
-                {
-                    analysis._returns[i] = analysis.CreateSummary(binding, generic, hostExports);
-                }
-                else
-                {
-                    analysis.Enqueue(i, queue, queued);
-                }
+                predictions = analysis.Predict(hostExports);
+                if (predictions == null) return analysis;
             }
-
-            var converged = analysis.DrainWorklist(
-                hostExports,
-                predictions,
-                upvalues,
-                queue,
-                queued,
-                iterations);
-
-            while (converged)
+            foreach (var module in modules)
             {
-                foreach (var module in modules)
+                TypedFunctionCode initializer = null;
+                if (analysis._predictedInitializers.Contains(module))
                 {
-                    analysis._capturedCells[module].Update(
-                        predictions,
-                        upvalues,
-                        onChanged: functionId => analysis.Enqueue(functionId.Value, queue, queued));
+                    var binding = analysis._initializers[module];
+                    initializer = TypedFunctionBuilder.Analyze(binding, hostExports,
+                        callableReturnPrediction: target => analysis.GetReturn(binding, target));
                 }
-
-                if (queue.Count == 0)
-                {
-                    break;
-                }
-
-                converged = analysis.DrainWorklist(
-                    hostExports,
-                    predictions,
-                    upvalues,
-                    queue,
-                    queued,
-                    iterations);
+                analysis._moduleCodes[module].ApplyPredictions(predictions, initializer);
             }
-
-            // An unstable graph has no usable prediction. The original proven
-            // analysis and all of its normal dynamic fallbacks remain intact.
-            if (!converged)
-            {
-                return analysis;
-            }
-            for (var i = 0; i < analysis._functions.Length; i++)
-            {
-                var function = analysis._functions[i];
-                if (function == null)
-                {
-                    continue;
-                }
-
-                analysis._predictions[i] = analysis._requiresPrediction[i]
-                    ? predictions[i].GetPredictionFacts()
-                    : new TypedFunctionCode.PredictionFacts(predictions[i].ReturnType, null, null);
-            }
-            foreach (var pair in analysis._initializers)
-                if (analysis._initializerRequiresPrediction[pair.Key])
-                    analysis._initializerPredictions[pair.Key] = TypedFunctionBuilder.Analyze(pair.Value, hostExports,
-                        callableReturnPrediction: target => analysis.GetReturn(pair.Value, target)).GetPredictionFacts();
-            foreach (var code in analysis._moduleCodes.Values) code.ApplyPredictions(analysis);
             return analysis;
         }
 
-        private void BuildDependencies(IReadOnlyList<ModulePlan> modules)
+        private TypedFunctionCode[] Predict(HostExportCatalog hostExports)
         {
-            for (var i = 0; i < _functions.Length; i++)
+            var predictions = new TypedFunctionCode[_bindings.Length];
+            _returns = new CallableReturnPrediction[_bindings.Length];
+            var upvalues = new Dictionary<FunctionId, FlowValueType[]>();
+            var queue = new Queue<int>();
+            var queued = new bool[_bindings.Length];
+            var iterations = new byte[_bindings.Length];
+            for (var i = 0; i < _bindings.Length; i++)
             {
-                var function = _functions[i];
-                if (function == null)
-                {
-                    continue;
-                }
-
-                var binding = _bindings[i];
-                var requiresPrediction = binding.HasUpvalueReference;
-                for (var callIndex = 0; callIndex < binding.Calls.Count; callIndex++)
-                {
-                    var call = binding.Calls[callIndex];
-                    var target = ResolveCallable(binding, call.Target);
-                    if (target == null || !NeedsCallablePrediction(binding, call.Target))
-                    {
-                        continue;
-                    }
-
-                    requiresPrediction = true;
-                    var dependents = _dependents[target.Id.Value] ??= new List<int>();
-                    if (dependents.Count == 0 || dependents[^1] != i)
-                    {
-                        dependents.Add(i);
-                    }
-                }
-
-                _requiresPrediction[i] = requiresPrediction;
+                if (_bindings[i] is not { } binding) continue;
+                var generic = _moduleCodes[binding.Module].GetGeneric(binding.Function.Id);
+                predictions[i] = generic;
+                if (_requiresPrediction[i]) Enqueue(i, queue, queued);
+                else _returns[i] = CreateSummary(binding, generic, hostExports);
             }
 
-            for (var i = 0; i < modules.Count; i++)
+            Action<FunctionId> enqueue = id => Enqueue(id.Value, queue, queued);
+            do
             {
-                var module = modules[i];
-                _initializerRequiresPrediction[module] = RequiresPrediction(_initializers[module]);
+                // Discard all speculative results if the graph does not stabilize.
+                if (!DrainWorklist(hostExports, predictions, upvalues, queue, queued, iterations)) return null;
+                foreach (var cells in _capturedCells.Values)
+                    cells.Update(predictions, upvalues, onChanged: enqueue);
             }
+            while (queue.Count > 0);
+            return predictions;
         }
 
-        private bool RequiresPrediction(TypedFunctionBuilder.FunctionBinding binding)
+        private bool IndexDependencies(TypedFunctionBuilder.FunctionBinding binding, int caller)
         {
-            if (binding.HasUpvalueReference)
+            var required = binding.HasUpvalueReference;
+            for (var i = 0; i < binding.Calls.Count; i++)
             {
-                return true;
+                var expression = binding.Calls[i].Target;
+                if (!NeedsCallablePrediction(binding, expression) || ResolveCallable(binding, expression) is not { } target)
+                    continue;
+                if (caller < 0) return true;
+                required = true;
+                var dependents = _dependents[target.Id.Value] ??= new();
+                if (dependents.Count == 0 || dependents[^1] != caller) dependents.Add(caller);
             }
-
-            foreach (var call in binding.Calls)
-            {
-                if (ResolveCallable(binding, call.Target) != null &&
-                    NeedsCallablePrediction(binding, call.Target))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return required;
         }
 
         private static bool NeedsCallablePrediction(
@@ -316,26 +212,6 @@ namespace AuroraScript.Compiler.Backend.Code
             return new CallableReturnPrediction(returnType, native, structural);
         }
 
-        public void Apply(ModulePlan module, TypedFunctionCode[] generic,
-            TypedFunctionCode[] direct, TypedFunctionCode initializer)
-        {
-            foreach (var function in module.Functions)
-            {
-                if (_predictions[function.Id.Value] is not { } prediction) continue;
-                prediction = prediction.KeepDifferences(generic[function.ModuleIndex], direct[function.ModuleIndex]);
-                _predictions[function.Id.Value] = prediction;
-                generic[function.ModuleIndex].Prediction = prediction;
-                if (direct[function.ModuleIndex] != null)
-                    direct[function.ModuleIndex].Prediction = prediction;
-            }
-            if (_initializerPredictions.TryGetValue(module, out var initializerPrediction))
-            {
-                initializerPrediction = initializerPrediction.KeepDifferences(initializer, null);
-                _initializerPredictions[module] = initializerPrediction;
-                initializer.Prediction = initializerPrediction;
-            }
-        }
-
         private CallableReturnPrediction? GetReturn(TypedFunctionBuilder.FunctionBinding binding, Expression target)
         {
             var function = ResolveCallable(binding, target);
@@ -380,7 +256,7 @@ namespace AuroraScript.Compiler.Backend.Code
             switch (node)
             {
                 case FunctionDeclaration function:
-                    return _declarations.TryGetValue(function, out var plan) ? plan : null;
+                    return binding.Module.TryGetFunction(function, out var plan) ? plan : null;
                 case LambdaExpression lambda:
                     return Resolve(binding, lambda.Function, visited);
                 case GroupExpression group when group.Expressions.Count > 0:
@@ -390,21 +266,11 @@ namespace AuroraScript.Compiler.Backend.Code
                 case NameExpression name when binding.Names.TryGetValue(name, out var value):
                     if (value.IsLocal)
                         return Resolve(binding, binding.Function.LocalSlots[value.Local.Value].Declaration, visited);
-                    if (value.Upvalue.IsValid)
-                    {
-                        var cell = binding.Function.UpvalueSlots[value.Upvalue.Value];
-                        while ((uint)cell.SourceFunction.Value < (uint)_bindings.Length &&
-                            _bindings[cell.SourceFunction.Value] is { } ownerBinding)
-                        {
-                            var owner = ownerBinding.Function;
-                            if (!cell.IsInherited)
-                                return Resolve(ownerBinding,
-                                    owner.LocalSlots[cell.SourceLocal.Value].Declaration, visited);
-                            cell = owner.UpvalueSlots[cell.SourceUpvalue.Value];
-                        }
-                    }
-                    if (value.ModuleSymbol.IsValid && _symbols.TryGetValue(value.ModuleSymbol, out var declaration))
-                        return Resolve(_initializers[binding.Module], declaration, visited);
+                    if (value.Upvalue.IsValid && CapturedCellTypes.TryResolveRoot(
+                        binding.Function.UpvalueSlots[value.Upvalue.Value], _bindings, out var parent, out var local))
+                        return Resolve(parent, parent.Function.LocalSlots[local.Value].Declaration, visited);
+                    if (value.ModuleSymbol.IsValid)
+                        return Resolve(_initializers[binding.Module], binding.Module.Symbols[value.ModuleSymbol].Declaration, visited);
                     return null;
                 case GetPropertyExpression { Object: NameExpression ownerName, Property: NameExpression member }
                     when binding.Names.TryGetValue(ownerName, out var ownerBinding) &&

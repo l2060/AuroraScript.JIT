@@ -417,12 +417,10 @@ namespace AuroraScript.Compiler.Backend
         public bool CallableObjectArgumentsAllowNull { get; }
         internal HostExportDescriptor NextOverload { get; set; }
 
-        public Type GetScriptParameterType(int index)
-        {
-            var prefix = (TakesContext ? 1 : 0) +
-                (TakesThisObject ? 1 : 0);
-            return _parameters[prefix + index].ParameterType;
-        }
+        internal ParameterInfo GetScriptParameter(int index) =>
+            _parameters[(TakesContext ? 1 : 0) + (TakesThisObject ? 1 : 0) + index];
+
+        public Type GetScriptParameterType(int index) => GetScriptParameter(index).ParameterType;
 
         private static int CountRequiredScriptParameters(
             ParameterInfo[] parameters,

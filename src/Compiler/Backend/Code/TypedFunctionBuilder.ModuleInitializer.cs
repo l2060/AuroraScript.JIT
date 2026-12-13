@@ -20,11 +20,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 HostNativeObjectDescriptor NativeType, bool IsConst, long Epoch,
                 VariableDeclaration CacheDeclaration = null);
 
-            private bool TryGetModuleValue(NameExpression name, out ModuleValue value)
+            private bool TryGetModuleValue(in BoundName binding, out ModuleValue value)
             {
                 value = default;
-                if (_moduleValues == null || !_names.TryGetValue(name, out var binding) ||
-                    !binding.ModuleSymbol.IsValid || !_moduleValues.TryGetValue(binding.ModuleSymbol, out value))
+                if (_moduleValues == null || !binding.ModuleSymbol.IsValid || !_moduleValues.TryGetValue(binding.ModuleSymbol, out value))
                     return false;
                 if (value.Epoch == _moduleValueEpoch) return true;
                 if (!value.IsConst) return false;
@@ -32,30 +31,20 @@ namespace AuroraScript.Compiler.Backend.Code
                 return true;
             }
 
-            private void RecordModuleVariable(VariableDeclaration variable)
+            private void RecordModuleVariable(VariableDeclaration variable, FlowValueType type, LocalShape shape)
             {
-                if (variable.IsDeclare) return;
-                var type = variable.Initializer == null ? FlowValueType.Null : _expressionTypes[variable.Initializer];
-                if (variable.Name == null || !_module.TryGetSymbol(variable.Name.Value, out var symbol)) return;
-                TypeDeclaration structural = null;
-                HostNativeObjectDescriptor native = null;
-                if (variable.Initializer != null)
-                {
-                    _structuralTypes.TryGetValue(variable.Initializer, out structural);
-                    _nativeObjectTypes.TryGetValue(variable.Initializer, out native);
-                }
+                if (variable.IsDeclare || variable.Name == null ||
+                    !_module.TryGetSymbol(variable.Name.Value, out var symbol)) return;
                 _moduleValues ??= new Dictionary<SymbolId, ModuleValue>();
-                _moduleValues[symbol] = new ModuleValue(type, structural, native, variable.IsConst, _moduleValueEpoch, variable);
+                _moduleValues[symbol] = new ModuleValue(type, shape.Structural, shape.Native, variable.IsConst, _moduleValueEpoch, variable);
             }
 
-            private void WriteModuleTarget(Expression target, FlowValueType type,
+            private void WriteModuleTarget(in BoundName binding, FlowValueType type,
                 TypeDeclaration structural, HostNativeObjectDescriptor native)
             {
-                if (!_function.IsModuleInitializer || target is not NameExpression name ||
-                    !_names.TryGetValue(name, out var binding) || !binding.ModuleSymbol.IsValid) return;
                 _moduleValues ??= new Dictionary<SymbolId, ModuleValue>();
                 // A write may sit behind a short-circuit operator. Retain both outcomes.
-                if (!TryGetModuleValue(name, out var previous))
+                if (!TryGetModuleValue(binding, out var previous))
                     previous = new ModuleValue(FlowValueType.Dynamic, null, null, false, _moduleValueEpoch);
                 _moduleValues[binding.ModuleSymbol] = new ModuleValue(
                     FlowValueTypeFacts.Merge(previous.Type, type),
@@ -83,7 +72,7 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private bool IsModulePrimitive(Expression expression)
             {
-                return _expressionTypes.TryGetValue(expression, out var type) && OperationEffects.IsPrimitive(type);
+                return _expressions.TryGetType(expression, out var type) && OperationEffects.IsPrimitive(type);
             }
 
             private bool ModuleExpressionMayInvoke(Expression expression)
@@ -108,7 +97,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         {
                             GetElementExpression element => !IsNonInvokingIndex(element.Object, element.Index),
                             NameExpression name => !(_names.TryGetValue(name, out var targetBinding) &&
-                                (targetBinding.IsLocal || TryGetModuleValue(name, out _))),
+                                (targetBinding.IsLocal || TryGetModuleValue(targetBinding, out _))),
                             _ => true
                         };
                     return unary.Operator != Operator.TypeOf && !IsModulePrimitive(unary.Expression);
@@ -122,7 +111,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     return expression is not (LiteralExpression or NameExpression or GroupExpression or
                         AssignmentExpression or ArrayLiteralExpression or MapExpression or
                         MapKeyValueExpression or LambdaExpression);
-                if (_nativeObjectTypes.TryGetValue(property.Object, out var receiver) &&
+                if (_nativeObjectTypes?.TryGetValue(property.Object, out var receiver) == true &&
                     TryGetStaticPropertyName(property.Property, out var propertyName) &&
                     receiver.TryGetField(propertyName, out _)) return false;
                 // Resolving a generated export member does not execute a script getter.
@@ -137,9 +126,9 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private bool IsNonInvokingIndex(Expression receiver, Expression index)
             {
-                _expressionTypes.TryGetValue(index, out var indexType);
-                _expressionTypes.TryGetValue(receiver, out var receiverType);
-                _nativeObjectTypes.TryGetValue(receiver, out var native);
+                _expressions.TryGetType(index, out var indexType);
+                _expressions.TryGetType(receiver, out var receiverType);
+                var native = _nativeObjectTypes?.GetValueOrDefault(receiver);
                 return OperationEffects.IsIntrinsicIndex(receiverType, native, indexType);
             }
         }

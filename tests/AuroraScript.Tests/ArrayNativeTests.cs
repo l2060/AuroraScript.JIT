@@ -40,6 +40,50 @@ public sealed class ArrayNativeTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
+    public async Task CheckedArrayAliasesPreserveIdentityAndDynamicElements(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            const _testCases = [];
+            export func main() {
+                const cases = _testCases as Array;
+                cases.push({ name: 'first', method: () => 7 });
+                cases.push({ name: 'second', method: () => 'ok' });
+                var results = [];
+                for (var item in cases) results.push(item.name, item.method());
+                return [_testCases.length, results];
+            }
+            export func assertArray(value) { return value as Array; }
+            export native func count(Array items) Number {
+                var total = 0;
+                for (var item in items) total++;
+                return total;
+            }
+            """, mode);
+        using var scope = domain;
+        ScriptAssert.Equal(new object[] { 2, new object[] { "first", 7, "second", "ok" } },
+            TestWorkspace.Execute(domain, "main"));
+        ScriptAssert.Equal(null, TestWorkspace.Execute(domain, "assertArray", arguments: [ScriptDatum.Null]));
+        Assert.ThrowsAny<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "assertArray", arguments: [42]));
+        ScriptAssert.Equal(0, TestWorkspace.Execute(domain, "count", arguments: [ScriptDatum.Null]));
+#if NET9_0_OR_GREATER
+        if (mode == CompilationMode.Persistence)
+        {
+            var method = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(t => t.GetMethods()).Single(m => m.Name == "count$native");
+            Assert.DoesNotContain(StringOptimizationTests.GetCalls(method), call => call.DeclaringType == typeof(ScriptDatum) &&
+                call.Name is nameof(ScriptDatum.FromObject) or nameof(ScriptDatum.ToObject));
+        }
+#endif
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
     public async Task NativeArrayPathsPreserveCapacityOverridesEvaluationAndAbi(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();

@@ -26,8 +26,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 local = capture.SourceLocal;
                 upvalue = capture.SourceUpvalue;
             }
-            return local.IsValid && function.LocalSlots[local.Value].Declaration is ParameterDeclaration parameter
-                ? parameter.DeclaredType : null;
+            if (binding.ModuleSymbol.IsValid)
+                return (module.Symbols[binding.ModuleSymbol].Declaration as VariableDeclaration)?.DeclaredType;
+            return local.IsValid ? (function.LocalSlots[local.Value].Declaration as VariableDeclaration)?.DeclaredType : null;
         }
 
         public static TypeReference GetFieldContract(ModulePlan module, FunctionPlan function,
@@ -35,7 +36,8 @@ namespace AuroraScript.Compiler.Backend.Code
             Expression owner, string fieldName)
         {
             while (owner is GroupExpression { Expressions.Count: 1 } group) owner = group.Expression;
-            if (!shapes.TryGetValue(owner, out var shape) && owner is NameExpression name && names.TryGetValue(name, out var binding))
+            var shape = shapes?.GetValueOrDefault(owner);
+            if (shape == null && owner is NameExpression name && names.TryGetValue(name, out var binding))
                 TryGetCustomType(module.Declaration, GetBindingContract(module, function, binding), out shape);
             if (shape == null) return null;
             foreach (var field in shape.Fields)

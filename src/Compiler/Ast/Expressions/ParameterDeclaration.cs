@@ -18,11 +18,6 @@ namespace AuroraScript.Compiler.Ast.Expressions
 
         public Byte Index { get; set; }
 
-        /// <summary>
-        /// Optional source-level type contract at the function boundary.
-        /// </summary>
-        public TypeReference DeclaredType { get; set; }
-
         public string CheckedTypeName => DeclaredType?.Name;
 
         public Token CheckedTypeToken => DeclaredType?.Token;

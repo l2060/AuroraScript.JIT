@@ -20,10 +20,13 @@ namespace AuroraScript.Compiler.Ast.Expressions
         public IReadOnlyList<Expression> Arguments => _arguments ?? (IReadOnlyList<Expression>)Array.Empty<Expression>();
 
 
+        public bool HasSpread { get; private set; }
+
         public void AddArgument(Expression expression)
         {
             this._arguments ??= new List<Expression>();
             this._arguments.Add(expression);
+            HasSpread |= expression is SpreadExpression;
             expression.Parent = this;
         }
 

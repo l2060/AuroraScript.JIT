@@ -46,6 +46,8 @@ namespace AuroraScript.Compiler.Ast.Expressions
         /// </summary>
         public Token Name { get; set; }
 
+        public TypeReference DeclaredType { get; set; }
+
         /// <summary>
         /// Destructuring pattern (for object/array destructuring)
         /// </summary>

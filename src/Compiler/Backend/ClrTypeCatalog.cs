@@ -58,7 +58,7 @@ namespace AuroraScript.Compiler.Backend
             Func<Expression, FlowValueType> getFlowType,
             Func<Expression, Type> getClrType)
         {
-            if (call.Arguments.Any(argument => argument is SpreadExpression)) return null;
+            if (call.HasSpread) return null;
             var key = (type, name, isStatic);
             if (!_methods.TryGetValue(key, out var methods))
             {

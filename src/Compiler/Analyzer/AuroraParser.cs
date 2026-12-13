@@ -7,7 +7,6 @@ using AuroraScript.Runtime.Serialization;
 using AuroraScript.Source;
 using AuroraScript.Tokens;
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -1912,7 +1911,7 @@ namespace AuroraScript.Compiler.Analyzer
                 return SetRange(varDecl, start, semi);
             }
 
-            // Simple identifier logic (no commas allowed, multiple variables not supported by current AST)
+            var declaredType = IsTypeReferenceFollowedByIdentifier() ? ParseTypeReference() : null;
             Token varName = this.Lexer.NextOfKind<IdentifierToken>();
             Expression initializer = null;
 
@@ -1923,7 +1922,7 @@ namespace AuroraScript.Compiler.Analyzer
 
             var semiRange = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
 
-            var variable = new VariableDeclaration(access, isConst, varName, initializer);
+            var variable = new VariableDeclaration(access, isConst, varName, initializer) { DeclaredType = declaredType };
             return SetRange(variable, start, semiRange);
         }
 
@@ -1997,14 +1996,10 @@ namespace AuroraScript.Compiler.Analyzer
 
                     var snapshot = this.Lexer.CreateSnapshot();
                     var start = this.Lexer.NextRangeOfKind(Symbols.KW_VAR);
-                    var idToken = this.Lexer.NextOfKind<IdentifierToken>();
+                    var declaredType = IsTypeReferenceFollowedByIdentifier() ? ParseTypeReference() : null;
+                    var varName = this.Lexer.NextOfKind<IdentifierToken>();
                     if (this.Lexer.TestNext(Symbols.OP_IN))
                     {
-                        // Case: `for (var x in y)`
-                        this.Lexer.RestoreSnapshot(snapshot);
-                        this.Lexer.Expect(Symbols.KW_VAR);
-                        var varName = this.Lexer.NextOfKind<IdentifierToken>();
-                        this.Lexer.Expect(Symbols.OP_IN);
                         var right = ParseExpression(0);
                         if (right == null)
                         {
@@ -2012,7 +2007,7 @@ namespace AuroraScript.Compiler.Analyzer
                         }
                         this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
 
-                        var variable = new VariableDeclaration(MemberAccess.Internal, false, varName, null);
+                        var variable = new VariableDeclaration(MemberAccess.Internal, false, varName, null) { DeclaredType = declaredType };
                         var inExp = new InExpression(Operator.In, new NameExpression(varName), right);
 
                         inExp = SetRange(inExp, varName.Range, right.Range);
@@ -2394,6 +2389,7 @@ namespace AuroraScript.Compiler.Analyzer
                         token,
                         "TDoc string values must be quoted literals or $(expression).");
                 }
+                if (valueToken is NumberToken numeric) numeric.ReadDocumentInteger(Lexer.InputData);
                 this.Lexer.Next();
                 return SetRange(new LiteralExpression(valueToken), valueToken.Range, valueToken.Range);
             }
@@ -2402,6 +2398,7 @@ namespace AuroraScript.Compiler.Analyzer
             // leading minus. Do not admit arbitrary unary expressions here.
             if (token.Symbol == Symbols.OP_SUBTRACT && PeekToken(1) is NumberToken number)
             {
+                number.ReadDocumentInteger(Lexer.InputData);
                 var minus = this.Lexer.Next();
                 this.Lexer.Next();
                 var literal = SetRange(new LiteralExpression(number), number.Range, number.Range);
@@ -2616,9 +2613,9 @@ namespace AuroraScript.Compiler.Analyzer
                     "UInt8Array" or "Int16Array" or "UInt16Array" or "UInt32Array" or
                     "Int64Array" or "UInt64Array" => ValidateTDocPackedArray(typeName, raw, token),
                 "String" => IsTDocScalar(raw, typeof(StringToken)),
-                "Number" => IsTDocNumber(raw) && IsTDocFiniteNumber(raw),
-                "Int64" => TryGetExactTDocInt64(raw, out _),
-                "UInt64" => TryGetExactTDocUInt64(raw, out _),
+                "Number" => TypedDocumentLiteralConstants.TryGetNumber(raw, out var number) && double.IsFinite(number),
+                "Int64" => TypedDocumentLiteralConstants.TryGetInt64(raw, out _),
+                "UInt64" => TypedDocumentLiteralConstants.TryGetUInt64(raw, out _),
                 "Boolean" => IsTDocScalar(raw, typeof(BooleanToken)),
                 "StringBuffer" or "Path" => IsTDocScalar(raw, typeof(StringToken)),
                 "Date" => ValidateTDocDate(raw),
@@ -2654,13 +2651,7 @@ namespace AuroraScript.Compiler.Analyzer
                 var value = UnwrapTDocValue(element);
                 if (typeName == "BooleanArray")
                 {
-                    if (value is LiteralExpression { Token: BooleanToken }) continue;
-                    if (TryGetTDocNumber(value, out var booleanNumber) &&
-                        double.IsFinite(booleanNumber) &&
-                        (booleanNumber == 0d || booleanNumber == 1d))
-                    {
-                        continue;
-                    }
+                    if (TypedDocumentLiteralConstants.TryGetBoolean(value, out _)) continue;
                     throw new AuroraCompilationException(
                         AuroraCompilationStage.Parsing,
                         this.Lexer.FullPath,
@@ -2668,7 +2659,7 @@ namespace AuroraScript.Compiler.Analyzer
                         TDocPathMessage("BooleanArray elements must be true, false, 0, or 1.", index));
                 }
 
-                if (!TryGetTDocNumber(value, out var number) || !double.IsFinite(number))
+                if (!TypedDocumentLiteralConstants.TryGetNumber(value, out var number) || !double.IsFinite(number))
                 {
                     throw new AuroraCompilationException(
                         AuroraCompilationStage.Parsing,
@@ -2701,159 +2692,21 @@ namespace AuroraScript.Compiler.Analyzer
         {
             if (typeName == "Int64Array")
             {
-                return TryGetExactTDocInt64(value, out _);
+                return TypedDocumentLiteralConstants.TryGetInt64(value, out _);
             }
             if (typeName == "UInt64Array")
             {
-                return TryGetExactTDocUInt64(value, out _);
+                return TypedDocumentLiteralConstants.TryGetUInt64(value, out _);
             }
             return !TypedDocumentBinder.TryGetPackedKind(typeName, out var kind) ||
                 TypedDocumentBinder.IsPackedRange(kind, number);
         }
 
-        private static bool TryGetExactTDocInt64(Expression value, out long result)
-        {
-            result = 0;
-            if (!TryGetTDocNumberToken(value, out var token, out var negative)) return false;
-            if (negative && token.TryGetNegatedInt64(out result)) return true;
-            if (!negative && token.TryGetInt64(out result)) return true;
-            var number = negative ? -token.NumberValue : token.NumberValue;
-            if (double.IsFinite(number) && Math.Truncate(number) == number &&
-                number >= -9007199254740991d && number <= 9007199254740991d)
-            {
-                result = (long)number;
-                return true;
-            }
-
-            // NumberToken.NumberValue is a double and may already have rounded a
-            // valid 64-bit literal.  Only wide values need their original
-            // spelling to be parsed exactly.
-            return TryParseExactTDocInt64(
-                NumericLiteralFacts.WithoutSuffix(token.Value.AsSpan()),
-                negative,
-                out result);
-        }
-
-        private static bool TryGetExactTDocUInt64(Expression value, out ulong result)
-        {
-            result = 0;
-            if (!TryGetTDocNumberToken(value, out var token, out var negative) || negative)
-            {
-                return false;
-            }
-
-            if (token.TryGetUInt64(out result)) return true;
-
-            var number = token.NumberValue;
-            if (double.IsFinite(number) && Math.Truncate(number) == number &&
-                number >= 0d && number <= 9007199254740991d)
-            {
-                result = (ulong)number;
-                return true;
-            }
-
-            return TryParseExactTDocUInt64(
-                NumericLiteralFacts.WithoutSuffix(token.Value.AsSpan()),
-                out result);
-        }
-
-        private static bool TryParseExactTDocInt64(
-            ReadOnlySpan<char> source,
-            bool negative,
-            out long result)
-        {
-            if (!negative && source.IndexOf('_') < 0)
-            {
-                return TypedDocumentScanner.TryParseInt64Exact(source, out result);
-            }
-
-            var capacity = source.Length + (negative ? 1 : 0);
-            char[] rented = null;
-            Span<char> clean = capacity <= 128
-                ? stackalloc char[capacity]
-                : (rented = ArrayPool<char>.Shared.Rent(capacity));
-            var length = 0;
-            if (negative) clean[length++] = '-';
-            for (var i = 0; i < source.Length; i++)
-            {
-                if (source[i] != '_') clean[length++] = source[i];
-            }
-            var parsed = TypedDocumentScanner.TryParseInt64Exact(clean[..length], out result);
-            if (rented != null) ArrayPool<char>.Shared.Return(rented);
-            return parsed;
-        }
-
-        private static bool TryParseExactTDocUInt64(ReadOnlySpan<char> source, out ulong result)
-        {
-            if (source.IndexOf('_') < 0)
-            {
-                return TypedDocumentScanner.TryParseUInt64Exact(source, out result);
-            }
-
-            var capacity = source.Length;
-            char[] rented = null;
-            Span<char> clean = capacity <= 128
-                ? stackalloc char[capacity]
-                : (rented = ArrayPool<char>.Shared.Rent(capacity));
-            var length = 0;
-            for (var i = 0; i < source.Length; i++)
-            {
-                if (source[i] != '_') clean[length++] = source[i];
-            }
-            var parsed = TypedDocumentScanner.TryParseUInt64Exact(clean[..length], out result);
-            if (rented != null) ArrayPool<char>.Shared.Return(rented);
-            return parsed;
-        }
-
-        private static bool TryGetTDocNumberToken(
-            Expression value,
-            out NumberToken token,
-            out bool negative)
-        {
-            value = UnwrapTDocValue(value);
-            if (value is LiteralExpression { Token: NumberToken number })
-            {
-                token = number;
-                negative = false;
-                return true;
-            }
-            if (value is UnaryExpression unary && unary.Operator == Operator.Negate &&
-                unary.Expression is LiteralExpression { Token: NumberToken numberToken })
-            {
-                token = numberToken;
-                negative = true;
-                return true;
-            }
-            token = null;
-            negative = false;
-            return false;
-        }
-
-        private static bool TryGetTDocNumber(Expression value, out double number)
-        {
-            if (TryGetTDocNumberToken(value, out var token, out var negative))
-            {
-                number = negative ? -token.NumberValue : token.NumberValue;
-                return true;
-            }
-            number = 0d;
-            return false;
-        }
-
-        private static bool IsTDocFiniteNumber(Expression value)
-        {
-            return TryGetTDocNumber(value, out var number) && double.IsFinite(number);
-        }
-
         private bool ValidateTDocDate(Expression raw)
         {
-            if (TryGetTDocNumber(raw, out var number))
+            if (TypedDocumentLiteralConstants.TryGetNumber(raw, out _))
             {
-                var valid = double.IsFinite(number) && Math.Truncate(number) == number &&
-                    number >= DateTimeOffset.MinValue.Ticks &&
-                    number <= DateTimeOffset.MaxValue.Ticks &&
-                    TryGetExactTDocInt64(raw, out var ticks) &&
-                    ticks >= DateTimeOffset.MinValue.Ticks && ticks <= DateTimeOffset.MaxValue.Ticks;
+                var valid = TypedDocumentLiteralConstants.TryGetDateTicks(raw, out _);
                 if (!valid)
                 {
                     throw new AuroraCompilationException(
@@ -2988,11 +2841,6 @@ namespace AuroraScript.Compiler.Analyzer
         private static bool IsTDocScalar(Expression expression, Type tokenType)
         {
             return expression is LiteralExpression literal && tokenType.IsInstanceOfType(literal.Token);
-        }
-
-        private static bool IsTDocNumber(Expression expression)
-        {
-            return TryGetTDocNumber(expression, out _);
         }
 
         private static Expression UnwrapTDocValue(Expression expression)
@@ -3412,6 +3260,12 @@ namespace AuroraScript.Compiler.Analyzer
                 {
                     Validate(node.Parameters[i].DeclaredType);
                 }
+            }
+
+            protected override void VisitVarDeclaration(VariableDeclaration node)
+            {
+                Validate(node.DeclaredType);
+                base.VisitVarDeclaration(node);
             }
 
             protected override void VisitCheckExpression(CheckExpression node)

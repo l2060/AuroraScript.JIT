@@ -104,6 +104,16 @@ namespace AuroraScript.Runtime.Property
             return false;
         }
 
+        // A caller may retain the position across calls, writes and shape
+        // changes. Validate the name before using the current slot and flags.
+        internal bool TryGet(string name, ref int position, out PropertyMeta meta)
+        {
+            if ((uint)position >= (uint)_properties.Length || _properties[position].Name != name)
+                position = IndexOf(name);
+            meta = position >= 0 ? _properties[position].Meta : default;
+            return position >= 0;
+        }
+
         public HiddenClass AddProperty(string name, bool writable, bool enumerable, bool configurable, out PropertyMeta meta)
         {
             var flags = (writable ? PropertyFlags.Writable : 0)

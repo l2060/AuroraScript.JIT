@@ -100,9 +100,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
             {
                 // Spread changes positional correspondence. The ordinary call
                 // remains valid, but supplies no contextual parameter proof.
-                for (var i = 0; i < call.Arguments.Count; i++)
-                    if (call.Arguments[i] is SpreadExpression)
-                        return;
+                if (call.HasSpread) return;
 
                 var target = Unwrap(call.Target);
                 if (target is LambdaExpression literal && _module.TryGetFunction(literal.Function, out var immediate))

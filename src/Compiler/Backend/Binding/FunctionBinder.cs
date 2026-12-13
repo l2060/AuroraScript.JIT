@@ -127,7 +127,6 @@ namespace AuroraScript.Compiler.Backend.Binding
             private LocalSlotBuilder _localSlots;
             private Dictionary<(int Scope, string Name), LocalSlotId> _localSlotsByName;
             private List<LocalScope> _localScopes;
-            private Dictionary<AstNode, int> _localScopeByNode;
             private Stack<int> _scopeStack;
             private List<FunctionId> _nestedFunctions;
 
@@ -141,7 +140,6 @@ namespace AuroraScript.Compiler.Backend.Binding
                 _function = function;
                 _localSlots = new LocalSlotBuilder(Math.Max(4, function.Declaration?.Parameters.Count ?? 0));
                 _localScopes = new List<LocalScope>();
-                _localScopeByNode = new Dictionary<AstNode, int>(ReferenceEqualityComparer.Instance);
                 _scopeStack = new Stack<int>();
             }
 
@@ -214,7 +212,10 @@ namespace AuroraScript.Compiler.Backend.Binding
             private void PublishLocals()
             {
                 _function.LocalScopes = _localScopes.ToArray();
-                _function.LocalScopeByNode = _localScopeByNode;
+                var owners = new Dictionary<AstNode, int>(_localScopes.Count, ReferenceEqualityComparer.Instance);
+                foreach (var scope in _localScopes)
+                    if (scope.Owner != null) owners.TryAdd(scope.Owner, scope.Id);
+                _function.LocalScopeByNode = owners;
                 _function.LocalSlots = _localSlots.ToArray();
                 _function.LocalSlotsByName = _localSlotsByName;
             }
@@ -336,9 +337,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                             $"Native function '{declaration.Name.Value}' default for parameter '{parameter.Name?.Value}' must be a compile-time primitive constant.");
                     }
 
-                    if (!MatchesDeclaredDefaultType(
-                            parameter.DeclaredType?.Name,
-                            value))
+                    if (!MatchesDeclaredDefaultType(parameter.DeclaredType, value))
                     {
                         throw new AuroraCompilationException(
                             AuroraCompilationStage.Binding,
@@ -354,61 +353,21 @@ namespace AuroraScript.Compiler.Backend.Binding
                 }
             }
 
-            private static bool MatchesDeclaredDefaultType(
-                string declaredType,
-                ScriptDatum value)
+            private bool MatchesDeclaredDefaultType(TypeReference declared, ScriptDatum value)
             {
-                if (declaredType == null)
+                if (declared == null) return true;
+                var type = TypeReferenceFacts.GetFlowType(_modulePlan.Declaration, declared, _session.HostExports);
+                if (value.Kind == ValueKind.Null)
+                    return type == FlowValueType.Null || (type & FlowValueTypeFacts.References) != 0;
+                return type switch
                 {
-                    return true;
-                }
-
-                if (string.Equals(declaredType, "int32", StringComparison.Ordinal))
-                {
-                    if (value.Kind != ValueKind.Number)
-                    {
-                        return false;
-                    }
-                    return TypeCheckOps.IsInt32(value.Number);
-                }
-
-                if (string.Equals(declaredType, "uint32", StringComparison.Ordinal))
-                {
-                    if (value.Kind != ValueKind.Number)
-                    {
-                        return false;
-                    }
-                    return TypeCheckOps.IsUInt32(value.Number);
-                }
-
-                if (string.Equals(declaredType, "int64", StringComparison.Ordinal))
-                {
-                    return value.Kind switch
-                    {
-                        ValueKind.Int64 => true,
-                        ValueKind.UInt64 => value.UInt64 <= long.MaxValue,
-                        ValueKind.Number => TypeCheckOps.IsInt64(value.Number),
-                        _ => false
-                    };
-                }
-
-                if (string.Equals(declaredType, "uint64", StringComparison.Ordinal))
-                {
-                    return value.Kind switch
-                    {
-                        ValueKind.UInt64 => true,
-                        ValueKind.Int64 => value.Int64 >= 0,
-                        ValueKind.Number => TypeCheckOps.IsUInt64(value.Number),
-                        _ => false
-                    };
-                }
-
-                return (declaredType, value.Kind) switch
-                {
-                    ("Null", ValueKind.Null) => true,
-                    ("Boolean", ValueKind.Boolean) => true,
-                    ("Number", ValueKind.Number) => true,
-                    ("String", ValueKind.String) => true,
+                    FlowValueType.Int32 => value.Kind == ValueKind.Number && TypeCheckOps.IsInt32(value.Number),
+                    FlowValueType.UInt32 => value.Kind == ValueKind.Number && TypeCheckOps.IsUInt32(value.Number),
+                    FlowValueType.Int64 => TypeCheckOps.TryGetInt64(value, out _),
+                    FlowValueType.UInt64 => TypeCheckOps.TryGetUInt64(value, out _),
+                    FlowValueType.Boolean => value.Kind == ValueKind.Boolean,
+                    FlowValueType.Number => value.Kind == ValueKind.Number,
+                    FlowValueType.String => value.Kind == ValueKind.String,
                     _ => false
                 };
             }
@@ -433,10 +392,6 @@ namespace AuroraScript.Compiler.Backend.Binding
             {
                 var scopeId = _localScopes.Count;
                 _localScopes.Add(new LocalScope(scopeId, parentId, owner));
-                if (owner != null && !_localScopeByNode.ContainsKey(owner))
-                {
-                    _localScopeByNode.Add(owner, scopeId);
-                }
                 return scopeId;
             }
 
@@ -457,11 +412,9 @@ namespace AuroraScript.Compiler.Backend.Binding
 
             private void CollectBlock(BlockStatement block, bool createScope)
             {
-                if (createScope)
-                {
-                    EnterLocalScope(block);
-                }
-
+                var firstSlot = _localSlots.Count;
+                var firstNested = _nestedFunctions?.Count ?? 0;
+                if (createScope) EnterLocalScope(block);
                 try
                 {
                     for (var i = 0; i < block.Functions.Count; i++)
@@ -477,6 +430,11 @@ namespace AuroraScript.Compiler.Backend.Binding
                 {
                     if (createScope)
                     {
+                        // Children have already exited. An empty subtree has no
+                        // slots or closure parents that could refer to this scope.
+                        if (_localSlots.Count == firstSlot && (_nestedFunctions?.Count ?? 0) == firstNested &&
+                            CurrentScopeId == _localScopes.Count - 1)
+                            _localScopes.RemoveAt(CurrentScopeId);
                         ExitLocalScope();
                     }
                 }

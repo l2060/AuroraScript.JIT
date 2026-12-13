@@ -30,7 +30,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextDomain);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
-            EmitDelegate(session, il, function);
+            EmitDelegate(session, il, function.Method, function.CallConvention, function);
             EmitUpvalues(il, function, emitUpvalue);
             if (string.IsNullOrEmpty(function.Name))
             {
@@ -199,18 +199,20 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private static void EmitDelegate(EmissionSession session, ILGenerator il, FunctionPlan function)
+        internal static void EmitDelegate(EmissionSession session, ILGenerator il, MethodInfo method,
+            FunctionCallConvention convention, FunctionPlan function = null)
         {
-            if (function.Method is DynamicMethod dynamicMethod)
+            if (method is DynamicMethod dynamicMethod)
             {
-                var delegateId = session.GetDynamicDelegateId(function, dynamicMethod);
+                var delegateId = function == null ? session.ReserveDynamicDelegate(dynamicMethod, convention, null)
+                    : session.GetDynamicDelegateId(function, dynamicMethod);
                 il.Emit(OpCodes.Ldc_I4, delegateId);
-                il.Emit(OpCodes.Call, GetResolveDelegateMethod(function.CallConvention));
+                il.Emit(OpCodes.Call, GetResolveDelegateMethod(convention));
                 return;
             }
 
             il.Emit(OpCodes.Ldsfld, session.Builder.DefineCachedDelegate(
-                (MethodBuilder)function.Method, GetDelegateType(function.CallConvention)));
+                (MethodBuilder)method, GetDelegateType(convention)));
         }
 
         public static void RegisterDynamicDelegate(int id, DynamicMethod dynamicMethod, FunctionCallConvention convention, NativeEntry nativeEntry)

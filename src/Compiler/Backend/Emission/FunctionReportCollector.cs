@@ -11,25 +11,24 @@ namespace AuroraScript.Compiler.Backend.Emission
     internal sealed class FunctionReportCollector
     {
         private readonly ModulePlan _module;
-        private readonly HostExportCatalog _hostExports;
+        private readonly TypedFunctionBuilder.FunctionBinding[] _bindings;
         private FunctionEmissionContext _context;
-        private TypedFunctionCode _code;
+        private TypedFunctionBuilder.FunctionBinding _binding;
 
         public FunctionReportCollector(
             ModulePlan module,
-            HostExportCatalog hostExports)
+            TypedFunctionBuilder.FunctionBinding[] bindings)
         {
             _module = module ?? throw new ArgumentNullException(nameof(module));
-            _hostExports = hostExports ?? throw new ArgumentNullException(nameof(hostExports));
+            _bindings = bindings;
         }
 
         public void Collect(FunctionEmissionContext context)
         {
             _context = context ?? throw new ArgumentNullException(nameof(context));
-            _code = TypedFunctionBuilder.Build(
-                _module,
-                context.Function,
-                _hostExports);
+            // Diagnostics need resolved names only. Reuse the executable pass
+            // when present and avoid type inference for a diagnostics-only build.
+            _binding = _bindings?[context.Function.Id.Value] ?? TypedFunctionBuilder.Bind(_module, context.Function);
             try
             {
                 VisitStatement(context.Function.Declaration?.Body as Statement);
@@ -37,7 +36,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             finally
             {
                 _context = null;
-                _code = null;
+                _binding = null;
             }
         }
 
@@ -206,7 +205,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void RecordName(NameExpression name)
         {
-            var binding = _code.GetName(name);
+            if (!_binding.Names.TryGetValue(name, out var binding)) return;
             _context.RecordLocal(binding.Local);
             _context.RecordUpvalue(binding.Upvalue);
             _context.RecordModuleSymbol(binding.ModuleSymbol);

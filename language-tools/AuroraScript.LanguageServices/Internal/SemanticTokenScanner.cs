@@ -826,6 +826,8 @@ internal static class SemanticTokenScanner
 
         protected override void VisitVarDeclaration(VariableDeclaration node)
         {
+            if (node.DeclaredType != null)
+                _builder.AddToken(node.DeclaredType.Token, AuroraSemanticTokenTypes.Type, SemanticTokenPriority.Ast);
             if (node.Name != null)
             {
                 var type = node.IsDeclare

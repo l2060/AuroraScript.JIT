@@ -1,6 +1,7 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Backend.Binding;
+using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
@@ -60,7 +61,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     continue;
                 }
 
-                if (evaluator.TryEvaluate(variable.Initializer, ref value))
+                if (evaluator.TryEvaluateDeclaration(variable, ref value))
                 {
                     modulePlan.SetInlineConstant(
                         symbolId,
@@ -171,6 +172,18 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 _modulePlan = modulePlan;
                 _evaluating = new HashSet<SymbolId>();
                 _resolveConstantDeclarations = resolveConstantDeclarations;
+            }
+
+            public bool TryEvaluateDeclaration(VariableDeclaration variable, ref ScriptDatum value)
+            {
+                if (!TryEvaluate(variable.Initializer, ref value)) return false;
+                if (variable.DeclaredType == null) return true;
+                if (!FlowValueTypeFacts.TryGetCheckedType(variable.DeclaredType.Name, out var type)) return false;
+                // Keep the checked representation (in particular, int64 vs Number).
+                // If a check fails the normal boundary owns the diagnostic.
+                try { value = TypeCheckOps.Check(value, type); }
+                catch (AuroraRuntimeException) { return false; }
+                return true;
             }
 
             public bool TryEvaluate(Expression expression, ref ScriptDatum value)
@@ -286,7 +299,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
 
                 try
                 {
-                    return TryEvaluate(declaration.Initializer, ref value);
+                    return TryEvaluateDeclaration(declaration, ref value);
                 }
                 finally
                 {

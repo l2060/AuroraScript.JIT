@@ -1171,6 +1171,12 @@ var options = EngineOptions.Default.WithCompiler(compiler =>
 
 Referencing `AuroraScript.JIT` brings in the hosting generator automatically. Do not apply `AuroraGeneratedExportAttribute` or `AuroraGeneratedConstantAttribute` by hand.
 
+## Custom iteration
+
+Override `ScriptObject.GetEnumerator()` to supply values to a script `for-in` loop. Each loop stores a mutable `ScriptEnumerator` struct locally. Copying the struct copies its position. A C# helper that advances the caller's position must accept `ref ScriptEnumerator`. Use `default` for an empty enumerator.
+
+Rebuild host assemblies and persisted scripts compiled against the previous class-based enumerator. Code that used `null` or shared an enumerator instance needs to account for the new value semantics.
+
 ## Domains And State
 
 An engine owns compiled code and shared prototypes. A `ScriptDomain` owns one isolated global/module registry.

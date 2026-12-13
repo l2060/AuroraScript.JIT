@@ -18,15 +18,20 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             kind = default;
             if (expression == null || !_savedOperands.TryGetValue(expression, out var saved)) return false;
-            _il.Emit(OpCodes.Ldloc, saved.Local);
-            if (saved.Kind != StackValueKind.Datum)
+            if (saved.Kind == StackValueKind.Datum)
             {
-                kind = saved.Kind;
+                var type = _code.GetExpressionType(expression);
+                if (FlowValueTypeFacts.IsNumeric(type) || type == FlowValueType.Boolean)
+                {
+                    kind = EmitScalarDatumGetter(type, saved.Local);
+                    return true;
+                }
+                _il.Emit(OpCodes.Ldloc, saved.Local);
+                kind = IsProvenValueType(type) ? EmitCheckedDatumConversion(type) : StackValueKind.Datum;
                 return true;
             }
-            var type = _code.GetExpressionType(expression);
-            kind = IsProvenValueType(type) && type != FlowValueType.Null
-                ? EmitCheckedDatumConversion(type) : StackValueKind.Datum;
+            _il.Emit(OpCodes.Ldloc, saved.Local);
+            kind = saved.Kind;
             return true;
         }
 
@@ -37,8 +42,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 prediction.Types == null && prediction.NativeTypes == null || _guardedRoots.Contains(expression)) return false;
             var operands = GetGuardOperands(expression);
             if (operands == null) return false;
-            var guards = new Dictionary<Expression, FlowValueType>(ReferenceEqualityComparer.Instance);
-            var nativeGuards = new Dictionary<Expression, HostNativeObjectDescriptor>(ReferenceEqualityComparer.Instance);
+            Dictionary<Expression, FlowValueType> guards = null;
+            Dictionary<Expression, HostNativeObjectDescriptor> nativeGuards = null;
             foreach (var operand in operands)
             {
                 // Proven primitive/storage facts outrank a prediction. In
@@ -49,17 +54,31 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var type = prediction.GetExpressionType(operand, actualType);
                 if (prediction.GetNativeObjectType(operand) is { } native)
                 {
-                    nativeGuards[operand] = native;
-                    guards[operand] = FlowValueType.Object;
-                    continue;
+                    (nativeGuards ??= new(ReferenceEqualityComparer.Instance))[operand] = native;
+                    type = FlowValueType.Object;
                 }
-                if (type != _code.GetExpressionType(operand) && CanGuardType(type))
-                    guards[operand] = type;
+                else if (type == actualType || !CanGuardType(type)) continue;
+                (guards ??= new(ReferenceEqualityComparer.Instance))[operand] = type;
             }
-            if (guards.Count == 0) return false;
+            if (guards == null) return false;
 
             var original = _code;
             var guardedCode = original.WithGuardedTypes(guards, nativeGuards);
+            var resultType = FlowValueType.None;
+            if (expression is BinaryExpression binary)
+            {
+                var left = guardedCode.GetExpressionType(binary.Left);
+                var right = guardedCode.GetExpressionType(binary.Right);
+                // ValueOps.Add already starts with the same two Number checks
+                // and returns a datum. Let it handle two dynamic operands once.
+                if (binary.Operator == Operator.Add && guards.Count == 2 &&
+                    left == FlowValueType.Number && right == FlowValueType.Number) return false;
+                resultType = FlowValueTypeFacts.BinaryResult(binary.Operator, left, right);
+                // A single numeric hint may still leave both paths doing the
+                // same dynamic operation. String concatenation has its own lowering.
+                if (resultType == FlowValueType.Dynamic && left != FlowValueType.String && right != FlowValueType.String)
+                    return false;
+            }
             if (expression is SetPropertyExpression writeProperty && guardedCode.GetNativeObjectType(writeProperty.Object) == null ||
                 expression is AssignmentExpression { Left: GetPropertyExpression writeTarget } &&
                     guardedCode.GetNativeObjectType(writeTarget.Object) == null) return false;
@@ -112,7 +131,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var done = _il.DefineLabel();
                 foreach (var guard in guards)
                 {
-                    if (nativeGuards.TryGetValue(guard.Key, out var native))
+                    if (nativeGuards != null && nativeGuards.TryGetValue(guard.Key, out var native))
                         EmitObjectTypeGuard(_savedOperands[guard.Key].Local, native.ClrType, fallback);
                     else EmitTypeGuard(_savedOperands[guard.Key].Local, guard.Value, fallback);
                 }
@@ -120,9 +139,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 // Only the immediate guarded operands and this operation are
                 // refined. In particular, speculative local storage/shape facts
                 // and facts about descendants cannot leak into the fast path.
-                if (expression is BinaryExpression binary)
-                    guards[expression] = TypedFunctionBuilder.GetGuardedBinaryType(binary,
-                        operand => guards.TryGetValue(operand, out var guarded) ? guarded : original.GetExpressionType(operand));
+                if (expression is BinaryExpression)
+                    guards[expression] = resultType;
                 else if (expression is UnaryExpression unary && guards.ContainsKey(unary.Expression))
                     guards[expression] = prediction.GetExpressionType(expression, original.GetExpressionType(expression));
                 _code = guardedCode;
@@ -188,16 +206,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 case AssignmentExpression { Left: GetElementExpression element } assignment:
                     return new[] { element.Object, element.Index, assignment.Right };
                 case FunctionCallExpression call when call.Target is GetPropertyExpression property &&
-                    !HasSpread(call.Arguments):
+                    !call.HasSpread:
                     var operands = new List<Expression>(call.Arguments.Count + 1) { property.Object };
                     operands.AddRange(call.Arguments);
                     return operands;
                 case FunctionCallExpression call when call.Target is NameExpression name &&
-                    _code.GetName(name).DirectFunction.IsValid && !HasSpread(call.Arguments):
+                    _code.GetName(name).DirectFunction.IsValid && !call.HasSpread:
                     var nativeOperands = new List<Expression>(call.Arguments.Count + 1) { call.Target };
                     nativeOperands.AddRange(call.Arguments);
                     return nativeOperands;
-                case NewExpression creation when !HasSpread(creation.Expression.Arguments):
+                case NewExpression creation when !creation.Expression.HasSpread:
                     var constructorOperands = new List<Expression>(creation.Expression.Arguments.Count + 1)
                         { creation.Expression.Target };
                     constructorOperands.AddRange(creation.Expression.Arguments);
