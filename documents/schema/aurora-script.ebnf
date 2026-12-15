@@ -62,7 +62,10 @@ ambient-member       = "constructor" ambient-parameters ";"
                      | [ "static" ] ( "const" | "var" ) [ type-reference ] identifier ";"
                      | [ "static" ] "func" identifier ambient-parameters [ type-reference ] ";"
                      | type-reference identifier ";" ;
-ambient-parameters   = "(" [ named-parameter { "," named-parameter } [ "," ambient-rest ] | ambient-rest ] ")" ;
+ambient-parameters   = "(" [ ambient-parameter { "," ambient-parameter } [ "," ambient-rest ] | ambient-rest ] ")" ;
+ambient-parameter    = named-parameter [ "=" ambient-default ] ;  (* optional parameters follow required ones *)
+ambient-default      = [ "-" ] number-literal | string-literal | boolean-literal | "null"
+                     | "Number" "." ( "NaN" | "POSITIVE_INFINITY" | "NEGATIVE_INFINITY" ) ;
 ambient-rest         = [ type-reference ] "..." identifier ;
 type-declaration     = "type" identifier "{" type-field* "}" ;
 type-field           = type-reference identifier ";"
@@ -120,15 +123,16 @@ primary-expression  = identifier
                     | literal
                     | template-string
                     | array-literal
+                    | typed-initializer
                     | object-literal
                     | "(" [ expression { "," expression } ] ")" ;
 
 array-literal       = "[" [ array-element { "," array-element } [ "," ] ] "]" ;
 array-element       = expression | "..." expression ;
 object-literal      = "{" [ object-entry { "," object-entry } [ "," ] ] "}" ;
-object-entry        = "..." expression
-                    | object-key ":" expression
-                    | identifier ;
+typed-initializer   = "new" type-reference "{" [ field-entry { "," field-entry } [ "," ] ] "}" ;
+object-entry        = "..." expression | field-entry ;
+field-entry         = object-key ":" expression | identifier ;
 object-key          = identifier | string-literal | number-literal | boolean-literal | "null" ;
 
 postfix-expression  = primary-expression { call | index | member | "++" | "--" } ;

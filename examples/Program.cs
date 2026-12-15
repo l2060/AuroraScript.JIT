@@ -93,6 +93,22 @@ namespace Examples
         }
         public static async Task Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--export-native-api")
+            {
+                if (args.Length is < 2 or > 3 || args.Length == 3 && args[2] != "--overwrite")
+                    throw new ArgumentException("Usage: --export-native-api <output-directory> [--overwrite]");
+                var directory = Directory.CreateDirectory(args[1]).FullName;
+                var declarations = Path.Combine(directory, "native.global.as");
+                var source = engineOptions.Compiler.GenerateNativeDeclarations();
+                if (!File.Exists(declarations) || File.ReadAllText(declarations) != source)
+                {
+                    if (File.Exists(declarations) && args.Length != 3)
+                        throw new IOException("Use --overwrite to replace the existing native.global.as.");
+                    File.WriteAllText(declarations, source);
+                }
+                Console.WriteLine(declarations);
+                return;
+            }
             Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
             if (Array.IndexOf(args, "--compile-benchmark") >= 0)
             {

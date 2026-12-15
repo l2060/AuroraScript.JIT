@@ -1,12 +1,12 @@
 using AuroraScript.Compiler.Analyzer;
 using AuroraScript.Compiler.Backend.Code;
-using AuroraScript.Hosting;
+using AuroraScript.Runtime;
 using AuroraScript.Runtime.Types;
 using System;
 using System.Collections.Generic;
+using AuroraScript.Hosting;
 using System.Linq;
 using System.Reflection;
-using System.Text;
 
 namespace AuroraScript.Compiler.Backend
 {
@@ -14,112 +14,104 @@ namespace AuroraScript.Compiler.Backend
     {
         // Use the same selected, generated exports as direct calls. Public CLR
         // members alone confer no script visibility.
-        internal string GenerateDeclarations(ReadOnlySpan<NativeExportType.Registration> registrations)
+        internal NativeApi DescribeNativeApi(CompilerOptions.NativeTypeSnapshot types)
         {
-            var text = new StringBuilder("@global();\n");
-            var names = new string[registrations.Length];
-            for (var i = 0; i < names.Length; i++) names[i] = registrations[i].Name;
-            Array.Sort(names, StringComparer.Ordinal);
-            foreach (var name in names)
+            var registrations = types.Registrations;
+            var result = new NativeApiType[registrations.Length];
+            for (var i = 0; i < registrations.Length; i++)
             {
+                var name = registrations[i].Name;
                 if (!IsIdentifier(name) || Symbols.FromSpan(name) != null)
                     throw new InvalidOperationException($"Native type '{name}' cannot be declared in script.");
 
-                text.Append("\ndeclare type ").Append(name).Append(" {\n");
+                var members = new List<NativeApiMember>();
                 if (TryGetNativeObject(name, out var owner))
                 {
                     if (owner.Constructor != null)
-                        AppendSignature(text, "constructor", owner.Constructor, owner.ConstructorParameterKinds.Length);
+                        members.Add(Signature("constructor", owner.Constructor, owner.ConstructorParameterKinds.Length));
 
                     foreach (var field in owner.Fields.OrderBy(f => f.MemberName, StringComparer.Ordinal))
-                        AppendField(field.IsReadOnly ? "const " : "var ", field.MemberName, field.Field.FieldType);
+                        members.Add(Field(field.MemberName, field.Field, field.Field.FieldType, field.IsReadOnly));
                     foreach (var getter in owner.Getters.OrderBy(g => g.MemberName, StringComparer.Ordinal))
-                        AppendField(owner.TryGetSetter(getter.MemberName, out _) ? "var " : "const ",
-                            getter.MemberName, getter.Method.ReturnType);
+                        members.Add(Field(getter.MemberName, getter.Method, getter.Method.ReturnType,
+                            !owner.TryGetSetter(getter.MemberName, out _)));
                     foreach (var method in owner.Methods.OrderBy(m => m.MemberName, StringComparer.Ordinal))
-                        AppendMethod("func ", method.MemberName, method.Method, method.ParameterKinds.Length, method.NextOverload != null);
+                        for (var current = method; current != null; current = current.NextOverload)
+                            members.Add(Signature(method.MemberName, current.Method, current.ParameterKinds.Length));
                 }
 
                 foreach (var (key, field) in _constants.Where(p => p.Key.GlobalName == name)
                     .OrderBy(p => p.Key.MemberName, StringComparer.Ordinal))
-                    AppendField("static const ", key.MemberName, field.FieldType);
-                foreach (var (key, export) in _exports.Where(p => p.Key.GlobalName == name)
-                    .OrderBy(p => p.Key.MemberName, StringComparer.Ordinal))
-                    AppendMethod("static func ", key.MemberName, export.Method, export.ParameterKinds.Length, export.NextOverload != null);
-                if (_dynamicSignatures != null)
-                {
-                    foreach (var (key, export) in _dynamicSignatures.Where(p => p.Key.GlobalName == name && !_exports.ContainsKey(p.Key))
-                        .OrderBy(p => p.Key.MemberName, StringComparer.Ordinal))
-                    {
-                        var method = ResolveCoreMethod(export) ?? throw new InvalidOperationException(
-                            $"Cannot resolve generated signature for '{name}.{key.MemberName}'.");
-                        AppendMethod("static func ", key.MemberName, method, export.ParameterKinds.Length, false);
-                    }
-                }
-                text.Append("}\n");
+                    members.Add(Field(key.MemberName, field, field.FieldType, true, true));
+                var keys = _exports.Keys.AsEnumerable();
+                if (_dynamicSignatures != null) keys = keys.Union(_dynamicSignatures.Keys);
+                foreach (var key in keys.Where(k => k.GlobalName == name).OrderBy(k => k.MemberName, StringComparer.Ordinal))
+                    foreach (var (method, count) in DeclaredGlobals(name, key.MemberName))
+                        members.Add(Signature(key.MemberName, method, count, true));
+                result[i] = new NativeApiType(name, members.ToArray(), Description(types[i]));
             }
-            return text.ToString();
+            Array.Sort(result, (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+            return new NativeApi(result);
 
-            void AppendField(string prefix, string member, Type type)
-            {
-                text.Append("    ").Append(prefix);
-                if (DeclarationType(type) is { } kind) text.Append(kind).Append(' ');
-                text.Append(MemberName(member)).Append(";\n");
-            }
+            NativeApiMember Field(string member, MemberInfo info, Type type, bool readOnly, bool isStatic = false) =>
+                new(MemberName(member), readOnly ? "const" : "var", isStatic, DeclarationType(type),
+                    Array.Empty<NativeApiParameter>(), Description: Description(info));
+        }
 
-            void AppendMethod(string prefix, string member, MethodInfo method, int count, bool overloaded)
+        private static string Description(MemberInfo member) =>
+            member.GetCustomAttribute<ScriptDocAttribute>(false)?.Text;
+
+        internal IEnumerable<(MethodInfo Method, int Count)> DeclaredGlobals(string owner, string name)
+        {
+            if (TryGetGlobal(owner, name, out var first))
+                for (var current = first; current != null; current = current.NextOverload)
+                    yield return (current.Method, current.ParameterKinds.Length);
+
+            if (_dynamicSignatures == null || !_dynamicSignatures.TryGetValue(new ExportKey(owner, name), out var group))
+                yield break;
+            foreach (var export in group)
             {
-                // Ambient declarations allow one signature per member and scope.
-                if (overloaded) text.Append("    // Primary overload only.\n");
-                AppendSignature(text, prefix + MemberName(member), method, count);
+                var method = ResolveCoreMethod(export) ?? throw new InvalidOperationException(
+                    $"Cannot resolve generated signature for '{owner}.{name}'.");
+                yield return (method, export.ParameterKinds.Length);
             }
         }
 
-        internal bool TryGetDeclaredGlobal(string owner, string name, out MethodInfo method, out int count)
+        private NativeApiMember Signature(string name, MethodBase method, int count, bool isStatic = false)
         {
-            if (TryGetGlobal(owner, name, out var direct))
-            {
-                method = direct.Method;
-                count = direct.ParameterKinds.Length;
-                return true;
-            }
-            if (_dynamicSignatures != null && _dynamicSignatures.TryGetValue(new ExportKey(owner, name), out var export))
-            {
-                method = ResolveCoreMethod(export);
-                count = export.ParameterKinds.Length;
-                return method != null;
-            }
-            method = null;
-            count = 0;
-            return false;
-        }
-
-        private void AppendSignature(StringBuilder text, string name, MethodBase method, int count)
-        {
-            text.Append("    ").Append(name).Append('(');
+            var args = new NativeApiParameter[count];
             var parameters = method.GetParameters();
             var used = new HashSet<string>(StringComparer.Ordinal);
             // ScriptContext and thisObject, if present, precede script parameters.
             for (var i = 0; i < count; i++)
             {
-                if (i != 0) text.Append(", ");
                 var parameter = parameters[parameters.Length - count + i];
                 var type = parameter.ParameterType;
-                if (DeclarationType(type.IsArray ? type.GetElementType() : type) is { } kind)
-                    text.Append(kind).Append(' ');
-                if (type.IsArray) text.Append("...");
                 var id = parameter.Name;
                 if (!IsIdentifier(id) || Symbols.FromSpan(id) != null) id = "arg" + i;
                 while (!used.Add(id)) id += "_";
-                text.Append(id);
+                var element = DeclarationParameterType(type, out var variadic);
+                args[i] = new NativeApiParameter(id, DeclarationType(element), variadic,
+                    parameter.HasDefaultValue ? NativeDefault.Format(parameter.DefaultValue) : null,
+                    parameter.GetCustomAttribute<ScriptDocAttribute>()?.Text);
             }
-            text.Append(')');
-            if (method is MethodInfo info && DeclarationType(info.ReturnType) is { } result)
-                text.Append(' ').Append(result);
-            text.Append(";\n");
+            return new NativeApiMember(MemberName(name), method is ConstructorInfo ? "constructor" : "func",
+                isStatic, method is MethodInfo info ? DeclarationType(info.ReturnType) : null, args, Description(method),
+                (method as MethodInfo)?.ReturnParameter.GetCustomAttribute<ScriptDocAttribute>()?.Text);
         }
 
-        private string DeclarationType(Type type)
+        internal static Type DeclarationParameterType(Type type, out bool variadic)
+        {
+            if (type == typeof(ReadOnlySpan<ScriptDatum>))
+            {
+                variadic = true;
+                return typeof(ScriptDatum);
+            }
+            variadic = type.IsArray;
+            return variadic ? type.GetElementType() : type;
+        }
+
+        internal string DeclarationType(Type type)
         {
             if (type == typeof(void)) return "void";
             if (type == typeof(ScriptObject)) return "Object";
@@ -146,7 +138,7 @@ namespace AuroraScript.Compiler.Backend
         private static string MemberName(string name) => IsIdentifier(name) ? name :
             throw new InvalidOperationException($"Native member '{name}' cannot be declared in script.");
 
-        private static bool IsIdentifier(string name) =>
+        internal static bool IsIdentifier(string name) =>
             !string.IsNullOrEmpty(name) && AuroraLexer.IsIdentifierStart(name[0]) && name.All(AuroraLexer.IsIdentifierPart);
     }
 }

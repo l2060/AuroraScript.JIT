@@ -20,6 +20,166 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
     }
 
     [Fact]
+    public void OverloadedNativeMembersShareHoverAndSelectTheCalledDefinitionAndReturnType()
+    {
+        var service = CreateService();
+        var mainPath = Path.Combine(_root, "main.as");
+        var globalsPath = Path.Combine(_root, "globals.as");
+        const string globals = """
+            @global();
+            declare type Result { var Number size; }
+            /// Text codec.
+            declare type Codec {
+                static func read(Number n) String;
+                // Handwritten note.
+                /// Reads text.
+                /// @param s Source text.
+                /// @returns Parsed result.
+                static func read(String s, Boolean strict = false) Result;
+                static func read(int32 i) Boolean;
+                func read(Number n) String;
+                func read(String text) Result;
+                func write(Number value);
+                func write(...items);
+            }
+            """;
+        const string main = """
+            @module(MAIN);
+            export func run(Codec codec, String text, unknown) {
+                const item = Codec.read("typed");
+                Codec.read(10);
+                Codec.read(1.5);
+                codec.read(text);
+                codec.write(1, 2);
+                codec.read(unknown);
+                return item.size;
+            }
+            """;
+        service.OpenOrUpdateDocument(globalsPath, globals);
+        service.OpenOrUpdateDocument(mainPath, main);
+        var hover = service.GetHover(mainPath, PositionOf(main, "read"))!;
+        Assert.Contains("Text codec.", service.GetHover(mainPath, PositionOf(main, "Codec.read"))!.Contents);
+        Assert.Contains("Reads text.", hover.Contents);
+        Assert.Contains("Parsed result.", hover.Contents);
+        Assert.Contains("read(Number n) String", hover.Contents);
+        Assert.Contains("read(String s, Boolean strict = false) Result", hover.Contents);
+        Assert.DoesNotContain("String text", hover.Contents);
+        var help = service.GetSignatureHelp(mainPath, PositionOf(main, "\"typed\""))!;
+        Assert.Equal(3, help.Signatures.Count);
+        Assert.Equal(1, help.ActiveSignature);
+        Assert.Contains("strict = false", help.Signatures[1].Label);
+        Assert.Contains("Reads text.", help.Signatures[1].Documentation);
+        Assert.Contains("Source text.", help.Signatures[1].Parameters[0].Documentation);
+        Assert.DoesNotContain("Reads text.", help.Signatures[0].Documentation ?? "");
+        var rest = service.GetSignatureHelp(mainPath, PositionOf(main, "2);"))!;
+        Assert.Equal(1, rest.ActiveSignature);
+        Assert.Equal(0, rest.ActiveParameter);
+        foreach (var (call, target) in new[] {
+            ("read(\"typed", "read(String s"), ("read(10", "read(int32 i"), ("read(1.5", "read(Number n"),
+            ("read(text", "read(String text"), ("size;", "size;") })
+        {
+            var definition = service.GetDefinition(mainPath, PositionOf(main, call));
+            Assert.NotNull(definition);
+            Assert.Equal(PositionOf(globals, target), definition!.Range.Start);
+        }
+        Assert.Null(service.GetDefinition(mainPath, PositionOf(main, "read(unknown")));
+        var completion = Assert.Single(service.GetCompletions(mainPath, PositionAfter(main, "Codec.")).Items, i => i.Label == "read");
+        Assert.Contains("Handwritten note.", completion.Documentation);
+        Assert.Contains("Handwritten note.", hover.Contents);
+        var declaration = service.GetHover(globalsPath, PositionOf(globals, "read(String s"))!;
+        Assert.Contains("Handwritten note.", declaration.Contents);
+        Assert.DoesNotContain("read(Number", declaration.Contents);
+        Assert.DoesNotContain("Handwritten note.", service.GetHover(globalsPath, PositionOf(globals, "read(Number"))!.Contents);
+    }
+
+    [Fact]
+    public void ManualGlobalCommentsAppearAtDeclarationAndUseWithoutCrossingBlankLines()
+    {
+        var service = CreateService();
+        var globalsPath = Path.Combine(_root, "global.as");
+        var mainPath = Path.Combine(_root, "main.as");
+        const string globals = """
+            @global();
+            // Current version.
+            declare const VERSION;
+            // Game settings.
+            declare type Settings {
+                // Unrelated section.
+
+                var Number rate; // Updates per second.
+                // Number of players.
+                var int32 count;
+            }
+            """;
+        const string main = "@module(MAIN); export func run(Settings s) { return s.rate + s.count + VERSION; }";
+        service.OpenOrUpdateDocument(globalsPath, globals);
+        service.OpenOrUpdateDocument(mainPath, main);
+        foreach (var (name, note) in new[] { ("VERSION", "Current version."), ("Settings", "Game settings."),
+                     ("rate", "Updates per second."), ("count", "Number of players.") })
+        {
+            var declaration = PositionOf(globals, name);
+            Assert.Contains(note, service.GetHover(globalsPath, declaration)!.Contents);
+            Assert.Contains(note, service.GetHover(globalsPath, globals, declaration, _root)!.Contents);
+            var hover = service.GetHover(mainPath, PositionOf(main, name))!.Contents;
+            Assert.Contains(note, hover);
+            Assert.DoesNotContain("Unrelated section.", hover);
+        }
+    }
+
+    [Fact]
+    public void StructuralTypeAndFieldHoversShowManualNotes()
+    {
+        var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        const string source = """
+            @module(MAIN);
+            // Search state.
+            export type Grid {
+                // Cell count.
+                int32 size;
+                Number cost; // Cost per cell.
+            }
+            export func run(Grid grid) {
+                const copy = new Grid { size: grid.size, cost: grid.cost };
+                return copy.size;
+            }
+            """;
+        service.OpenOrUpdateDocument(path, source);
+        foreach (var occurrence in new[] { "Grid {", "Grid grid" })
+        {
+            var hover = service.GetHover(path, PositionOf(source, occurrence))!.Contents;
+            Assert.Contains("Search state.", hover);
+            Assert.Contains("Cell count.", hover);
+            Assert.Contains("Cost per cell.", hover);
+        }
+        foreach (var occurrence in new[] { "size;", "size:", "size," })
+            Assert.Contains("Cell count.", service.GetHover(path, PositionOf(source, occurrence))!.Contents);
+        Assert.Contains("Cost per cell.", service.GetHover(path, PositionOf(source, "cost }"))!.Contents);
+    }
+
+    [Fact]
+    public void TypedInitializerProvidesMembersAndTypeReferences()
+    {
+        var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        var source = """
+            @module(MAIN);
+            type Point { Number x; Number y; }
+            export func run() {
+                var p = new Point { y: 4, x: 3 };
+                return p.x;
+            }
+            """;
+        service.OpenOrUpdateDocument(path, source);
+        var members = service.GetCompletions(path, PositionAfter(source, "p."));
+        Assert.Contains(members.Items, item => item.Label == "y");
+        var hover = service.GetHover(path, PositionAfter(source, "p."));
+        Assert.Contains("Number", hover!.Contents);
+        var definition = service.GetDefinition(path, PositionOfLast(source, "Point"));
+        Assert.Equal(PositionOf(source, "Point"), definition!.Range.Start);
+    }
+
+    [Fact]
     public void ContractSignaturesRespectGlobalTypesAndLocalShadowing()
     {
         var service = CreateService();
@@ -325,6 +485,29 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void XmlNavigationRetainsTheElementTypeThroughNullableReturns()
+    {
+        var service = CreateService();
+        var path = Path.Combine(_root, "xml.as");
+        const string source = """
+            @module(TEST);
+            export func run(String input) {
+                const doc = XML.parse(input);
+                const item = doc.root.child("entry");
+                if (item == null) { return ""; }
+                return item.getAttribute("id");
+            }
+            """;
+        service.OpenOrUpdateDocument(path, source);
+        foreach (var (name, expected) in new[] { ("parse", "XmlDocument"), ("root", "XmlElement"),
+                     ("child", "XmlElement"), ("getAttribute", "String") })
+            Assert.Contains(expected, service.GetHover(path, PositionOf(source, name))!.Contents);
+        Assert.Contains(service.GetCompletions(path, PositionAfter(source, "item.")).Items, i => i.Label == "next");
+        Assert.NotNull(service.GetSignatureHelp(path, PositionAfter(source, "getAttribute(")));
+        Assert.NotNull(service.GetDefinition(path, PositionOf(source, "getAttribute")));
     }
 
     private AuroraLanguageService CreateService()

@@ -37,6 +37,38 @@ public sealed class HoverMarkupTests
         Assert.Equal(HoverRunKind.Identifier, KindOf(runs, "value"));
     }
 
+    [Theory]
+    [InlineData("int32")]
+    [InlineData("uint32")]
+    [InlineData("int64")]
+    [InlineData("uint64")]
+    [InlineData("Number")]
+    [InlineData("Boolean")]
+    [InlineData("Int8Array")]
+    [InlineData("Int32Array")]
+    [InlineData("Float64Array")]
+    [InlineData("point")]
+    public void ClassifiesTypesInFieldsParametersAndReturns(string type)
+    {
+        var lines = HoverMarkup.Parse($"```aurorascript\n{type} value;\nfunc get({type} key) {type};\n```");
+        var runs = lines.SelectMany(line => line.Runs).ToArray();
+        Assert.Equal(3, runs.Count(run => run.Text == type && run.Kind == HoverRunKind.Type));
+        Assert.Equal(HoverRunKind.Identifier, KindOf(runs, "value"));
+        Assert.Equal(HoverRunKind.Identifier, KindOf(runs, "key"));
+        Assert.Equal(HoverRunKind.Function, KindOf(runs, "get"));
+    }
+
+    [Fact]
+    public void ClassifiesIntegerAssertionsWithoutRecoloringIdentifiersOrNotes()
+    {
+        var lines = HoverMarkup.Parse("```aurorascript\nconst int32Count = raw as int32; // int32\n```\nint32");
+        Assert.Equal(HoverRunKind.Identifier, KindOf(lines[0].Runs, "int32Count"));
+        Assert.Equal(HoverRunKind.Identifier, KindOf(lines[0].Runs, "raw"));
+        Assert.Equal(HoverRunKind.Type, KindOf(lines[0].Runs, "int32"));
+        Assert.Equal(HoverRunKind.Comment, KindOf(lines[0].Runs, "// int32"));
+        Assert.Equal(HoverRunKind.Text, KindOf(lines[1].Runs, "int32"));
+    }
+
     [Fact]
     public void ParseClassifiesVariadicAndUnionParameters()
     {

@@ -2,6 +2,20 @@
 
 This document lists practical rules that match AuroraScript.JIT compiler and runtime behavior.
 
+## Inspect a hot path
+
+Compile with `aurora_analyze_script`. Match the function and source span to the loop or call under study. Sites are selected static observations. A missing site alone cannot prove that an operation is absent.
+
+| Observation | Decision |
+|---|---|
+| `DirectCall`, `DeclaredFieldRead`, `NumericArithmetic` | Keep proven values on this path. Verify the caller with real inputs. |
+| `DynamicPropertyRead`, `DynamicBinary`, `ValueCall` | Check whether input, getter or dispatch behavior must stay dynamic. |
+| `PackedRead`, `PackedWrite` | Check element range, precision, output capacity and reuse. |
+| `ObjectConstruction`, `ArrayConstruction`, `ClosureConstruction` inside a loop | Measure allocations. Preserve identity and capture lifetime when evaluating reuse. |
+| `ModuleRead` | Check the declared contract across every writer before making it stronger. |
+
+Use a reference implementation to compare results, exceptions and side effects. Warm both versions under identical host settings and alternate their order. Measure elapsed time and allocated bytes separately for the full workload and the kernel.
+
 ## Compilation Mode
 
 - `CompilationMode.Dynamic`: fastest in-memory path and best for production execution when persisted output is not needed.
@@ -154,13 +168,13 @@ for (var i = 0; i < count; i++) {
 }
 ```
 
-Cache loop bounds such as `values.length` before index loops. Do not put dynamic property reads directly in hot loop conditions.
+Cache a loop bound only when it is invariant or the algorithm needs the initial length. Read it each time when callbacks or mutations must affect the remaining iterations.
 
 Use closures when behavior needs captured state, not as a default loop abstraction.
 
 ## Dynamic Property Access
 
-Cache repeated dynamic lookups in local variables when the same value is used multiple times.
+Cache repeated dynamic lookups when the value is stable and skipping subsequent getters preserves behavior.
 
 ```as
 var items = model.items;
@@ -181,7 +195,7 @@ for (var i = 0; i < count; i++) {
 }
 ```
 
-Prefer `Array.withCapacity(count)` when the final capacity is known but the logical length must start at zero. `new Array(count)` creates `count` actual null slots and has different semantics. If an array crosses an ordinary object property or another dynamic boundary, subsequent access keeps full behavior but no longer has an exact compile-time array type.
+Prefer `Array.withCapacity(count)` when the final capacity is known but the logical length must start at zero. `new Array(count)` creates `count` actual null slots and has different semantics. If an array crosses an ordinary object property or another dynamic boundary, subsequent access can require dynamic lookup when the compiler cannot prove the array type.
 
 General Array `length` is writable: shrinking truncates and clears removed elements,
 while growing appends `null` slots. Packed-array `length` remains read-only.

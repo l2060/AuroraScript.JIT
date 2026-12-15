@@ -1,6 +1,7 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
+using AuroraScript.Compiler.Backend;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Serialization;
@@ -380,7 +381,7 @@ namespace AuroraScript.Compiler.Analyzer
                 IsTypeDeclarationStart())
             {
                 var token = this.Lexer.LookAtHead();
-                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, token, $"CompileBlock does not support module-level statement '{token.Value}'.");
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, token, $"CompileBlock does not support module-level statement '{token.Value}'.", "AS1101");
             }
         }
 
@@ -629,7 +630,7 @@ namespace AuroraScript.Compiler.Analyzer
                 var rightUnary = ParseExpression(op.Precedence);
                 if (op == Operator.PreIncrement || op == Operator.PreDecrement)
                 {
-                    EnsureMutationTarget(rightUnary, op);
+                    EnsureAssignableTarget(rightUnary, op);
                 }
                 var expression = new UnaryExpression(op, UnaryType.Prefix, rightUnary);
                 // SetDebug(expression, token); // Redundant if already handled
@@ -711,7 +712,7 @@ namespace AuroraScript.Compiler.Analyzer
                 var rightUnary = ParseExpression(op.Precedence);
                 if (op == Operator.PreIncrement || op == Operator.PreDecrement)
                 {
-                    EnsureMutationTarget(rightUnary, op);
+                    EnsureAssignableTarget(rightUnary, op);
                 }
                 var expression = new UnaryExpression(op, UnaryType.Prefix, rightUnary);
                 if (rightUnary != null) expression.Range = MergeRanges(range, rightUnary.Range);
@@ -853,8 +854,13 @@ namespace AuroraScript.Compiler.Analyzer
                 {
                     right = ParseExpression(op.Precedence - 1); // Right-associative
                     EnsureRightOperand(opSymbol, right);
-                    var assign = new AssignmentExpression(op, left, right);
-                    binary = assign;
+                    EnsureAssignableTarget(left, op);
+                    binary = left switch
+                    {
+                        GetPropertyExpression member => new SetPropertyExpression(member.Object, member.Property, right),
+                        GetElementExpression element => new SetElementExpression(element.Object, element.Index, right),
+                        _ => new AssignmentExpression(op, left, right)
+                    };
                 }
                 else if (isCompound)
                 {
@@ -880,7 +886,6 @@ namespace AuroraScript.Compiler.Analyzer
 
                 SetRange(binary, left.Range, right.Range);
 
-                if (binary is AssignmentExpression assignExp) return OptimizeAssignment(assignExp);
                 if (binary is CompoundExpression compoundExp) EnsureAssignableTarget(compoundExp.Left, op);
 
                 return binary;
@@ -889,7 +894,7 @@ namespace AuroraScript.Compiler.Analyzer
             // Postfix (++, --)
             if (op != null && op.Placement == OperatorPlacement.Postfix)
             {
-                EnsureMutationTarget(left, op);
+                EnsureAssignableTarget(left, op);
                 var unary = new UnaryExpression(op, UnaryType.Post, left);
                 // SetDebug(unary, opToken); // Redundant
                 unary.Range = MergeRanges(left.Range, opRange);
@@ -1655,31 +1660,32 @@ namespace AuroraScript.Compiler.Analyzer
 
         private void ValidateAmbientMembers(AmbientDeclaration type)
         {
-            var name = type.Name;
-            var memberNames = new HashSet<string>(StringComparer.Ordinal);
+            var groups = new Dictionary<(string, bool), AmbientMemberDeclaration>();
             var hasConstructor = false;
             foreach (var member in type.Members)
             {
                 if (member.Kind == AmbientMemberKind.Constructor)
                 {
                     if (hasConstructor)
-                    {
-                        throw new AuroraCompilationException(
-                            AuroraCompilationStage.Parsing,
-                            Lexer.FullPath,
-                            member.Range,
-                            $"Duplicate constructor in ambient type '{name.Value}'.");
-                    }
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, member.Range,
+                            $"Duplicate constructor in ambient type '{type.Name.Value}'.");
                     hasConstructor = true;
+                    continue;
                 }
-                else if (!memberNames.Add(AmbientMemberKey(member)))
+
+                var key = (member.Name.Value, member.IsStatic);
+                if (groups.TryAdd(key, member)) continue;
+                var previous = groups[key];
+                while (true)
                 {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        Lexer.FullPath,
-                        member.Name,
-                        $"Duplicate ambient member '{member.Name.Value}' in '{name.Value}'.");
+                    if (previous.Kind != AmbientMemberKind.Function || member.Kind != AmbientMemberKind.Function ||
+                        previous.HasSameParameters(member))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, member.Name,
+                            $"Duplicate ambient member '{member.Name.Value}' in '{type.Name.Value}'.");
+                    if (previous.NextOverload == null) break;
+                    previous = previous.NextOverload;
                 }
+                previous.NextOverload = member;
             }
         }
 
@@ -1818,23 +1824,21 @@ namespace AuroraScript.Compiler.Analyzer
         private IReadOnlyList<ParameterDeclaration> ParseAmbientFunctionArguments()
         {
             var parameters = ParseFunctionArguments();
-            for (var i = 0; i < parameters.Count; i++)
+            var optional = false;
+            foreach (var parameter in parameters)
             {
-                if (parameters[i].Initializer != null)
+                if (parameter.Initializer != null)
                 {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        Lexer.FullPath,
-                        parameters[i].Range,
-                        "Ambient declarations do not allow parameter default initializers.");
+                    if (!NativeDefault.IsValid(parameter.Initializer, parameter.DeclaredType?.DisplayName))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            parameter.Range, "Ambient parameter defaults must be literals compatible with the declared type.");
+                    optional = true;
                 }
+                else if (optional && !parameter.IsSpreadOperator)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                        parameter.Range, "Required parameters cannot follow an optional parameter.");
             }
             return parameters;
-        }
-
-        private static string AmbientMemberKey(AmbientMemberDeclaration member)
-        {
-            return member.IsStatic ? "static:" + member.Name.Value : member.Name.Value;
         }
 
         private bool IsAmbientFieldType()
@@ -2158,22 +2162,13 @@ namespace AuroraScript.Compiler.Analyzer
 
         private Statement ParseElseBlock()
         {
-            this.Lexer.Expect(Symbols.KW_ELSE);
-            // If next is IF, standard parse.
-            if (this.Lexer.TestSymbol(Symbols.KW_IF))
-            {
-                var block = new BlockStatement();
-                block.AddStatement(ParseIfBlock());
-                return OptimizeStatement(block);
-            }
-            else
-            {
-                var block = new BlockStatement();
-                var body = this.ParseStatement();
-                if (body == null) throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, this.Lexer.Previous(), "else body statement should not be empty");
-                block.AddStatement(body);
-                return OptimizeStatement(block);
-            }
+            var start = this.Lexer.NextRangeOfKind(Symbols.KW_ELSE);
+            var body = this.Lexer.TestSymbol(Symbols.KW_IF) ? ParseIfBlock() : ParseStatement();
+            if (body == null) throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, this.Lexer.Previous(), "else body statement should not be empty");
+
+            var block = new BlockStatement();
+            block.AddStatement(body);
+            return SetRange(block, start, body.Range);
         }
 
         private TryStatement ParseTryStatement()
@@ -3117,26 +3112,16 @@ namespace AuroraScript.Compiler.Analyzer
             new(AuroraCompilationStage.Parsing, Lexer.FullPath, expression.Range,
                 "Expected a lambda parameter name or a parameter with a default value.");
 
-        private Expression OptimizeAssignment(AssignmentExpression assignment)
-        {
-            EnsureAssignableTarget(assignment.Left, assignment.Operator);
-            if (assignment.Left is GetPropertyExpression getter)
-            {
-                var setter = new SetPropertyExpression(getter.Object, getter.Property, assignment.Right);
-                setter.Range = MergeRanges(assignment.Range, getter.Range);
-                return setter;
-            }
-            else if (assignment.Left is GetElementExpression eleGetter)
-            {
-                var setter = new SetElementExpression(eleGetter.Object, eleGetter.Index, assignment.Right);
-                setter.Range = MergeRanges(assignment.Range, eleGetter.Range);
-                return setter;
-            }
-            return assignment;
-        }
-
         private Expression ParseNewExpression(Operator op, SourceSpan newRange, Token token)
         {
+            if (IsTypeReferenceFollowedBy(Symbols.PT_LEFTBRACE))
+            {
+                var type = ParseTypeReference();
+                var initializer = (MapExpression)ParseObjectConstructor();
+                initializer.ConstructedType = type;
+                return SetRange(initializer, newRange, initializer.Range);
+            }
+
             var target = ParseExpression(Operator.FunctionCall.Precedence);
             if (target == null || !Lexer.TestSymbol(Symbols.PT_LEFTPARENTHESIS))
             {
@@ -3167,16 +3152,6 @@ namespace AuroraScript.Compiler.Analyzer
         }
 
         private void EnsureAssignableTarget(Expression target, Operator op)
-        {
-            if (target is NameExpression || target is GetPropertyExpression || target is GetElementExpression)
-            {
-                return;
-            }
-
-            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, target?.Range ?? this.Lexer.PeekRange(), $"Operator '{op?.Symbol?.Name}' requires an assignable target.");
-        }
-
-        private void EnsureMutationTarget(Expression target, Operator op)
         {
             if (target is NameExpression || target is GetPropertyExpression || target is GetElementExpression)
             {

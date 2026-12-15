@@ -5,96 +5,69 @@ using System.Threading;
 
 namespace AuroraScript.Compiler.Backend.Plans
 {
-    // A connected set of declarations shares one check method. Index identifies
-    // the declaration within that method, independently of names and aliases.
-    internal sealed class StructurePlan(TypeDeclaration type)
+    // Field order is the storage layout. Writable fields are invariant, including
+    // nested declarations. Matching therefore never recurses into an object graph.
+    internal sealed class StructurePlan
     {
-        public TypeDeclaration Type { get; } = type;
-        public StructurePlan[] Children { get; private set; }
-        public List<StructurePlan> Group { get; private set; }
-        public int Index { get; private set; }
-        public bool TrackIdentity { get; private set; } = true;
-        private List<StructurePlan> _parents;
+        public TypeDeclaration Type { get; }
+        public int Index { get; }
+        public string Identity { get; }
+        public string[] Contracts { get; }
+        private readonly Dictionary<string, int> _slots;
+        private Dictionary<StructurePlan, bool> _compatibility;
 
-        internal static Dictionary<TypeDeclaration, StructurePlan> Link(ModulePlan[] modules, CancellationToken token)
+        private StructurePlan(TypeDeclaration type, int index)
         {
-            if (!System.Array.Exists(modules, static m => m.Declaration.Types.Count != 0)) return null;
-            var plans = new Dictionary<TypeDeclaration, StructurePlan>(ReferenceEqualityComparer.Instance);
-            var pending = new List<StructurePlan>();
-            foreach (var module in modules)
+            Type = type;
+            Index = index;
+            Identity = type.Range.FileName + "#" + type.Name.Value;
+            Contracts = new string[type.Fields.Count];
+            _slots = new(type.Fields.Count, System.StringComparer.Ordinal);
+            for (int i = 0; i < type.Fields.Count; i++)
             {
-                var declarations = module.Declaration.Types;
-                for (var i = 0; i < declarations.Count; i++) Add(declarations[i]);
-            }
-
-            // Resolve each field in the declaring module, including imported shapes.
-            for (var i = 0; i < pending.Count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var plan = pending[i];
-                var fields = plan.Type.Fields;
-                for (var j = 0; j < fields.Count; j++)
+                var field = type.Fields[i];
+                _slots.Add(field.Name.Value, i);
+                var reference = field.Type;
+                Contracts[i] = reference.Declaration switch
                 {
-                    if (!TypeReferenceFacts.TryGetCustomType(plan.Type.Parent as ModuleDeclaration,
-                        fields[j].Type, out var nested)) continue;
-                    var child = Add(nested);
-                    (plan.Children ??= new StructurePlan[fields.Count])[j] = child;
-                    (child._parents ??= new()).Add(plan);
-                }
-            }
-
-            pending.Clear();
-            foreach (var plan in plans.Values)
-            {
-                if (plan._parents == null) pending.Add(plan);
-                if (plan.Group == null && (plan.Children != null || plan._parents != null))
-                    plan.BuildGroup();
-            }
-
-            // A unique path from a root cannot revisit an object under the same
-            // declaration. Cycles, joins and their descendants retain tracking.
-            for (var i = 0; i < pending.Count; i++)
-            {
-                var plan = pending[i];
-                plan.TrackIdentity = false;
-                if (plan.Children == null) continue;
-                foreach (var child in plan.Children)
-                    if (child?._parents.Count == 1) pending.Add(child);
-            }
-            foreach (var plan in plans.Values) plan._parents = null;
-            return plans;
-
-            StructurePlan Add(TypeDeclaration declaration)
-            {
-                if (!plans.TryGetValue(declaration, out var plan))
-                {
-                    plans.Add(declaration, plan = new(declaration));
-                    pending.Add(plan);
-                }
-                return plan;
+                    FunctionTypeDeclaration fn => "func:" + fn.Signature.Arity + ":" +
+                        TypeReferenceFacts.SignatureTypes(fn.Signature, out _),
+                    TypeDeclaration child => "type:" + child.Range.FileName + "#" + child.Name.Value,
+                    _ => reference.DisplayName
+                };
             }
         }
 
-        private void BuildGroup()
-        {
-            var group = new List<StructurePlan>();
-            Include(this);
-            for (var i = 0; i < group.Count; i++)
-            {
-                var plan = group[i];
-                if (plan.Children != null)
-                    foreach (var child in plan.Children) Include(child);
-                if (plan._parents != null)
-                    foreach (var parent in plan._parents) Include(parent);
-            }
+        internal int Slot(string name) => _slots.GetValueOrDefault(name, -1);
 
-            void Include(StructurePlan plan)
+        internal bool Accepts(StructurePlan source)
+        {
+            if (this == source) return true;
+            if (source.Contracts.Length < Contracts.Length) return false;
+            if (_compatibility != null && _compatibility.TryGetValue(source, out var result)) return result;
+            result = true;
+            for (int i = 0; i < Contracts.Length; i++)
             {
-                if (plan == null || plan.Group != null) return;
-                plan.Group = group;
-                plan.Index = group.Count;
-                group.Add(plan);
+                var slot = source.Slot(Type.Fields[i].Name.Value);
+                if (slot >= 0 && Contracts[i] == source.Contracts[slot]) continue;
+                result = false;
+                break;
             }
+            (_compatibility ??= new())[source] = result;
+            return result;
+        }
+
+        internal static Dictionary<TypeDeclaration, StructurePlan> Link(ModulePlan[] modules, CancellationToken token)
+        {
+            Dictionary<TypeDeclaration, StructurePlan> plans = null;
+            foreach (var module in modules)
+            foreach (var declaration in module.Declaration.Types)
+            {
+                token.ThrowIfCancellationRequested();
+                plans ??= new(ReferenceEqualityComparer.Instance);
+                plans.Add(declaration, new(declaration, plans.Count));
+            }
+            return plans;
         }
     }
 }

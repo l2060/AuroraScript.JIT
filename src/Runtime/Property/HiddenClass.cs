@@ -31,6 +31,7 @@ namespace AuroraScript.Runtime.Property
 
     internal sealed class HiddenClass
     {
+        internal readonly ScriptTypeDescriptor DeclaredType;
         private readonly HiddenProperty[] _properties;
         private Dictionary<TransitionKey, HiddenClass> _addTransitions;
         private Dictionary<TransitionKey, HiddenClass> _delTransitions;
@@ -57,8 +58,12 @@ namespace AuroraScript.Runtime.Property
             _enumerableKeys = Array.Empty<ScriptDatum>();
         }
 
-        private HiddenClass(HiddenProperty[] properties, ushort maxSlot, HiddenClass parent, string transitionName, bool transitionAddedProperty)
+        internal HiddenClass(ScriptTypeDescriptor type, HiddenProperty[] fields)
+            : this(fields, checked((ushort)fields.Length), null, null, false, type) { }
+
+        private HiddenClass(HiddenProperty[] properties, ushort maxSlot, HiddenClass parent, string transitionName, bool transitionAddedProperty, ScriptTypeDescriptor type)
         {
+            DeclaredType = type;
             _properties = properties;
             _maxSlot = maxSlot;
             _parent = parent;
@@ -85,7 +90,7 @@ namespace AuroraScript.Runtime.Property
             var afterCount = _properties.Length - index - 1;
             if (afterCount > 0) Array.Copy(_properties, index + 1, newProps, index, afterCount);
 
-            var newShape = new HiddenClass(newProps, _maxSlot, null!, null!, false);
+            var newShape = new HiddenClass(newProps, _maxSlot, null!, null!, false, DeclaredType);
             _delTransitions ??= new(2);
             _delTransitions[key] = newShape;
             return newShape;
@@ -164,7 +169,7 @@ namespace AuroraScript.Runtime.Property
                 newProps[^1] = new HiddenProperty(name, meta);
             }
 
-            var newShape = new HiddenClass(newProps, nextMaxSlot, this, name, index < 0);
+            var newShape = new HiddenClass(newProps, nextMaxSlot, this, name, index < 0, DeclaredType);
             _addTransitions ??= new(4);
             _addTransitions[key] = newShape;
             return newShape;

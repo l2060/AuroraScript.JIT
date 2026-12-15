@@ -68,8 +68,8 @@ public sealed class CompilerPerformanceRegressionTests
                 return value.x;
             }
             export func run() {
-                var a = { x: 1 };
-                var b = { x: 2 };
+                var a = new Point { x: 1 };
+                var b = new Point { x: 2 };
                 return [choose(a, b, true, true), choose(a, b, true, false),
                     choose(a, b, false, true), choose(a, b, false, false)];
             }

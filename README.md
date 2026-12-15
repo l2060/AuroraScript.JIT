@@ -69,7 +69,7 @@ Console.WriteLine(result); // 42
 
 ## 文档
 
-详细介绍、教程、逐对象 API Reference、性能基准、MCP、语言服务器和 Visual Studio 扩展已迁移到 Wiki：
+请在 Wiki 查阅详细介绍、教程、逐对象 API Reference、性能基准、MCP、语言服务器和 Visual Studio 扩展文档。
 
 - [Wiki 首页](https://github.com/l2060/AuroraScript.JIT/wiki)
 - [快速开始](https://github.com/l2060/AuroraScript.JIT/wiki/Getting-Started)

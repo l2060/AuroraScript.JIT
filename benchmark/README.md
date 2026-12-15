@@ -13,6 +13,10 @@ dotnet build benchmark -c Release -p:GeneratePackageOnBuild=false
 ./benchmark/CompareDatum.ps1 -Baseline artifacts/datum-before.dll
 ```
 
+Add `-ScriptTypes` to compare dynamic and declared reads, writes, construction
+and calls across field layouts. `dynamicRelay` passes dynamic fields through typed locals and parameters to an array literal. `packedCreate` stores shared and fresh arrays in a typed object. `checkedCall` measures dynamic inputs to a declared native signature, `branchRelay` tests conditional assignments, and `temporaryRead` measures immediate reads and destructuring of literals. `mapReceiver` measures two writes to a shared HashMap per iteration. Allocation samples use 16 calls each, independently of the adaptive timing batch. The probe selects the initializer syntax supported
+by the loaded engine. Keep the same JIT settings for both processes.
+
 The probe loads each DLL in a fresh process, alternates the order for five pairs
 and pins to the first allowed CPU on Windows. Each workload warms up, validates
 results and measures seven batches of 32,768-element operations. The report shows

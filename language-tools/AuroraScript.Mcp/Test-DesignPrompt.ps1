@@ -42,7 +42,16 @@ try {
     $server.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
     $prompts = Invoke-AuroraRequest 'prompts/list'
     if ($prompts.prompts.name -notcontains 'aurora_design_script') { throw 'Missing design prompt' }
-    $guide = Invoke-AuroraTool 'get_document' @{ id = 'typed-patterns' }
+    $invalid = Invoke-AuroraTool 'list_examples' @{ kind = 'invalid' } | ConvertFrom-Json
+    foreach ($path in 'invalid/implicit-script-object.as', 'invalid/missing-script-field.as') {
+        $example = $invalid.invalid | Where-Object path -eq $path
+        $source = Invoke-AuroraTool 'get_example' @{ path = $path }
+        $result = Invoke-AuroraTool 'check_script' @{ source = $source } | ConvertFrom-Json
+        if (!$example -or $result.valid -or $result.diagnostics[0].code -ne $example.code) {
+            throw "Unexpected diagnostic for $path. $result"
+        }
+    }
+    $guide = Invoke-AuroraTool 'get_document' @{ id = 'guide' }
     $manifest = Invoke-AuroraTool 'list_examples' @{ kind = 'valid' } | ConvertFrom-Json
     foreach ($pattern in 'jobs', 'packed') {
         $path = if ($pattern -eq 'jobs') { 'valid/typed-jobs.as' } else { 'valid/packed-scale.as' }

@@ -293,6 +293,12 @@ public sealed class ParserSyntaxTests
     [InlineData("@global();\ndeclare class Host { constructor(); }", "only allows")]
     [InlineData("@global();\ndeclare module Host { const VALUE; }", "only allows")]
     [InlineData("@global();\ndeclare type Host { constructor(); constructor(); }", "Duplicate constructor")]
+    [InlineData("@global(); declare type Host { func f(Number x); func f(Number y) String; }", "Duplicate ambient member")]
+    [InlineData("@global(); declare type Host { func f(x); func f(x = null); }", "Duplicate ambient member")]
+    [InlineData("@global(); declare type Host { func f(x = 1, y); }", "Required parameters")]
+    [InlineData("@global(); declare type Host { func f(x = value); }", "must be literals")]
+    [InlineData("@global(); declare type Host { func f(Number x = 'oops'); }", "must be literals")]
+    [InlineData("@global(); declare type Host { func f(Number x = Number.unknown); }", "must be literals")]
     [InlineData("@global();\ndeclare type Host { var value; func value(); }", "Duplicate ambient member")]
     [InlineData("@global();\ndeclare type Invalid(Number value = 1) Number;", "cannot use defaults")]
     public void RejectsInvalidAmbientDeclarations(string source, string message)

@@ -331,7 +331,7 @@ namespace AuroraScript.Runtime.Types
                     return;
                 }
             }
-            InternalDefine(key, value);
+            InternalDefine(key, value, context: ctx);
         }
 
         /// <summary>
@@ -442,7 +442,7 @@ namespace AuroraScript.Runtime.Types
             InternalDefine(key, ScriptDatum.FromObject(value), writeable, enumerable, force);
         }
 
-        internal void InternalDefine(string key, ScriptDatum value, bool writeable = true, bool enumerable = true, bool force = false)
+        internal void InternalDefine(string key, ScriptDatum value, bool writeable = true, bool enumerable = true, bool force = false, ScriptContext context = null)
         {
             var propertyFlags = (writeable ? PropertyFlags.Writable : 0)
                 | (enumerable ? PropertyFlags.Enumerable : 0);
@@ -451,14 +451,14 @@ namespace AuroraScript.Runtime.Types
                 propertyFlags |= existing.Flags &
                     (PropertyFlags.ModuleExport | PropertyFlags.NativeFunction);
             }
-            InternalDefine(key, value, propertyFlags, force);
+            InternalDefine(key, value, propertyFlags, force, context);
         }
 
         internal void InternalDefine(
             string key,
             ScriptDatum value,
             PropertyFlags propertyFlags,
-            bool force = false)
+            bool force = false, ScriptContext context = null)
         {
             if (Immutable) return;
             EnsureWritable();
@@ -468,6 +468,13 @@ namespace AuroraScript.Runtime.Types
             if (alreadyExists)
             {
                 if (!force && !meta.Writable) ThrowHelper.ThrowDisableWritable();
+                if (hiddenClass.DeclaredType is { } type && meta.Slot < type.Count)
+                {
+                    if (propertyFlags != meta.Flags || value.Reference is BondingAccessor)
+                        throw new AuroraRuntimeException($"Cannot redefine declared field '{key}'.");
+                    propertyValues[meta.Slot] = type.ValidateWrite(meta.Slot, context, value);
+                    return;
+                }
             }
 
             hiddenClass = hiddenClass.AddProperty(key, propertyFlags, out meta);
@@ -565,6 +572,8 @@ namespace AuroraScript.Runtime.Types
             {
                 EnsureWritable();
                 if (!meta.Writable) ThrowHelper.ThrowDisableWritable();
+                if (hiddenClass.DeclaredType is { } type && meta.Slot < type.Count)
+                    throw new AuroraRuntimeException($"Cannot delete declared field '{key}'.");
                 hiddenClass = hiddenClass.RemoveProperty(key);
                 propertyValues[meta.Slot] = default;
                 if (propertyAccessors != null && meta.Slot < propertyAccessors.Length)
@@ -587,6 +596,8 @@ namespace AuroraScript.Runtime.Types
         internal void ClearProperties()
         {
             if (Immutable || IsFrozen) return;
+            if (hiddenClass.DeclaredType != null)
+                throw new AuroraRuntimeException("Cannot clear declared fields.");
             hiddenClass = HiddenClass.Root;
             propertyValues = Array.Empty<ScriptDatum>();
             propertyAccessors = null;
@@ -766,6 +777,12 @@ namespace AuroraScript.Runtime.Types
                 var descriptor = GetOwnProperty(meta.Slot);
                 if (target.hiddenClass.TryGet(key, out var targetMeta))
                 {
+                    if (target.hiddenClass.DeclaredType is { } type && targetMeta.Slot < type.Count)
+                    {
+                        if (descriptor.IsAccessor) throw new AuroraRuntimeException($"Cannot redefine declared field '{key}'.");
+                        target.SetPropertyDatum(context, key, property);
+                        continue;
+                    }
                     if (targetMeta.Writable || force)
                     {
                         target.InternalDefine(key, property, meta.Flags, force);

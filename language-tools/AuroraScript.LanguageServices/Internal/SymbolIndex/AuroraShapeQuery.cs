@@ -30,7 +30,7 @@ internal static class AuroraShapeQuery
             return new CompletionResult(Array.Empty<CompletionItem>());
         }
 
-        return GetFieldCompletions(shape);
+        return GetFieldCompletions(shape, DocumentationLines(index, shape, module.Path));
     }
 
     public static CompletionResult GetFieldCompletionsForName(
@@ -50,10 +50,10 @@ internal static class AuroraShapeQuery
             return new CompletionResult(Array.Empty<CompletionItem>());
         }
 
-        return GetFieldCompletions(shape);
+        return GetFieldCompletions(shape, DocumentationLines(index, shape, module.Path));
     }
 
-    private static CompletionResult GetFieldCompletions(TypeDeclaration shape)
+    private static CompletionResult GetFieldCompletions(TypeDeclaration shape, string[] lines)
     {
         var items = new List<CompletionItem>(shape.Fields.Count);
         foreach (var field in shape.Fields)
@@ -62,13 +62,21 @@ internal static class AuroraShapeQuery
             items.Add(new CompletionItem(field.Name.Value,
                 method == null ? CompletionItemKind.Property : CompletionItemKind.Method,
                 method == null ? field.Type.DisplayName : FormatMethod(method),
-                documentation: null, readOnly: false));
+                documentation: AmbientDocumentation.Read(lines, field.Range)?.Summary, readOnly: false));
         }
         return new CompletionResult(items);
     }
 
     private static string FormatMethod(FunctionTypeDeclaration method) =>
         CallableDisplay.Format("func", method.Name.Value, method.Signature);
+
+    internal static void AppendFieldSignature(StringBuilder builder, TypeFieldDeclaration field)
+    {
+        if (field.Method is { } method)
+            CallableDisplay.Append(builder, "func", method.Name.Value, method.Signature);
+        else
+            builder.Append(field.Type.DisplayName).Append(' ').Append(field.Name.Value);
+    }
 
     public static bool TryGetFieldHover(
         ModuleDeclaration module,
@@ -83,21 +91,52 @@ internal static class AuroraShapeQuery
                 module,
                 index,
                 sourcePath,
-                out var field))
+                out var field,
+                out var name))
         {
             return false;
         }
 
-        var range = context.PropertyAccess!.Property is NameExpression property
-            ? TextRange.FromSourceSpan(property.Identifier.Range)
-            : TextRange.FromSourceSpan(context.PropertyAccess.Property.Range);
-        var builder = new StringBuilder();
-        builder
-            .Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n')
-            .Append(field.Method != null ? FormatMethod(field.Method) : field.Type.DisplayName + " " + field.Name.Value)
-            .Append("\n```");
-        hover = new HoverResult(builder.ToString(), range);
+        hover = CreateFieldHover(field, name, DocumentationLines(index, field, sourcePath));
         return true;
+    }
+
+    internal static string[] DocumentationLines(AuroraWorkspaceIndex? index, AstNode node, string? path) =>
+        index?.TryGetModule(GetDeclaringPath(node, path))?.DocumentationLines ?? Array.Empty<string>();
+
+    internal static HoverResult CreateTypeHover(TypeDeclaration declaration, TextRange range, string[] lines)
+    {
+        var builder = new StringBuilder();
+        builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n');
+        if (declaration.Access == MemberAccess.Export)
+        {
+            builder.Append("export ");
+        }
+        builder.Append("type ").Append(declaration.Name.Value).Append(" {\n");
+        for (var i = 0; i < declaration.Fields.Count; i++)
+        {
+            builder.Append("    ");
+            AuroraShapeQuery.AppendFieldSignature(builder, declaration.Fields[i]);
+            builder.Append(';');
+            if (AmbientDocumentation.Read(lines, declaration.Fields[i].Range)?.Summary is { } note)
+                builder.Append(" // ").Append(note.Replace("\n", "\n    // "));
+            builder.Append('\n');
+        }
+        builder.Append("}\n```");
+        if (AmbientDocumentation.Read(lines, declaration.Range)?.Summary is { } summary)
+            builder.Append("\n\n").Append(summary);
+        return new HoverResult(builder.ToString(), range);
+    }
+
+    internal static HoverResult CreateFieldHover(TypeFieldDeclaration field, Token name, string[] lines)
+    {
+        var builder = new StringBuilder();
+        builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n');
+        AppendFieldSignature(builder, field);
+        builder.Append("\n```");
+        if (AmbientDocumentation.Read(lines, field.Range)?.Summary is { } summary)
+            builder.Append("\n\n").Append(summary);
+        return new HoverResult(builder.ToString(), TextRange.FromSourceSpan(name.Range));
     }
 
     public static bool TryGetFieldDefinition(
@@ -112,7 +151,8 @@ internal static class AuroraShapeQuery
                 module.Module,
                 index,
                 module.Path,
-                out var field))
+                out var field,
+                out _))
         {
             return false;
         }
@@ -208,23 +248,27 @@ internal static class AuroraShapeQuery
         ModuleDeclaration module,
         AuroraWorkspaceIndex? index,
         string? sourcePath,
-        out TypeFieldDeclaration field)
+        out TypeFieldDeclaration field,
+        out Token name)
     {
         field = null!;
-        if (context.PropertyAccess == null ||
-            !context.IsOnPropertyName ||
-            context.PropertyAccess.Property is not NameExpression property ||
-            !TryGetShape(
-                context.PropertyAccess.Object,
-                module,
-                index,
-                sourcePath,
-                out var shape))
+        if (context.Expression is MapKeyValueExpression { Parent: MapExpression { ConstructedType: { } type } } entry)
+        {
+            name = entry.Key;
+            return TryResolveType(module, type, index, sourcePath, out var owner) &&
+                owner.TryGetField(name.Value, out field);
+        }
+
+        name = null!;
+        if (!context.IsOnPropertyName ||
+            context.PropertyAccess?.Property is not NameExpression property ||
+            !TryGetShape(context.PropertyAccess.Object, module, index, sourcePath, out var shape))
         {
             return false;
         }
 
-        return shape.TryGetField(property.Identifier.Value, out field);
+        name = property.Identifier;
+        return shape.TryGetField(name.Value, out field);
     }
 
     private static bool TryGetTypeReference(
@@ -257,6 +301,9 @@ internal static class AuroraShapeQuery
 
         switch (expression)
         {
+            case MapExpression { ConstructedType: { } constructed }:
+                reference = constructed;
+                return true;
             case CheckExpression check:
                 if (check.AssertedType == null)
                 {
@@ -532,6 +579,9 @@ internal static class AuroraShapeQuery
         resolvePath = usePath ?? string.Empty;
         switch (initializer)
         {
+            case MapExpression { ConstructedType: { } constructed }:
+                reference = constructed;
+                return true;
             case CheckExpression check when check.AssertedType != null:
                 reference = check.AssertedType;
                 return true;

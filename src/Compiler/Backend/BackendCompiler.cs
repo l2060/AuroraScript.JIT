@@ -544,7 +544,7 @@ namespace AuroraScript.Compiler.Backend
             var existingLocation = FormatLocation(existing.Declaration?.Range ?? SourceSpan.None);
             throw new AuroraCompilationException(AuroraCompilationStage.Binding, 
                 declaration ?? existing.Declaration,
-                $"Duplicate declaration '{name}' in module scope. Previous declaration: {existingLocation}.");
+                $"Duplicate declaration '{name}' in module scope. Previous declaration: {existingLocation}.", "AS2201");
         }
 
         private static string FormatLocation(SourceSpan range)

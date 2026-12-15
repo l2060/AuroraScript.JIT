@@ -1,6 +1,8 @@
-﻿using AuroraScript.Runtime.Interop;
-using AuroraScript.Core;
+﻿using AuroraScript.Core;
+using AuroraScript.Runtime.Interop;
+using AuroraScript.Runtime.Property;
 using AuroraScript.Runtime.Types;
+using System;
 using System.Collections.Generic;
 
 namespace AuroraScript.Runtime
@@ -22,10 +24,13 @@ namespace AuroraScript.Runtime
         /// </summary>
         public readonly AuroraEngine Engine;
 
-        /// <summary>
-        /// A collection of all modules loaded within this global scope.
-        /// </summary>
+        internal ScriptTypeDescriptor[] ScriptTypes;
+
+        // The script-visible registry holds one entry per resolved full path.
         internal readonly ScriptObject Modules = new ScriptObject();
+
+        // A position hint never retains a module or a closure across registry writes.
+        private int _modulePosition;
 
         /// <summary>
         /// A hash map connecting emitted source path hashes to their metadata for stack traces.
@@ -167,52 +172,32 @@ namespace AuroraScript.Runtime
         /// <param name="name">The explicit module name, or null for an anonymous module.</param>
         /// <param name="source">The resolved source that identifies the module.</param>
         /// <returns>The existing or newly created <see cref="ScriptModule"/>.</returns>
-        internal ScriptModule EnsureModule(string name, ScriptSourceReference source)
+        internal ScriptModule EnsureModule(string name, ScriptSourceReference source) =>
+            GetOrRegisterModule(name, source, source.FullPath.GetHashCode(), null);
+
+        internal void RegisterModule(int hash, ScriptModule module) =>
+            GetOrRegisterModule(module.Name, module.Source, hash, module);
+
+        private ScriptModule GetOrRegisterModule(string name, in ScriptSourceReference source, int hash, ScriptModule supplied)
         {
             if (TryGetModuleByPath(source.FullPath, out var module))
             {
-                if (!string.IsNullOrEmpty(name) &&
-                    !string.Equals(module.Name, name, System.StringComparison.Ordinal))
-                {
+                if (!string.IsNullOrEmpty(name) && module.Name != name)
                     throw new AuroraRuntimeException(
                         $"Module source '{source.FullPath}' is already loaded with a different explicit name.");
-                }
-
-                sourcePathHash[source.FullPath.GetHashCode()] = new ModuleMeta(module.Source);
-                return module;
             }
-
-            EnsureModuleNameAvailable(name, source.FullPath);
-            module = new ScriptModule(name, source);
-            Modules.Define(source.FullPath, module, true, true);
-            sourcePathHash[source.FullPath.GetHashCode()] = new ModuleMeta(source);
-            return module;
-        }
-
-        /// <summary>
-        /// Registers a module into the global module registry.
-        /// </summary>
-        /// <param name="hash">The source path hash embedded in emitted locations.</param>
-        /// <param name="module">The module instance to register.</param>
-        /// <exception cref="AuroraRuntimeException">Thrown when the source or explicit name conflicts with a loaded module.</exception>
-        internal void RegisterModule(int hash, ScriptModule module)
-        {
-            if (TryGetModuleByPath(module.Source.FullPath, out var existing))
+            else
             {
-                if (!string.IsNullOrEmpty(module.Name) &&
-                    !string.Equals(existing.Name, module.Name, System.StringComparison.Ordinal))
-                {
+                if (TryGetModule(name, out var existing))
                     throw new AuroraRuntimeException(
-                        $"Module source '{module.Source.FullPath}' is already loaded with a different explicit name.");
-                }
+                        $"Module name '{name}' is already used by source '{existing.Source.FullPath}', not '{source.FullPath}'.");
 
-                sourcePathHash[hash] = new ModuleMeta(existing.Source);
-                return;
+                module = supplied ?? new ScriptModule(name, source);
+                Modules.Define(source.FullPath, module, true, true);
             }
 
-            EnsureModuleNameAvailable(module.Name, module.Source.FullPath);
-            Modules.Define(module.Source.FullPath, module, true, true);
             sourcePathHash[hash] = new ModuleMeta(module.Source);
+            return module;
         }
 
         /// <summary>
@@ -225,12 +210,29 @@ namespace AuroraScript.Runtime
         {
             if (!string.IsNullOrEmpty(name))
             {
-                var keys = Modules.EnumerationKeys();
-                for (var i = 0; i < keys.Count; i++)
+                var entries = Modules.OwnProperties;
+                var position = _modulePosition;
+                if ((uint)position < (uint)entries.Length && entries[position].Meta.Enumerable)
                 {
-                    if (Modules.GetPropertyValue(keys[i]) is ScriptModule candidate &&
-                        string.Equals(candidate.Name, name, System.StringComparison.Ordinal))
+                    var property = Modules.GetOwnProperty(entries[position].Meta.Slot);
+                    if (property.Getter == null && property.Datum.Reference is ScriptModule hit && hit.Name == name)
                     {
+                        module = hit;
+                        return true;
+                    }
+                }
+
+                // Deleting an entry can move its neighbors without changing their slots.
+                for (var i = 0; i < entries.Length; i++)
+                {
+                    ref readonly var entry = ref entries[i];
+                    if (!entry.Meta.Enumerable) continue;
+                    var property = Modules.GetOwnProperty(entry.Meta.Slot);
+                    if (property.Getter != null || property.Datum.Reference is BondingAccessor)
+                        return TryGetModuleByKey(entries.Slice(i), name, out module);
+                    if (property.Datum.Reference is ScriptModule candidate && candidate.Name == name)
+                    {
+                        _modulePosition = i;
                         module = candidate;
                         return true;
                     }
@@ -253,21 +255,24 @@ namespace AuroraScript.Runtime
 
         internal bool TryGetModuleByPath(string fullPath, out ScriptModule module)
         {
-            var ext = Modules.GetPropertyValue(fullPath);
-            if (ext is ScriptModule exact)
+            if (Modules.GetPropertyDatum(null, fullPath).Reference is ScriptModule exact)
             {
                 module = exact;
                 return true;
             }
 
-            var keys = Modules.EnumerationKeys();
-            for (var i = 0; i < keys.Count; i++)
+            // Exact property lookup is ordinal. Only a case-insensitive path
+            // comparer can find a different key after an exact miss.
+            if (ScriptPath.Comparer != StringComparer.Ordinal)
             {
-                if (ScriptPath.Comparer.Equals(keys[i], fullPath) &&
-                    Modules.GetPropertyValue(keys[i]) is ScriptModule candidate)
+                foreach (ref readonly var entry in Modules.OwnProperties)
                 {
-                    module = candidate;
-                    return true;
+                    if (entry.Meta.Enumerable && ScriptPath.Comparer.Equals(entry.Name, fullPath) &&
+                        Modules.GetPropertyDatum(null, entry.Name).Reference is ScriptModule candidate)
+                    {
+                        module = candidate;
+                        return true;
+                    }
                 }
             }
 
@@ -275,15 +280,21 @@ namespace AuroraScript.Runtime
             return false;
         }
 
-        private void EnsureModuleNameAvailable(string name, string fullPath)
+        // A custom getter can change subsequent slots. Resolve the remaining
+        // keys against the live registry and never cache across a getter.
+        private bool TryGetModuleByKey(ReadOnlySpan<HiddenProperty> entries, string name, out ScriptModule module)
         {
-            if (string.IsNullOrEmpty(name) || !TryGetModule(name, out var existing))
+            foreach (ref readonly var entry in entries)
             {
-                return;
+                if (entry.Meta.Enumerable && Modules.GetPropertyDatum(null, entry.Name).Reference is ScriptModule candidate &&
+                    candidate.Name == name)
+                {
+                    module = candidate;
+                    return true;
+                }
             }
-
-            throw new AuroraRuntimeException(
-                $"Module name '{name}' is already used by source '{existing.Source.FullPath}', not '{fullPath}'.");
+            module = null;
+            return false;
         }
 
         /// <summary>

@@ -1,6 +1,5 @@
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Compiler.Ast;
-using System.Text;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Tokens;
 using AuroraScript.Compiler.Backend.Code;
@@ -14,28 +13,6 @@ namespace AuroraScript.Compiler.Backend.Emission
 {
     internal static class ClosureMaterializer
     {
-        // A single literal shared by all closures of the same signature. Unannotated
-        // slots are wildcards. Nominal references use the defining module, not a local alias.
-        internal static string SignatureTypes(CallableSignature signature, out int arity)
-        {
-            arity = signature.Arity;
-            var fixedCount = arity < 0 ? ~arity : arity;
-            if (fixedCount > short.MaxValue)
-                throw new AuroraCompilationException(AuroraCompilationStage.Emission, signature.Parameters[short.MaxValue],
-                    "Callable signature exceeds the supported parameter count.");
-            StringBuilder types = null;
-            for (var i = 0; i <= fixedCount; i++)
-            {
-                var type = signature.GetSlot(i);
-                if (types != null && i != 0) types.Append('\0');
-                if (type == null) continue;
-                types ??= new StringBuilder().Append('\0', i);
-                if (type.Declaration != null) types.Append(type.Declaration.Range.FileName).Append('#');
-                types.Append(type.Name);
-            }
-            return types?.ToString();
-        }
-
         public static bool CanMaterialize(FunctionPlan function, bool requireName)
         {
             return function != null &&
@@ -65,7 +42,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 session.Builder.LoadStringConstant(il, function.Name);
             }
             il.Emit(OpCodes.Newobj, GetClosureConstructor(function.CallConvention));
-            var types = SignatureTypes(function.Declaration.Signature, out var arity);
+            var types = TypeReferenceFacts.SignatureTypes(function.Declaration.Signature, out var arity);
             if (types != null || function.CallConvention == FunctionCallConvention.Span)
             {
                 il.Emit(OpCodes.Dup);

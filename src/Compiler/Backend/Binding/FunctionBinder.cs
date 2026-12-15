@@ -651,7 +651,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                 var scopeName = existing.ScopeId == 0 ? "function scope" : "block scope";
                 throw new AuroraCompilationException(AuroraCompilationStage.Binding, 
                     declaration ?? existing.Declaration,
-                    $"Duplicate declaration '{name}' in {scopeName}. Previous declaration: {existingLocation}.");
+                    $"Duplicate declaration '{name}' in {scopeName}. Previous declaration: {existingLocation}.", "AS2201");
             }
 
             private static string FormatLocation(SourceSpan range)

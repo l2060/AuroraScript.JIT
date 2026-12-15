@@ -113,7 +113,7 @@ public sealed class LanguageContractRegressionTests
             func read(Exact p) { return [p.a, p.b]; }
             func delayed(Exact p) { return () => p.a; }
             export func run() {
-                var p = { a: 1, b: 5L };
+                var p = new Exact { a: 1, b: 5L };
                 var values = read(p);
                 return [values[0], values[1], typeof p.a, typeof p.b, delayed(p)()];
             }
@@ -125,8 +125,8 @@ public sealed class LanguageContractRegressionTests
             Assert.Equal(1L, values.GetElement(0).Int64);
             Assert.Equal(ValueKind.UInt64, values.GetElement(1).Kind);
             Assert.Equal(5UL, values.GetElement(1).UInt64);
-            ScriptAssert.Equal("number", values.GetElement(2));
-            ScriptAssert.Equal("int64", values.GetElement(3));
+            ScriptAssert.Equal("int64", values.GetElement(2));
+            ScriptAssert.Equal("uint64", values.GetElement(3));
             Assert.Equal(ValueKind.Int64, values.GetElement(4).Kind);
             Assert.Equal(1L, values.GetElement(4).Int64);
         }
@@ -152,7 +152,7 @@ public sealed class LanguageContractRegressionTests
             func field(Box b, n) { return b.f(n); }
             export func run() { return alias(raw); }
             export func badResult() { return named()(1); }
-            export func badField() { return field({f: id}, 'bad'); }
+            export func badField() { return field(new Box {f: id}, 'bad'); }
             export func badCast(n) { return (id as F)(n); }
             export func badCount() { var f = id as F; return f(); }
             export func wide() { var table = [last as Wide]; return table[0](...[1,2,3,4,5,6,7,8]); }
@@ -178,6 +178,7 @@ public sealed class LanguageContractRegressionTests
         workspace.WriteSource("lib.as", """
             type Inner { Number n; }
             export type Point { Inner p; }
+            export func make(Number n) Point { return new Point {p: new Inner {n:n}}; }
             export type Callback(Point p) Number;
             export native func read(Point p) Number { return p.p.n; }
             """);
@@ -185,12 +186,12 @@ public sealed class LanguageContractRegressionTests
             @module(TEST);
             import lib from './lib';
             type Inner { String text; }
-            func caller(lib.Callback f) { return f({p: {n: 5}}); }
+            func caller(lib.Callback f) { return f(lib.make(5)); }
             func read(lib.Point p) Number { return p.p.n; }
             func shadow(lib) { return lib.Point; }
-            func write(lib.Point p) { p.p = {text: 'bad'}; }
-            export func run() { return [lib.read({p: {n: 3}}), caller(read), shadow({Point: 8})]; }
-            export func invalid() { write({p: {n: 1}}); }
+            func write(p) { p.p = new Inner {text: 'bad'}; }
+            export func run() { return [lib.read(lib.make(3)), caller(read), shadow({Point: 8})]; }
+            export func invalid() { write(lib.make(1)); }
             """, mode);
         using (domain)
         {

@@ -5,6 +5,7 @@ using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace AuroraScript.Compiler.Backend.Code
 {
@@ -16,6 +17,39 @@ namespace AuroraScript.Compiler.Backend.Code
     /// </summary>
     internal static class TypeReferenceFacts
     {
+        // A single literal shared by all closures of the same signature. Unannotated
+        // slots are wildcards. Nominal references use the defining module.
+        internal static string SignatureTypes(CallableSignature signature, out int arity)
+        {
+            arity = signature.Arity;
+            var fixedCount = arity < 0 ? ~arity : arity;
+            if (fixedCount > short.MaxValue)
+                throw new AuroraCompilationException(AuroraCompilationStage.Emission, signature.Parameters[short.MaxValue],
+                    "Callable signature exceeds the supported parameter count.");
+            StringBuilder types = null;
+            for (var i = 0; i <= fixedCount; i++)
+            {
+                var type = signature.GetSlot(i);
+                if (types != null && i != 0) types.Append('\0');
+                if (type == null) continue;
+                types ??= new StringBuilder().Append('\0', i);
+                if (type.Declaration != null) types.Append(type.Declaration.Range.FileName).Append('#');
+                types.Append(type.Name);
+            }
+            return types?.ToString();
+        }
+
+        public static FunctionPlan GetImportedFunction(ModulePlan module,
+            IReadOnlyDictionary<NameExpression, BoundName> names, Expression target)
+        {
+            if (target is GetPropertyExpression { Object: NameExpression owner, Property: NameExpression member } &&
+                names.TryGetValue(owner, out var binding) && !binding.IsLocal && binding.ModuleSymbol.IsValid &&
+                module.TryGetImportedModule(binding.ModuleSymbol, out var imported) &&
+                imported.TryGetExportedFunction(member.Identifier.Value, out var function) && !function.IsReassigned)
+                return function;
+            return null;
+        }
+
         public static TypeReference GetBindingContract(ModulePlan module, FunctionPlan function, BoundName binding)
         {
             var local = binding.Local;

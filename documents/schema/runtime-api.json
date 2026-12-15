@@ -617,7 +617,7 @@
         {
           "parameters": [
             {
-              "name": "capacity",
+              "name": "length",
               "type": "number",
               "optional": true
             }
@@ -625,10 +625,10 @@
           "returns": "array",
           "notes": {
             "en": [
-              "Creates an empty array. A single numeric argument reserves capacity."
+              "Creates a growable array with the requested length and null elements. The default length is zero."
             ],
             "zh-CN": [
-              "创建空数组。单个数字参数用于预留容量。"
+              "创建指定长度的可增长数组，各元素初始化为 null。默认长度为零。"
             ]
           }
         }
@@ -706,10 +706,10 @@
           "returns": "array",
           "notes": {
             "en": [
-              "Creates an array with reserved capacity."
+              "Reserves capacity in a growable array with length zero."
             ],
             "zh-CN": [
-              "创建预留容量的数组。"
+              "创建预留容量的可增长数组，初始长度为零。"
             ]
           }
         }
@@ -1956,6 +1956,107 @@
         ]
       }
     },
+    "XML": {
+      "kind": "type",
+      "members": {
+        "parse": {
+          "kind": "method",
+          "parameters": [
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ],
+          "returns": "XmlDocument",
+          "notes": {
+            "en": [
+              "Parse a single XML document from text. DTDs and external resources are disabled."
+            ],
+            "zh-CN": [
+              "解析单一 XML 文档，禁止 DTD 和外部资源。"
+            ]
+          }
+        },
+        "create": {
+          "kind": "method",
+          "parameters": [
+            {
+              "name": "localName",
+              "type": "string"
+            },
+            {
+              "name": "namespaceUri",
+              "type": "string",
+              "optional": true,
+              "default": ""
+            }
+          ],
+          "returns": "XmlDocument",
+          "notes": {
+            "en": [
+              "Create a document with one root element. Supply a local name without a prefix."
+            ],
+            "zh-CN": [
+              "创建具有唯一根元素的文档，使用不含前缀的本地名。"
+            ]
+          }
+        },
+        "stringify": {
+          "kind": "method",
+          "parameters": [
+            {
+              "name": "doc",
+              "type": "XmlDocument"
+            },
+            {
+              "name": "indented",
+              "type": "boolean",
+              "optional": true,
+              "default": false
+            }
+          ],
+          "returns": "string",
+          "notes": {
+            "en": [
+              "Write XML text without an XML declaration. Indentation respects mixed content and xml:space."
+            ],
+            "zh-CN": [
+              "输出省略 XML 声明的字符串。缩进时保留混合内容和 xml:space 指定的空白。"
+            ]
+          }
+        }
+      },
+      "notes": {
+        "en": [
+          "Read, create and write XML documents."
+        ],
+        "zh-CN": [
+          "读取、创建和写出 XML 文档。"
+        ]
+      }
+    },
+    "XmlDocument": {
+      "kind": "type",
+      "notes": {
+        "en": [
+          "A document returned by XML.parse or XML.create."
+        ],
+        "zh-CN": [
+          "由 XML.parse 或 XML.create 返回的文档。"
+        ]
+      }
+    },
+    "XmlElement": {
+      "kind": "type",
+      "notes": {
+        "en": [
+          "An element in an XML document. Match names by local name and namespace URI."
+        ],
+        "zh-CN": [
+          "XML 文档元素。按本地名与命名空间 URI 匹配。"
+        ]
+      }
+    },
     "TDoc": {
       "kind": "type",
       "members": {
@@ -3106,6 +3207,287 @@
     }
   },
   "prototypes": {
+    "XmlDocument": {
+      "root": {
+        "kind": "property",
+        "returns": "XmlElement",
+        "writable": false,
+        "notes": {
+          "en": [
+            "The root element of this document."
+          ],
+          "zh-CN": [
+            "文档唯一的根元素。"
+          ]
+        }
+      }
+    },
+    "XmlElement": {
+      "localName": {
+        "kind": "property",
+        "returns": "string",
+        "writable": false,
+        "notes": {
+          "en": [
+            "Element name without its prefix."
+          ],
+          "zh-CN": [
+            "不含前缀的元素名。"
+          ]
+        }
+      },
+      "namespaceUri": {
+        "kind": "property",
+        "returns": "string",
+        "writable": false,
+        "notes": {
+          "en": [
+            "Namespace URI or an empty string."
+          ],
+          "zh-CN": [
+            "元素命名空间 URI，缺失时为空串。"
+          ]
+        }
+      },
+      "text": {
+        "kind": "property",
+        "returns": "string",
+        "writable": false,
+        "notes": {
+          "en": [
+            "Concatenate text and CDATA of this element and its descendants in document order."
+          ],
+          "zh-CN": [
+            "按文档顺序连接自身及后代的文本和 CDATA。"
+          ]
+        }
+      },
+      "child": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "XmlElement|null",
+        "notes": {
+          "en": [
+            "Find the first matching direct child or null. Omit the name to match any element."
+          ],
+          "zh-CN": [
+            "返回第一个匹配的直接子元素，找不到时返回 null。省略名称时匹配任意元素。"
+          ]
+        }
+      },
+      "next": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "XmlElement|null",
+        "notes": {
+          "en": [
+            "Find the next matching sibling or null. Omit the name to match any element."
+          ],
+          "zh-CN": [
+            "返回下一个匹配的兄弟元素，找不到时返回 null。省略名称时匹配任意元素。"
+          ]
+        }
+      },
+      "hasAttribute": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string"
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "boolean",
+        "notes": {
+          "en": [
+            "Test whether an attribute exists, including an empty value."
+          ],
+          "zh-CN": [
+            "判断属性是否存在，包含值为空串的属性。"
+          ]
+        }
+      },
+      "getAttribute": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string"
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "string",
+        "notes": {
+          "en": [
+            "Read the attribute value. Missing attributes return an empty string."
+          ],
+          "zh-CN": [
+            "读取属性值，缺失时返回空串。"
+          ]
+        }
+      },
+      "setAttribute": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string"
+          },
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "void",
+        "notes": {
+          "en": [
+            "Set an attribute from raw text. Namespace declarations are managed by XML."
+          ],
+          "zh-CN": [
+            "创建或更新属性，写出时自动转义。命名空间声明由 XML 管理。"
+          ]
+        }
+      },
+      "removeAttribute": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string"
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "void",
+        "notes": {
+          "en": [
+            "Remove the specified attribute if present."
+          ],
+          "zh-CN": [
+            "删除指定属性，属性缺失时保持原样。"
+          ]
+        }
+      },
+      "appendElement": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "localName",
+            "type": "string"
+          },
+          {
+            "name": "namespaceUri",
+            "type": "string",
+            "optional": true,
+            "default": ""
+          }
+        ],
+        "returns": "XmlElement",
+        "notes": {
+          "en": [
+            "Append and return a new child element."
+          ],
+          "zh-CN": [
+            "在末尾追加子元素，返回新元素。"
+          ]
+        }
+      },
+      "appendText": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "value",
+            "type": "string"
+          }
+        ],
+        "returns": "void",
+        "notes": {
+          "en": [
+            "Append plain text after existing content."
+          ],
+          "zh-CN": [
+            "在已有内容后追加纯文本。"
+          ]
+        }
+      },
+      "setText": {
+        "kind": "method",
+        "parameters": [
+          {
+            "name": "value",
+            "type": "string"
+          }
+        ],
+        "returns": "void",
+        "notes": {
+          "en": [
+            "Replace text and CDATA. Throws if the element contains other node kinds."
+          ],
+          "zh-CN": [
+            "替换纯文本或 CDATA。存在子元素、注释或处理指令时抛错。"
+          ]
+        }
+      },
+      "remove": {
+        "kind": "method",
+        "parameters": [],
+        "returns": "void",
+        "notes": {
+          "en": [
+            "Detach a non-root element. Detached elements remain readable."
+          ],
+          "zh-CN": [
+            "移除非根元素。移除后仍可读取。"
+          ]
+        }
+      }
+    },
     "Object": {
       "toString": {
         "kind": "method",
@@ -4675,7 +5057,7 @@
             "Formats the date as a string. When format is omitted, direct and dynamic calls use the invoking engine's Runtime.DateTimeFormat. Explicit script null retains its conversion to the format string null."
           ],
           "zh-CN": [
-            "将日期格式化为字符串。省略格式时，直调和动态调用均使用当前调用引擎的 Runtime.DateTimeFormat。显式脚本 null 保留原有字符串转换，格式字符串为 null。"
+            "将日期格式化为字符串。省略格式时，直调和动态调用均使用当前调用引擎的 Runtime.DateTimeFormat。显式传入 null 时使用格式字符串 \"null\"。"
           ]
         }
       }
@@ -4713,10 +5095,10 @@
         "returns": "string",
         "notes": {
           "en": [
-            "Formats the number as a string. Radix 16 uses historical Int32 hexadecimal; other radices use current-culture decimal."
+            "Formats the number as a string. Radix 16 uses Int32 hexadecimal; other radices use current-culture decimal."
           ],
           "zh-CN": [
-            "将数字格式化为字符串。radix 为 16 时使用历史 Int32 十六进制；其它进制使用当前区域性十进制。"
+            "将数字格式化为字符串。radix 为 16 时使用Int32 十六进制；其它进制使用当前区域性十进制。"
           ]
         }
       }

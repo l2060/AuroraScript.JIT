@@ -2,20 +2,7 @@
 
 Version target: AuroraScript.JIT 4.0.0
 
-This file is the primary AI reference for AuroraScript. Prefer these rules over JavaScript assumptions.
-For default code generation style, start with `docs/typed-patterns.md` and `docs/script-authoring-best-practices.md`. See the runnable examples `valid/typed-jobs.as` and `valid/packed-scale.as`.
-
-## Authoring Defaults For AI
-
-- Generate a full module unless the user explicitly asks for a `CompileBlock` body.
-- Use `@module(NAME);` only for modules that need explicit-name lookup through host APIs or script `global.getModule`. Other modules are anonymous and are imported by path.
-- For `CompileBlock`, do not use `@module`, `@global()`, `include`, `export`, or `declare`. Leading imports require `CompileBlockOptions.Domain` and already loaded dependencies.
-- Prefer `const` for values that are never reassigned and `var` for values that change.
-- Return plain data that hosts can serialize: number, string, boolean, null, arrays, and objects.
-- Check `schema/runtime-api.json` before using runtime APIs that look like JavaScript built-ins.
-- Use `aurora_search_runtime_api` or `aurora_get_runtime_api` before generating calls to runtime APIs.
-- Validate generated script with `aurora_check_script`; use `aurora_run_script` when behavior can be verified.
-- Use `aurora_check_file` or `aurora_run_file` for real `.as` files on disk with import/include dependencies.
+Use the [programming guide](ai-programming-guide.md) for design choices and the [language reference](language-reference.md) for detailed semantics.
 
 ## File And Module Model
 
@@ -34,7 +21,7 @@ For default code generation style, start with `docs/typed-patterns.md` and `docs
 - Relative imports are resolved from the importing file's full path, not from a global compiler directory.
 - After resolution, compilation, dependency ordering, module initialization, and runtime import binding use the resolved absolute or virtual `FullPath`. `ModulePath` remains resolver-relative source information, not a module name or registry identity.
 - The runtime `global.modules` registry has one module-object entry per resolved `FullPath`; it does not duplicate entries under explicit names or resolver-relative paths. Use `global.getModule(name)` only for dynamic lookup of an already loaded, explicitly named module; ordinary dependencies should still use `import`.
-- Entry files are resolved from the resolver root. Do not assume the old `compiler.Directory` or `BaseDirectory` input model.
+- Entry files are resolved from the resolver root.
 - Use `/` in generated script paths and tool overlay paths, even on Windows.
 - Use `Path.baseModule(...segments)` or `Path.currentDirectory()` when generated script code needs paths relative to the current module.
 - In MCP `sources` overlays, keys are paths relative to the tool root/source root. They override disk or later resolver sources only when the resolved target path falls under the overlay root.
@@ -105,8 +92,12 @@ Rules:
   resolver-visible file. The compiler checks declared members of registered
   instance types. Only the registered exports authorize native access.
 - Use `type Job { Number input; func complete() void; }` for script objects
-  with callable fields. Supply each callback in the object. A typed field read
-  checks its current value. Copying a callback to a local with the same strong
+  with callable fields. Construct with `new Job { input: 1, complete: () => {} }`.
+  Supply all declared fields exactly once. Extra fields are dynamic. Deleting
+  declared fields or writing invalid values through aliases fails. A wider
+  declaration can supply matching fields in any order. Use `value as Job`
+  only to check an existing instance or null. Convert plain data by selecting
+  fields explicitly in a new initializer. A callback copied to a local of the same
   signature keeps its target, and passing it to dynamic code preserves checks.
 
 ## Functions
@@ -246,7 +237,7 @@ Assignments are right-associative.
 `typeof` results:
 
 - lowercase for primitives and privileged kinds: `"null"`, `"boolean"`, `"number"`, `"string"`, `"object"`, `"array"`, `"date"`, `"regex"`, `"function"`, `"type"`, `"error"`, `"clr:function"`, `"clr:bonding"`
-- `"type"` for infrastructure NativeTypes (`Math`, `JSON`, `TDoc`, `console`, `Conv8`, `HotPatch`) and host types registered with `WithNativeTypes` / `AddNativeType`
+- `"type"` for infrastructure NativeTypes (`Math`, `JSON`, `XML`, `XmlDocument`, `XmlElement`, `TDoc`, `console`, `Conv8`, `HotPatch`) and host types registered with `WithNativeTypes` / `AddNativeType`
 - constructor names for native objects stored as `ValueKind.Object`: `"Int8Array"`, `"UInt8Array"`, `"Int16Array"`, `"UInt16Array"`, `"Int32Array"`, `"UInt32Array"`, `"Int64Array"`, `"UInt64Array"`, `"Float32Array"`, `"Float64Array"`, `"BooleanArray"`, `"StringBuffer"`, `"HashMap"`, `"Path"`
 - Do not assume JavaScript `typeof new Int8Array() === "object"`. Use `typeof bytes == "Int8Array"` or `check Int8Array bytes`.
 - Do not add a new `ValueKind` member for a native type; identity lives on the object (`TypeOfValue`).
@@ -271,11 +262,12 @@ Constructors and globals:
 - `Array`, `String`, `Boolean`, `Object`, `Number`, `Date`
 - `Error`, `HashMap`, `Regex`, `Proxy`, `StringBuffer`, `Path`
 - Packed arrays: `Int8Array`, `UInt8Array`, `Int16Array`, `UInt16Array`, `Int32Array`, `UInt32Array`, `Int64Array`, `UInt64Array`, `Float32Array`, `Float64Array`, `BooleanArray`
-- Infrastructure Types (`typeof` is `"type"`; `new` fails): `console`, `JSON`, `TDoc`, `Math`, `Conv8`, `Env`, `HotPatch`
+- Infrastructure Types (`typeof` is `"type"`; `new` fails): `console`, `JSON`, `XML`, `XmlDocument`, `XmlElement`, `TDoc`, `Math`, `Conv8`, `Env`, `HotPatch`
 
 Common APIs:
 
 - `console.log(...values)`, `console.error(...values)`, `console.time(label)`, `console.timeEnd(label)`
+- [XML documents](xml.md) use `XML.parse(text)`, `XML.create(localName)` and `XML.stringify(doc, indented = false)`. Traverse elements with `doc.root.child(name)` and `element.next(name)` until `null`.
 - `JSON.parse(text)`, `JSON.stringify(value, indented = false)`
 - `JSON.stringify` enumerates NativeType instances normally: exported enumerable Native fields and enumerable dynamic properties are included; Native methods are not.
 - `TDoc.parse(text)`, `TDoc.stringify(value, indented = false, emitTypes = false)`；`emitTypes = true` 强制输出所有可用类型名
@@ -285,14 +277,14 @@ Common APIs:
 - `Conv8` on `UInt8Array` only: `BYTES1`/`BYTES2`/`BYTES4`/`BYTES8`; `get`/`set` for bool, int8–64, uint8–64, float32/64 (`littleEndian` default `true`); `getString(buffer, offset, byteLength)` / `setString(buffer, offset, value)` as UTF-8. `Conv8.getInt64`/`getUInt64` still round-trip through `Number`; prefer `Int64Array`/`UInt64Array` or `int64`/`uint64` locals for exact 64-bit values.
 - Array: writable `length` (shrinking truncates; growing appends `null` slots), `push`, `pop`, `sort`, `join`, `slice`, `reverse`, `unshift`, `shift`, `concat`, `find`, `findIndex`, `findLast`, `findLastIndex`, `map`, `filter`, `some`, `every`, `flat`, `reduce`, `indexOf`, `lastIndexOf`, `has`
 - String: `length`, `contains`, `indexOf`, `lastIndexOf`, `startsWith`, `endsWith`, `substring`, `split`, `match`, `matchAll`, `replace`, `padLeft`, `padRight`, `trim`, `trimLeft`, `trimRight`, `slice`, `toString`, `charCodeAt`, `toLowerCase`, `toUpperCase`. `String(value)` and `new String(value)` share one factory and return a primitive string. Proven string receivers call native Cores; `substring`/`slice` take `int` indices where the second argument is **end**, not length.
-- Number / int64 / uint64: `toString([radix])`. Number uses current-culture decimal and historical Int32 hex for radix 16. Exact 64-bit values never go through double: no-arg `toString` is invariant decimal; `toString(16)` is full-width uppercase hex.
+- Number / int64 / uint64: `toString([radix])`. Number uses current-culture decimal and Int32 hex for radix 16. Exact 64-bit values never go through double: no-arg `toString` is invariant decimal; `toString(16)` is full-width uppercase hex.
 - StringBuffer: `append`, `insert`, `appendLine`, `clear`, `release`, `stringAndRelease`, `toString`
 - Path constructor/static: `new Path(root, ...segments)`, `Path.of(root, ...segments)`, `Path.isPath(value)`, `Path.join(root, ...segments)`, `Path.baseModule(...segments)`, `Path.normalize(path)`, `Path.directoryName(path)`, `Path.fileName(path)`, `Path.extName(path)`, `Path.protocol(path)`, `Path.changeExt(path, extension)`, `Path.isRooted(path)`, `Path.isUnderRoot(root, path)`, `Path.currentFile()`, `Path.currentDirectory()`
 - Path instance: `append(...segments)`, `reset(root, ...segments)`, `changeExt(extension)`, `directoryName()`, `fileName()`, `extName()`, `protocol()`, `clone()`, `toString()`
 
 Constructor signatures are also available in `schema/runtime-api.json` under each constructor global's `constructors` array:
 
-- `new Array(capacity?: number): array`
+- `new Array(length?: number): array` creates null slots. `Array.withCapacity(n)` reserves storage with length zero.
 - `new String(value?: any): string` — same factory as `String(value)`; always a primitive string
 - `new Boolean(value?: any): boolean`
 - `new Object(prototype?: object): object`
@@ -345,72 +337,6 @@ import http from "http";
 - Response fields: `status`, `statusText`, `ok`, final `url`, lowercase-key `headers`, decoded `body` and `text`, and raw `bytes: UInt8Array`.
 - HTTP 404/500 remain normal responses with `ok = false`. Redirects and common decompression are automatic; cookies are not retained.
 
-## Performance Rules
+## Analysis and verification
 
-- Prefer `const` for compile-time constants.
-- When module const inlining is enabled, primitive module constants and enum members
-  can be folded through import aliases without runtime module/property reads.
-- Use normal template strings for small or medium formatting; the compiler already selects concat or builder paths.
-- Use `StringBuffer` for long loops or many incremental appends.
-- Use `typeof value == "Int8Array"` (or the matching constructor name) to distinguish packed arrays; they are not `"object"`.
-- Packed-array parameters accept `null`; a literal `null` is inferred from the
-  declared parameter type and does not require `as Float64Array`. Non-null
-  values still require the exact packed-array type.
-- Use `native func` only when a stable native ABI and direct-call behavior are required. Its defaults must be trailing compiler-foldable primitive constants; when a parameter has an explicit type, the default type must match it exactly.
-- Use lowercase `int32` for indices, lengths, counters, and IDs that must stay
-  in signed 32-bit range. It is a checked compile/ABI constraint, not a
-  constructor or runtime type; do not spell it `Int32`. Inferred integer storage does not change Number semantics;
-  script `/` is not integer division — write `((a - b) / c) as int32` for an
-  exact quotient, not `Math.floor`.
-- Use lowercase `uint32`, `UInt32Array`, and `U`/`u` constants for unsigned
-  32-bit hash/checksum words. It is a checked CLR `uint` ABI constraint, not a
-  constructor; do not spell the scalar type `UInt32`.
-- Use lowercase `int64` / `uint64` (`1L`, `1UL`) when the value must stay
-  exact past `Number.MAX_SAFE_INTEGER`. They are runtime types, not Number
-  aliases. Keep both operands the same kind so arithmetic wraps; mixing with
-  `Number` or the other signedness produces a double. Use `Env.ticks()` for
-  monotonic 100-nanosecond clocks (`int64`) and `Env.elapsedMs()` for
-  fractional milliseconds. `toString(16)` on those values is full 64-bit
-  uppercase hex, not object `toString`.
-- Use `native func work(...) void { ... }` for a procedure. Falling through
-  and `return;` are valid; returning an expression is invalid. Direct native
-  statement calls use a CLR `void` ABI, while dynamic calls evaluate to `null`.
-- `export type` declares compile-time shapes for native field derivation. Shapes may nest or form cycles (for example `Node { Number value; Node next; }`). Typed boundaries validate the declared fields, including nested shapes. Missing fields read as null.
-- Avoid `console.log` in hot paths.
-- Avoid unnecessary closure captures in loops.
-- Cache repeated dynamic property lookups in local variables when the same property is used many times.
-- Cache loop bounds such as `items.length` in local variables before index loops; do not put dynamic property reads directly in loop conditions.
-- Use `CompilationMode.Dynamic` for fastest in-memory code, `OnlyRun` for collectible in-memory assemblies, and `Persistence` when a DLL/PDB output is required.
-
-## Diagnostics Pattern
-
-Compilation errors are reported as `AuroraCompilationException`.
-Each diagnostic has:
-
-- `message`
-- `fileName`
-- `lineNumber`
-- `columnNumber`
-
-Typical diagnostics:
-
-- `Duplicate declaration 'name' ...`
-- `Cannot assign to constant 'name'`
-- `Import file not found: path`
-- `The Import statement must be placed at the top of the module.`
-- `continue statement must be inside a loop.`
-- `break statement must be inside a loop.`
-
-## Recommended AI Workflow
-
-1. Read this file.
-2. If generating script code, read `docs/script-authoring-best-practices.md`.
-3. If generating host-side C# integration code, read `docs/host-integration.md` and `schema/host-api.json`. For typed script globals implemented in C#, use `[NativeType]` / `[Export]` rather than `BondingFunction` unless you need a raw `ScriptDatum` span callback.
-4. Check examples in `examples/valid` for accepted syntax.
-5. If rejecting code, compare with `examples/invalid`.
-6. Use `aurora_search_runtime_api` or `aurora_get_runtime_api` before using runtime APIs that may be confused with JavaScript built-ins.
-7. Use `aurora_validate_best_practices` to catch AI authoring mistakes such as dynamic loop bounds.
-8. Use `aurora_check_script` for generated in-memory source.
-9. Use `aurora_run_script` when a small runnable in-memory example can verify behavior.
-10. Use `aurora_check_file` or `aurora_run_file` when checking an existing `.as` file and its resolver-loaded dependencies.
-
+Use the [performance guide](performance-best-practices.md) to interpret compiler choices. Use [tested examples](../examples/examples.manifest.json) for inputs and expected results. The compiler reports a source range, stage, severity and code for each diagnostic. Look up the code with `aurora_explain_diagnostic`.

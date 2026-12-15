@@ -89,8 +89,34 @@ namespace AuroraScript.Compiler.Analyzer
             if (node.DeclaredType != null && node.Initializer == null && !node.IsDeclare &&
                 node.Parent is not ForInStatement)
                 throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
-                    "A typed variable requires an initializer.");
+                    "A typed variable requires an initializer.", "AS2106");
             base.VisitVarDeclaration(node);
+        }
+
+        protected override void VisitMapExpression(MapExpression node)
+        {
+            if (node.ConstructedType is { } type)
+            {
+                ValidateReference(type);
+                if (!TypeReferenceFacts.TryGetCustomType(_module, type, out var declaration))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
+                        $"Only script object types support initializers. Found '{type.DisplayName}'.", "AS2105");
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var entry in node.Entries)
+                {
+                    if (entry is not MapKeyValueExpression field)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
+                            "A typed initializer cannot contain a spread.", "AS2104");
+                    if (!names.Add(field.Key.Value))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, field,
+                            $"Duplicate initializer for '{field.Key.Value}'.", "AS2103");
+                }
+                foreach (var field in declaration.Fields)
+                    if (!names.Contains(field.Name.Value))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
+                            $"Missing initializer for '{type.DisplayName}.{field.Name.Value}'.", "AS2102");
+            }
+            base.VisitMapExpression(node);
         }
 
         protected override void VisitCheckExpression(CheckExpression node)
@@ -118,21 +144,37 @@ namespace AuroraScript.Compiler.Analyzer
                 var result = member.ReturnType;
                 if (member.Kind == AmbientMemberKind.Constructor && owner.Constructor != null)
                 {
-                    ValidateParameters(member, owner.Constructor, owner.ConstructorParameterKinds.Length);
+                    if (!MatchesParameters(member, owner.Constructor, owner.ConstructorParameterKinds.Length, out _))
+                        throw MissingExport();
                 }
                 else if (member.Kind == AmbientMemberKind.Function)
                 {
-                    if (member.IsStatic && _hostExports.TryGetDeclaredGlobal(owner.TypeName, name, out var global, out var count))
+                    System.Reflection.MethodInfo match = null;
+                    var bestCost = int.MaxValue;
+                    var ambiguous = false;
+                    if (member.IsStatic)
                     {
-                        ValidateParameters(member, global, count);
-                        ValidateNativeType(result, global.ReturnType);
+                        foreach (var (candidate, count) in _hostExports.DeclaredGlobals(owner.TypeName, name))
+                            Consider(candidate, count);
                     }
-                    else if (!member.IsStatic && owner.TryGetMethod(name, out var method))
+                    else if (owner.TryGetMethod(name, out var first))
                     {
-                        ValidateParameters(member, method.Method, method.ParameterKinds.Length);
-                        ValidateNativeType(result, method.Method.ReturnType);
+                        for (var candidate = first; candidate != null; candidate = candidate.NextOverload)
+                            Consider(candidate.Method, candidate.ParameterKinds.Length);
                     }
-                    else throw MissingExport();
+                    if (match == null) throw MissingExport();
+                    if (ambiguous)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Linking, member,
+                            $"Ambiguous native export '{qualified}'. Specify the parameter types.");
+                    ValidateNativeType(result, match.ReturnType);
+
+                    void Consider(System.Reflection.MethodInfo candidate, int count)
+                    {
+                        if (!MatchesParameters(member, candidate, count, out var cost) || cost > bestCost) return;
+                        ambiguous = cost == bestCost;
+                        bestCost = cost;
+                        match = candidate;
+                    }
                 }
                 else if (member.IsStatic && member.Kind == AmbientMemberKind.Const &&
                     _hostExports.TryGetConstant(owner.TypeName, name, out var constant))
@@ -158,33 +200,36 @@ namespace AuroraScript.Compiler.Analyzer
                 else throw MissingExport();
 
                 AuroraCompilationException MissingExport() => new(AuroraCompilationStage.Linking, member,
-                    $"No matching native export for '{qualified}' with the declared kind and access.");
+                    $"No matching native export for '{qualified}' with the declared signature and access.");
             }
         }
 
-        private void ValidateParameters(AmbientMemberDeclaration member, System.Reflection.MethodBase method, int count)
+        private bool MatchesParameters(AmbientMemberDeclaration member, System.Reflection.MethodBase method, int count, out int cost)
         {
-            if (member.Parameters.Count != count)
-                throw new AuroraCompilationException(AuroraCompilationStage.Linking, member,
-                    $"Native export '{member.Name.Value}' expects {count} parameters, found {member.Parameters.Count}.");
+            cost = 0;
+            if (member.Parameters.Count != count) return false;
             var parameters = method.GetParameters();
-            // The generated native ABI places implicit context and receiver arguments first.
             var offset = parameters.Length - count;
             for (var i = 0; i < count; i++)
             {
                 var parameter = member.Parameters[i];
-                var actual = parameters[offset + i].ParameterType;
-                if (parameter.IsSpreadOperator != actual.IsArray)
-                    throw new AuroraCompilationException(AuroraCompilationStage.Linking, parameter,
-                        $"Rest parameter mismatch for native export '{member.Name.Value}'.");
-                ValidateNativeType(parameter.DeclaredType, actual.IsArray ? actual.GetElementType() : actual);
+                var host = parameters[offset + i];
+                var actual = HostExportCatalog.DeclarationParameterType(host.ParameterType, out var variadic);
+                if (parameter.IsSpreadOperator != variadic) return false;
+                if (!MatchesNativeType(parameter.DeclaredType, actual)) return false;
+                // A generated dynamic slot must bind to the dynamic export even if a
+                // typed sibling would also accept an unannotated declaration.
+                if (parameter.DeclaredType == null && _hostExports.DeclarationType(actual) != null) cost++;
+                if (parameter.Initializer != null && (!host.HasDefaultValue ||
+                    NativeDefault.Format(parameter.Initializer) != NativeDefault.Format(host.DefaultValue))) return false;
             }
+            return true;
         }
 
-        private void ValidateNativeType(TypeReference reference, Type actual)
+        private bool MatchesNativeType(TypeReference reference, Type actual)
         {
-            if (reference == null) return;
-            var matches = TypeReferenceFacts.TryGetNativeObject(_hostExports, reference, out var native)
+            if (reference == null) return true;
+            return TypeReferenceFacts.TryGetNativeObject(_hostExports, reference, out var native)
                 ? native.ClrType == actual
                 : reference.Name switch
                 {
@@ -197,7 +242,11 @@ namespace AuroraScript.Compiler.Analyzer
                         ? TypeReferenceFacts.GetFlowType(_module, reference) == ClrTypeCatalog.GetFlowType(actual)
                         : false
                 };
-            if (!matches)
+        }
+
+        private void ValidateNativeType(TypeReference reference, Type actual)
+        {
+            if (!MatchesNativeType(reference, actual))
                 throw new AuroraCompilationException(AuroraCompilationStage.Linking, reference.Token,
                     $"Declared type '{reference.DisplayName}' does not match native export type '{actual.Name}'.");
         }

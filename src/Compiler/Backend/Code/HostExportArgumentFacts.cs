@@ -98,10 +98,16 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (arguments[i] is SpreadExpression) return false;
             }
             HostExportDescriptor match = null;
+            HostExportDescriptor fallback = null;
             var bestCost = int.MaxValue;
             var ambiguous = false;
             for (var candidate = descriptor; candidate != null; candidate = candidate.NextOverload)
             {
+                if (candidate.TakesDatumSpan)
+                {
+                    fallback = candidate;
+                    continue;
+                }
                 if (arguments.Count < candidate.RequiredScriptParameterCount ||
                     candidate.UseDynamicForExtraArguments &&
                         arguments.Count > candidate.ParameterKinds.Length)
@@ -133,7 +139,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 bestCost = cost;
                 ambiguous = false;
             }
-            selected = ambiguous ? null : match;
+            selected = ambiguous ? null : match ?? fallback;
             return selected != null;
         }
 

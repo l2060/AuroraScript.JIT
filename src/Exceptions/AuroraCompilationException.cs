@@ -43,8 +43,8 @@ namespace AuroraScript
         {
         }
 
-        internal AuroraCompilationException(AuroraCompilationStage stage, string fileName, Token token, string message)
-            : this(new[] { CreateDiagnostic(stage, fileName, token, message) })
+        internal AuroraCompilationException(AuroraCompilationStage stage, string fileName, Token token, string message, string code = null)
+            : this(new[] { new AuroraCompilationDiagnostic(stage, message, token == null ? SourceSpan.None : WithFileName(token.Range, fileName), code: code) })
         {
         }
 
@@ -58,8 +58,8 @@ namespace AuroraScript
         {
         }
 
-        internal AuroraCompilationException(AuroraCompilationStage stage, AstNode node, string message)
-            : this(new[] { CreateDiagnostic(stage, node?.Range ?? SourceSpan.None, message) })
+        internal AuroraCompilationException(AuroraCompilationStage stage, AstNode node, string message, string code = null)
+            : this(new[] { new AuroraCompilationDiagnostic(stage, message, node?.Range ?? SourceSpan.None, code: code) })
         {
         }
 
@@ -149,17 +149,6 @@ namespace AuroraScript
                     EndColumn = columnNumber
                 },
                 message);
-        }
-
-        private static AuroraCompilationDiagnostic CreateDiagnostic(
-            AuroraCompilationStage stage,
-            string fileName,
-            Token token,
-            string message)
-        {
-            return token == null
-                ? CreateDiagnostic(stage, SourceSpan.None, message)
-                : CreateDiagnostic(stage, WithFileName(token.Range, fileName), message);
         }
 
         private static AuroraCompilationDiagnostic CreateDiagnostic(

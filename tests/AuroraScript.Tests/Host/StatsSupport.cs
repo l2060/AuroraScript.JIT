@@ -55,6 +55,10 @@ public sealed partial class StatsSupport : ScriptObject
     public static double RestCountCore(params ScriptDatum[] values)
         => values.Length;
 
+    [Export("spanCount", MatchFailure.Throw)]
+    public static double SpanCountCore(params System.ReadOnlySpan<ScriptDatum> values)
+        => values.Length;
+
     /// <summary>Combines a fixed prefix with an arbitrary script-value tail.</summary>
     [Export("restAfter", MatchFailure.Throw)]
     public static double RestAfterCore(

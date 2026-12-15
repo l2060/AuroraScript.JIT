@@ -27,8 +27,8 @@ export func run() {
     var completed = 0;
     const Transform transform = doubleValue;
     const Array jobs = [
-        { input: 3, apply: transform, complete: () => { completed++; } },
-        { input: 5, apply: transform, complete: () => { completed++; } }
+        new Job { input: 3, apply: transform, complete: () => { completed++; } },
+        new Job { input: 5, apply: transform, complete: () => { completed++; } }
     ];
     const total = process(jobs);
     return [total, completed];

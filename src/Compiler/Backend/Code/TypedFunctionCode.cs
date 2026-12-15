@@ -40,6 +40,10 @@ namespace AuroraScript.Compiler.Backend.Code
             Int64 | UInt64
     }
 
+    // Only standalone assignments can change storage without changing the
+    // value consumed by another expression or a read-modify-write operation.
+    internal enum LocalWriteKind : byte { None, Assignment, Other }
+
     internal enum NativeCoercionKind : byte
     {
         None,
@@ -327,7 +331,17 @@ namespace AuroraScript.Compiler.Backend.Code
                     {
                         if (declarations[i].Initializer == null) return false;
                     }
-                    else if (!CanPassNativeArgument(parameter, types.GetExpressionType(arguments[i]))) return false;
+                    else
+                    {
+                        var actual = types.GetExpressionType(arguments[i]);
+                        // A declared native entry has a fixed ABI. A dynamic argument
+                        // can cross it through the same checked extractor as its shell.
+                        // Inferred coercions and speculative lambda entries cannot.
+                        if (!CanPassNativeArgument(parameter, actual) &&
+                            !(actual == FlowValueType.Dynamic && parameters != null && target.IsNativeDeclared &&
+                              !parameter.IsCoercion && declarations[i].DeclaredType != null))
+                            return false;
+                    }
                 }
             }
             return true;
@@ -489,11 +503,12 @@ namespace AuroraScript.Compiler.Backend.Code
             (!ModuleSymbol.IsValid || IsDeclaredOnly);
     }
 
-    // One identity lookup supplies both the flow type and an optional range.
-    // Index zero needs no range storage: Int32 already implies its full domain.
+    // References and numeric ranges are mutually exclusive. Keep the same
+    // eight-byte entry for both. Positive details index the range table.
     internal sealed class ExpressionFacts(int capacity)
     {
-        internal readonly Dictionary<Expression, (FlowValueType Type, int Range)> Entries =
+        private const int NonNullReference = -1;
+        internal readonly Dictionary<Expression, (FlowValueType Type, int Detail)> Entries =
             new(capacity, ReferenceEqualityComparer.Instance);
         private List<(long Min, long Max)> _ranges;
 
@@ -505,9 +520,12 @@ namespace AuroraScript.Compiler.Backend.Code
             _ranges?.Clear();
         }
 
-        public void Record(Expression expression, FlowValueType type, bool known, long min, long max)
+        public bool IsNonNull(Expression expression) =>
+            expression != null && Entries.TryGetValue(expression, out var entry) && entry.Detail == NonNullReference;
+
+        public void Record(Expression expression, FlowValueType type, bool known, long min, long max, bool nonNull)
         {
-            var index = 0;
+            var index = nonNull ? NonNullReference : 0;
             if (known)
             {
                 (_ranges ??= new()).Add((min, max));
@@ -524,15 +542,15 @@ namespace AuroraScript.Compiler.Backend.Code
         }
 
         public bool IsRefinedInt32(Expression expression) =>
-            Entries.TryGetValue(expression, out var entry) && entry.Type == FlowValueType.Int32 && entry.Range != 0;
+            Entries.TryGetValue(expression, out var entry) && entry.Type == FlowValueType.Int32 && entry.Detail > 0;
 
         public bool TryGetRange(Expression expression, out (long Min, long Max) range)
         {
             if (Entries.TryGetValue(expression, out var entry))
             {
-                if (entry.Range != 0)
+                if (entry.Detail > 0)
                 {
-                    range = _ranges[entry.Range - 1];
+                    range = _ranges[entry.Detail - 1];
                     return true;
                 }
                 if (entry.Type == FlowValueType.Int32)
@@ -570,7 +588,7 @@ namespace AuroraScript.Compiler.Backend.Code
             Dictionary<Expression, HostNativeObjectDescriptor> nativeObjectTypes,
             FlowValueType[] localTypes,
             HostNativeObjectDescriptor[] localNativeObjectTypes,
-            bool[] writtenLocals,
+            LocalWriteKind[] writtenLocals,
             FlowValueType returnType,
             Dictionary<FunctionCallExpression, HostNativeMethodDescriptor> nativeCalls = null,
             Dictionary<FunctionCallExpression, HostExportDescriptor> hostCalls = null,
@@ -617,7 +635,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public FunctionPlan Function { get; }
         public FlowValueType[] LocalTypes { get; }
         public HostNativeObjectDescriptor[] LocalNativeObjectTypes { get; }
-        public bool[] WrittenLocals { get; }
+        public LocalWriteKind[] WrittenLocals { get; }
         public FlowValueType ReturnType { get; private set; }
 
         // These describe Number values, not the language's distinct int64 type.
@@ -760,6 +778,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 ? binding
                 : BoundName.Unbound;
         }
+
+        public FunctionPlan GetImportedFunction(ModulePlan module, Expression target) =>
+            TypeReferenceFacts.GetImportedFunction(module, _names, target);
 
         public TypeDeclaration GetShape(ModulePlan module, Expression owner) =>
             TypeReferenceFacts.GetShape(module, Function, _names, _structuralTypes, owner);

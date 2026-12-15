@@ -248,7 +248,7 @@ another domain fails. If an imported module is replaced/removed or a statically 
 member changes, recompile the block. `Dispose()` releases the block's delegates and
 binding references, not dependency delegates. Keep the block alive while using closures
 returned from it. Blocks without imports retain their existing invocation behavior.
-See [CompileBlock import details](../../doc/CompileBlock-import.md).
+See [CompileBlock import details](language-reference.md#compileblock).
 
 ## Source Resolvers
 
@@ -616,16 +616,23 @@ File.WriteAllText(Path.Combine(scriptRoot, "native.global.as"),
     options.Compiler.GenerateNativeDeclarations());
 ```
 
-Place the file under a resolver-visible directory used by the host and editor.
-Remove duplicate hand-written declarations for those names. Keep unrelated
-global functions and variables in another `@global()` file. The export uses
-generated metadata for the selected types. Built-ins and importable packages
-are excluded. Replaceable methods and constants are omitted because their signatures can change. ScriptContext and the implicit receiver are hidden. Dynamic
-values stay unannotated. Ambient syntax supports one signature per member
-and scope, so only the primary overload is emitted and optional parameter
-initializers are omitted. Static-only types omit a constructor. Registered
-native instance declarations are checked against actual exports. Native
-registration still controls execution. A minimal hand-written subset follows.
+The script directory can contain any number of `@global()` files. The resolver
+identifies each file by its header. Keep hand-written functions, variables and
+callback signatures in `global.as` and generated object declarations in
+`native.global.as`. Each name belongs to one file. Both are visible without imports.
+
+Use [ScriptDoc](script-doc.md) to document a native type, exported field,
+constructor, method, visible parameter or return value. The generator writes
+`///` comments with `@param` and `@returns` tags above each signature.
+Query `aurora_get_native_type` with `rootDirectory` or `sourcePath`. Pass fresh
+host declarations as `expected` to `aurora_validate_native_declarations` to
+compare signatures. Verify behavior on the host that registers the types.
+
+The export uses generated metadata for the selected types. It excludes built-ins,
+importable packages, replaceable members, implicit receivers and `ScriptContext`.
+Dynamic values stay unannotated. Each registered signature is checked against
+the selected exports. A declaration never grants access to a CLR member.
+Static-only types omit a constructor. A minimal hand-written subset follows.
 
 ```as
 @global();
@@ -717,7 +724,7 @@ options = EngineOptions.Default.WithCompiler(compiler =>
 options = EngineOptions.Default.WithCompiler(compiler =>
     compiler.AddNativeTypes(typeof(Vec2).Assembly, pluginAssembly));
 
-// Clear previously selected application types (infrastructure Types remain):
+// Clear selected application types (infrastructure Types remain):
 compiler.ClearNativeTypes();
 ```
 
@@ -725,7 +732,7 @@ compiler.ClearNativeTypes();
 nested object instead. Types selected through the compiler options are global,
 engine-scoped registrations.
 
-The engine always registers `Math`, `JSON`, `TDoc`, `console`, `Conv8`, and `HotPatch`.
+The engine always registers `Math`, `JSON`, `XML`, `XmlDocument`, `XmlElement`, `TDoc`, `console`, `Conv8`, and `HotPatch`.
 `typeof Math`, `typeof console`, and `typeof Conv8` are `"type"`; `new Math()`, `new console()`, and `new Conv8()`
 fail because those Types have no exported constructor.
 
@@ -736,185 +743,15 @@ overloads. Spread calls and unsupported argument shapes use the shared dynamic a
 `Conv8` reads and writes scalars and UTF-8 text on a `UInt8Array` only. Multi-byte
 values take `littleEndian` (default `true`). There is no script `Encoding` global.
 
-### Engine-owned object exports
+### Built-in object contracts
 
-`StringBuffer`, `HashMap`, `Regex`, `Date` and `Error` use `NativeType` and generated
-Type registration. Constructors use the existing `Export(DynamicAdapter = nameof(...))`
-option for compatibility parsing; no separate built-in marker is needed. An adapter
-receives the complete argument span and is never bypassed by direct CLR constructor
-emission. This option is also available to ordinary host NativeTypes.
+Use `new` for constructible types including Date, Array, Object and user NativeTypes. Number, Boolean and String also provide conversion calls. Call exported static methods such as `Date.parse` directly.
 
-All type objects require `new`, except the built-in Number, Boolean and String
-conversion types. This includes Date, Array, Object, and user NativeTypes, even
-through aliases or spread calls. Explicit static methods such as Date.parse and
-Number.valueOf remain callable. Date remains frozen; the other four engine object
-Types retain their existing non-frozen state.
+Date and HashMap place their getters on frozen prototypes. Date component getters expose script numbers. Script `date.toString()` uses the invoking engine's `Runtime.DateTimeFormat`. Error exposes a read-only enumerable message and captures the script call stack.
 
-Instance methods use `Export`; Date and HashMap getters stay on frozen prototypes,
-not newly introduced own properties. Built-in typeof identities, HashMap key
-enumeration, CLR fallback and value equality are unchanged. Error remains a
-non-sealed CLR class; its message is still a read-only enumerable own data property,
-and its constructor still captures the script call stack. No new Error prototype
-getter or wrapper object is introduced. Existing argument adapters retain missing,
-extra and weak-conversion behavior, including the historical Regex arity branches.
+Array has a live length setter. The compiler can specialize indexing, push, construction and loops for known receivers. See the [performance guide](performance-best-practices.md) for array and numeric storage.
 
-Date exports `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `Millisecond`, and
-`DayOfYear` directly from their CLR getters. Their redundant `*Core()` wrappers have
-been removed. `DayOfWeekCore` and `TicksCore` retain the enum/integer conversions needed
-for the existing script Number representation. Dynamic getters keep their compatibility
-adapters and frozen prototype placement.
-
-Script `date.toString()` uses the invoking engine's `Runtime.DateTimeFormat` on both
-direct and dynamic paths. Its CLR export is `ToStringCore(ScriptContext, string = null)`;
-`FormatCore(string = null)` is the context-free CLR formatting helper. An explicit
-script `null` format retains the existing string conversion to `"null"`.
-
-### Array exports and specializations
-
-Array also uses NativeType registration and an Export constructor adapter. Its
-existing CLR length getter carries Export(IsGetter = true) on the getter accessor;
-the generator references that CLR getter directly, without a wrapper Core.
-Array's live prototype retains its existing length setter and member behavior.
-The compiler keeps index, push, constructor and loop specializations; known Int32
-and Number capacities use raw Core overloads, while weak/dynamic arguments share
-the canonical Datum conversion Core. Array's built-in native-function ABI is not
-changed into an ordinary host-object ABI by its NativeType metadata.
-
-### Built-in primitive receivers
-
-The engine also uses the same `NativeType` generator and compiler catalog for
-immutable primitive members. The following annotations are engine-internal,
-not available to host extensions; host instance members use public `Export`:
-
-API compatibility: `NativeType.NativeReceiverType` and `NativeType.NativeConstructor`
-have been removed from the public attribute. Their configuration now belongs to
-internal `NativeReceiver`; `ReceiverExport` is internal as well. Ordinary host
-`[NativeType("Vec2")]` and `[Export]` declarations are unchanged.
-
-```csharp
-[NativeType("String")]
-[NativeReceiver(typeof(string))]
-public sealed partial class StringValue
-{
-    [ReceiverExport("trim")]
-    public static string TrimCore(string value) => value.Trim();
-}
-```
-
-The internal `NativeReceiver` attribute supports engine-owned `string`, `bool`,
-`double`, `long`, and `ulong` representations; it is not a host extension point for replacing
-their object wrappers. The internal `ReceiverExport` marks a static Core as a
-primitive instance member; `Export` on a static member always belongs to the
-script type object. The first receiver Core argument (after an optional
-`ScriptContext`) is the raw CLR receiver, not a script argument. When instance
-members exist, the generator creates one lazy
-`NativePrototype` for that NativeType and calls the generated `RegisterNativeMembers`
-to install them using each export's `Writable` and `Enumerable` flags. It does not
-create an `IAuroraNativeInstance` wrapper. Primitive types with static exports or an
-explicit constructor factory also receive a generated `Type` and `Register`. A
-prototype or Type is frozen only when none of its generated slots is writable.
-
-When `DynamicAdapter` is omitted, the existing coercion, failure handling and result
-writer generate the dynamic entry point automatically. Set `IsGetter = true` for a
-zero-argument, context-free read-only getter. An explicit `DynamicAdapter` names the
-callback used for dynamic calls and suppresses generation of a dynamic wrapper.
-Exact-arity overloads must share one explicit adapter.
-
-Boolean instance `toString` also uses `NativeReceiver(typeof(bool))` and
-`ReceiverExport`. Proven Boolean calls use the raw bool Core; dynamic calls keep
-the existing adapter, including its `"false"` result for invalid receivers.
-Boolean construction and `valueOf` use `NativeReceiver.Constructor = nameof(CreateCore)`
-and the existing generated Type registration. `BooleanValue.Register(Global)` replaces
-the handwritten BooleanConstructor. Its dynamic adapter preserves truthiness conversion,
-missing arguments, aliases and spreads. The generated `true`/`false` static constants
-remain Boolean values, read-only and non-enumerable; singleton values are unchanged.
-
-Method and constant exports default to non-writable and non-enumerable. Native
-instance fields retain their CLR defaults: mutable fields are writable and fields
-are enumerable. Set `Writable` or `Enumerable` explicitly to override those field
-defaults. Set `Writable = true` on a method or constant only when scripts may
-replace that exported slot, and `Enumerable = true` only when it should appear in
-property enumeration.
-Writable method and constant slots are deliberately omitted from the compiler's
-native-call catalog because a script may replace their values. Native field access
-and explicit getter/setter access remain eligible for direct compilation when their
-generated binding is stable. Replaceable accessor exports are rejected.
-
-The compiler selects and saves a proven signature during type analysis, then emits
-a direct CLR call for stable exports. String `substring` and `slice` export only `int` indices, with
-the second index still meaning **end**, not length. Number, Int64/UInt64, spread,
-and unsupported argument shapes retain their dynamic semantics when the compiler
-cannot prove the native signature applicable. No unchecked Number-to-Int32 narrowing
-is added. String length bounds allow expressions such as `text.length - 2` to stay
-Int32, including in loops, without assuming a loop-local assignment range is stable.
-
-All 21 own String prototype members now use this catalog (20 methods plus `length`):
-`substring`, `slice`, `charCodeAt`, `contains`, `indexOf`, `lastIndexOf`, `startsWith`,
-`endsWith`, `trim`, `trimLeft`, `trimRight`, `toString`, `toLowerCase`, `toUpperCase`,
-`split`, `match`, `matchAll`, `replace`, `padLeft`, and `padRight`.
-`split` returns a `ScriptArray`; `match` and `matchAll` deliberately return
-`ScriptDatum` because their result shape is not unconditional. A known string receiver
-can call `match`, `matchAll`, or `replace` with Datum arguments, preserving regex,
-callback and weak-conversion behavior. Unknown receivers and unsupported call shapes
-keep ordinary dynamic dispatch; there is no requirement to force a native signature.
-Literal string replacement avoids callback closures, while callback argument buffers
-use stack storage for small arities and exception-safe pooling for larger ones.
-Padding retains its historical first-UTF-16-code-unit rule and takes native `int` widths.
-
-String's construction and static surface use the same NativeType model as well:
-
-```csharp
-[NativeType("String")]
-[NativeReceiver(typeof(string), Constructor = nameof(CreateCore))]
-public sealed partial class StringValue
-{
-    [Export("valueOf", DynamicAdapter = nameof(CREATE))]
-    public static string CreateCore(string value = "") => value;
-    // CREATE preserves the existing weak conversion and missing-argument rules.
-}
-```
-
-`Export` on a static Core always exports to the Type object, while
-`ReceiverExport` identifies a static Core whose first business parameter is the
-declared native receiver. `NativeReceiver.Constructor` names a static Type export whose CLR
-Core must return the receiver type; both `String(...)` and `new String(...)` use it.
-Factory metadata points to the existing static export catalog; no separate factory
-registry is introduced. The generated type adapter handles dynamic construction,
-aliases and spreads, while proven calls use the raw CLR factory directly.
-`StringValue.Register(Global)` replaces the handwritten StringConstructor registration.
-`String.fromCharCode` takes a native `int` and `String.compare` takes two strings;
-weak/wide conversions still use their compatibility adapters. Character construction
-keeps the first UTF-16 code-unit rule, and compare still compares only the first
-code units, returning 1 when either input is empty. String's instance `toString`
-uses an automatically generated dynamic adapter; wrong receiver types fail the
-String receiver check rather than being formatted as unrelated objects.
-
-Number's `double` receiver also permits `int` and `uint` Core specializations,
-selected by the proven receiver representation. These specializations require an
-explicit compatibility adapter; an arbitrary dynamic Number cannot be silently
-cast to Int32. `NumberValue.FormatString` takes an `int` radix and overloads its
-value parameter for `double`, `int`, `uint`, `long`, and `ulong`. Exact 64-bit
-values never pass through double. Int64/UInt64 now have frozen own prototypes:
-`toString(16)` formats all 64 bits as uppercase hexadecimal (previously the inherited
-object method ignored the radix); no argument formats invariant decimal. Other
-radices still select decimal, consistent with the existing limited Number API.
-Number keeps its current-culture formatting and historical Int32 hexadecimal
-conversion, including the compatibility case for UInt32 values above Int32.MaxValue.
-Number construction, static parsing helpers, predicates, and constants now use the
-same generated NativeType as String. `NumberValue.Register(Global)` replaces the
-handwritten NumberConstructor, while proven `Number(...)`, `new Number(...)`,
-`Number.valueOf(...)`, parsing, predicate, and constant accesses bind directly to
-the exported CLR members. Dynamic inputs retain the previous weak-conversion rules
-through compatibility adapters.
-Native `int64`/`uint64` type annotations remain lowercase.
-
-`Path.of` and `path.reset` expose fixed string Core shapes for up to three arguments;
-`path.append` exposes one-, two-, and three-segment `AppendCore` overloads. Common
-calls therefore retain the concrete `ScriptPathValue` and chain through native calls.
-Their explicit adapters preserve the public variadic behavior
-for additional segments, Path-valued segments, spread arguments, and other dynamic
-shapes. A misspelled or unknown member such as `path.appent(...)` still uses ordinary
-dynamic property dispatch.
+Hosts describe exported members with `NativeType` and `Export`. The engine owns the catalogs for immutable primitive receivers. Exact signed and unsigned 64-bit values format as invariant decimal or uppercase hexadecimal with `toString(16)`. Number uses current-culture decimal and Int32 hexadecimal formatting.
 
 ### Native instances
 
@@ -1175,10 +1012,20 @@ Optional implicit prefixes, in this order only:
 1. `ScriptContext ctx` — not a script argument.
 2. `ScriptObject thisObject` — the receiver; the parameter name must be `thisObject`.
 
-Trailing C# default values are allowed. `params double[]` and `params ScriptDatum[]`
-are allowed on Datum adapters only. An object-backed NativeType may put the broad
-behavior in an explicit `DynamicAdapter` while exporting a fixed, directly callable
-Core signature, as the variadic Path helpers do.
+Trailing C# default values are allowed. Static exports can accept any number of
+mixed script values in a single `params ReadOnlySpan<ScriptDatum>` parameter.
+Only the implicit prefixes above may precede it. The span is valid during the
+call. Its script declaration uses `...values`.
+
+```csharp
+[Export("count")]
+public static int CountCore(params ReadOnlySpan<ScriptDatum> values) => values.Length;
+```
+
+A matching fixed overload takes priority. The compiler uses the span overload
+when no fixed signature matches. It stores up to eight values in a local buffer
+and rents a buffer for larger calls. A spread expression such as
+`console.log(...values)` uses the dynamic adapter.
 
 Public static `readonly double` or `readonly bool` fields marked `[Export]` become script constants. Unshadowed reads emit `ldsfld` and preserve Number or Boolean identity, without boxing.
 
@@ -1191,12 +1038,12 @@ Object returns keep the original `ValueKind` through `ScriptDatum.WriteObject` /
 When argument types are proven, the compiler calls the Core method directly. Requirements:
 
 - Unshadowed global receiver (`Math.abs(x)`, not `var m = Math; m.abs(x)`).
-- Public Core method without `params`.
+- A public Core method with a supported signature.
 - Compatible proven argument types, including optional trailing defaults.
 - Catalog metadata present. Infrastructure native types in the engine assembly
   are always included. Application types must be selected with
   `WithNativeTypes`, `AddNativeType<T>()`, or scanned from assemblies with
-  `AddNativeTypes`. `ClearNativeTypes()` removes previously selected application
+  `AddNativeTypes`. `ClearNativeTypes()` removes selected application
   types; infrastructure Types stay registered.
 
 ```csharp
@@ -1204,7 +1051,9 @@ var options = EngineOptions.Default.WithCompiler(compiler =>
     compiler.AddNativeTypes(typeof(Vec2).Assembly));
 ```
 
-`params` exports, spread arguments, shadowed globals, and unproven argument types stay on the generated Datum adapter.
+Static exports with `params double[]` or `params ScriptDatum[]` use the Datum adapter.
+Shadowed globals follow normal script lookup. Calls without a compatible direct
+signature use the adapter.
 
 ### Type and generator rules
 
@@ -1267,14 +1116,10 @@ Patch types:
 - `Incremental`: adds new members and updates matching members.
 - `IgnoreDepends`: skips dependencies that are already loaded.
 
-## MCP Workflow
+## MCP workflow
 
-For AI-assisted development:
+Check host signatures in `host-api` and script calls in `runtime-api`. For workspace checks use `aurora_check_file` with a root, entry path and optional source overlays. Use `aurora_build_workspace` to compile the full resolver set. Validate application-specific Native registrations in the configured host. Use the [programming guide](ai-programming-guide.md) for the script boundary.
 
-1. Read `host-integration` for .NET host usage, including native host exports.
-2. Read `host-api` for a structured API index (`NativeType`, `Export`, `AddNativeType`, `WithNativeTypes`).
-3. Use `aurora_search_runtime_api` or `aurora_get_runtime_api` before using runtime APIs that look like JavaScript built-ins.
-4. Use `aurora_check_script` to validate generated in-memory script text.
-5. Use `aurora_run_script` to execute a small module or block and inspect `stdout`, `stderr`, and `result`.
-6. Use `aurora_check_file` or `aurora_run_file` when the script exists on disk and imports/includes should be resolved by the file-system resolver.
-7. Use `aurora_build_workspace` when the resolver should compile every visible `.as` file under a root.
+## XML documents
+
+Use [XML, XmlDocument and XmlElement](xml.md) for document navigation, edits and output. Configure `RuntimeOptions.XmlLimits` through `EngineOptions.WithRuntime` before creating the engine. File and network access stay with the caller. The XML parser accepts text and rejects DTDs.

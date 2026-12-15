@@ -40,19 +40,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 // Reuse the same structural, host or callable check for writes
                 // through a module object as for direct script assignments.
-                var entry = _session.Builder.DefineMethod(_module.Source.FullPath, name + "$store",
-                    typeof(ScriptDatum), [typeof(ScriptContext), typeof(ScriptDatum)]);
-                var previous = _il;
-                _il = entry.IL;
-                try
-                {
-                    _il.Emit(OpCodes.Ldarg_1);
-                    EmitDatumBoundary(type);
-                    _il.Emit(OpCodes.Ret);
-                }
-                finally { _il = previous; }
                 EmitInt32(0);
-                ClosureMaterializer.EmitDelegate(_session, _il, entry.Method, FunctionCallConvention.Fast1);
+                EmitStoreValidator(name + "$store", type, _module.Declaration);
             }
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetBindingContract);
         }

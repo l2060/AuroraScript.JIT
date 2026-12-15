@@ -1,40 +1,15 @@
-# AuroraScript MCP Server
+# AuroraScript MCP
 
-AuroraScript 的 stdio MCP 服务器，为支持 MCP 的 AI 编码客户端提供脚本文档、运行时 API 元数据、示例、诊断、校验和执行能力。
+面向脚本编写与性能分析的 stdio 服务。先确认调用方式、宿主能力、输入规模和预期输出，再选择算法、类型边界和数据结构。
 
-> The AuroraScript stdio MCP server exposes script documentation, runtime API metadata, examples, diagnostics, validation, and execution to MCP-capable AI coding clients.
-
-适用版本：**4.0.1**。
-
-> Applies to **4.0.1**.
-
-## 安装
+## 安装与配置
 
 ```bash
-dotnet tool install --global AuroraScript.Mcp --version 4.0.1
-```
-
-更新已有安装：
-
-> Update an existing installation:
-
-```bash
-dotnet tool update --global AuroraScript.Mcp --version 4.0.1
-```
-
-工具命令为 `aurora-mcp`。
-
-> The tool command is `aurora-mcp`.
-
-## Codex 配置
-
-```bash
+dotnet tool install --global AuroraScript.Mcp
 codex mcp add aurora-script -- aurora-mcp
 ```
 
-也可以手动加入 Codex 配置：
-
-> You can also add it to the Codex configuration manually:
+也可直接配置客户端。
 
 ```toml
 [mcp_servers.aurora-script]
@@ -45,46 +20,85 @@ tool_timeout_sec = 60
 enabled = true
 ```
 
-## 完整文档
+## AI 工作流程
 
-资源 URI、全部工具的 `Parameters:` / `Returns`、请求示例、工作区覆盖规则和故障排查见 [Wiki：MCP 工具](https://github.com/l2060/AuroraScript.JIT/wiki/Tooling-MCP)。
+1. 读取 `aurora_get_document(id=guide)`。需要完整示例时，调用 `aurora_design_script` 并提供 `task`，通过 `pattern` 选择下列主题。也可使用 `jobs` 和 `packed`。省略时只加载核心编程指南。
+2. 用 `aurora_get_guidance` 获取某个决策的适用条件、示例源码、参数和预期结果。`topic` 支持 `types`、`inference`、`module-variable`、`script-object`、`native-object`、`callable`、`numeric`、`integer`、`packed-array`、`loop`、`allocation`、`string`、`interop`、`error-handling`、`scratch`、`xml` 和 `astar`。
+3. 通过 `aurora_search_runtime_api` 和 `aurora_get_runtime_api` 核对宿主 API。应用程序专有的 Native 类型和包需要在目标宿主验证。`@global()` 声明描述外部契约，实际能力由宿主注册。
+4. 对内存源码使用 `aurora_check_script` 或 `aurora_analyze_script`。工作区使用 `aurora_check_file` 或 `aurora_build_workspace`。用 `aurora_explain_diagnostic(code=AS2101)` 等编号查询规则和处理方式。
+5. 用 `aurora_run_script` 或 `aurora_run_file` 执行可信脚本，用相同输入比较结果和副作用。性能结论需要在目标环境中测量耗时与分配。
+6. 通过 `aurora_list_documents`、`aurora_list_features`、`aurora_list_examples` 和 `aurora_get_example` 查阅语言参考和测试用例。
 
-> See [Wiki: MCP Tooling](https://github.com/l2060/AuroraScript.JIT/wiki/Tooling-MCP) for resource URIs, every tool's `Parameters:` / `Returns`, request examples, workspace-overlay rules, and troubleshooting.
+## 可选宿主包
 
-## 使用 AI 设计脚本
+`aurora_check_script`、`aurora_check_file`、`aurora_analyze_script`、`aurora_validate_best_practices` 和 `aurora_build_workspace` 支持 `packages`。按目标宿主配置选择 `http`、`fs`，默认列表为空。此参数仅供编译检查，执行工具不加载这些包。
 
-调用 MCP 提示词 `aurora_design_script`，传入 `task` 和可选的 `pattern`。使用 `jobs` 获取强类型回调和对象方法案例，使用 `packed` 获取批量计算与缓冲区复用案例。没有提示词入口的客户端可以直接使用 `aurora_get_document` 读取 `typed-patterns`，再通过 `aurora_get_example` 读取 `valid/typed-jobs.as` 或 `valid/packed-scale.as`。
+使用 `aurora_check_file` 检查独立的 HTML 游戏列表示例，按实际仓库路径填写 `rootDirectory`。
 
-先明确宿主能力、输入输出、可变状态和性能要求，再设计模块。使用 `aurora_check_script` 做编译检查，使用 `aurora_validate_best_practices` 辅助审查。两个示例都可以用 `aurora_run_script` 执行，模块名为 `TEST`，入口为 `run`，预期分别返回 `[16, 2]` 和 `[3, 3, 12]`。
+```json
+{"rootDirectory":"D:/SourceCode/AuroraScript.JIT/examples/tests","entryPath":"pcplay.as","packages":["http"]}
+```
 
-宿主项目可在配置好 NativeTypes 后，调用 `options.Compiler.GenerateNativeDeclarations()` 并将结果保存为项目脚本根目录下的 `native.global.as`。将文件与脚本一起交给 MCP 或 VS，方便 AI 查阅接口、编辑器跳转和宿主编译检查。MCP 自带的执行环境不加载应用的宿主程序集。
+## XML 文档
 
-## 模块名称与工具执行
+`aurora_get_guidance(topic=xml)` 提供可执行示例，通过 `child` 和 `next` 遍历同名元素，结果为 `5`。用 `aurora_get_document(id=xml)` 或 `aurora://docs/xml` 读取完整 API、命名空间、文本处理及资源限制。`aurora_get_runtime_api` 接受 `XML.parse`、`XmlDocument.root` 和 `XmlElement.getAttribute` 等路径。
 
-`aurora_check_script` 和 `aurora_check_file` 可以校验匿名模块；没有 `@module(NAME);` 时不会从文件名推导默认名称。`import` / `include` 始终通过 Source Resolver 路径解析，因此依赖文件通常可以保持匿名。
+## 项目 NativeType
 
-`aurora_run_script` 和 `aurora_run_file` 的模块模式通过宿主模块名执行，所以编译后的模块图中必须存在与 `moduleName` 相同的显式 `@module` 名称；通常由入口模块声明。`aurora_run_script` 省略 `moduleName` 时使用 `TEST`，此时模块图中应包含 `@module(TEST);`。
+脚本目录可包含多个以 `@global();` 开头的声明文件。编译器按文件头识别，合并所有可见声明。每个全局名称只能声明一次。将全局函数、变量、回调签名放入 `global.as`，将宿主类型单独生成到 `native.global.as`。模块直接使用这些名称。
 
-脚本需要按显式名称动态获取已加载模块时可使用 `global.getModule("NAME")`；未命名或不存在的模块返回 `null`。`global.modules` 仍只以解析后的 `FullPath` 为键，不会增加模块名别名。该 API 已包含在 MCP 的 `aurora://schema/runtime-api` 资源和运行时 API 查询工具中。
+编写 C# 宿主类型时，调用 `aurora_get_guidance`，将 `topic` 设为 `ScriptDoc`、`NativeType` 或 `Export`。也可用 `aurora_get_document` 读取 `script-doc`，查看完整的 C# 实现、声明和脚本调用示例。
 
-脚本类型规则见 `aurora://docs/language-design`（`aurora_get_document` 的 `id` 为 `language-design`）。模块和局部变量可写 `var Number rate = 1.5;` 或 `const Array cases = [];`，必须初始化，读取时直接使用变量名。`as` 只检查当前值。`for (var Number item in values)` 逐项检查。`try { ... } finally { ... }` 会吞掉 try 块的异常并执行清理。
+`[NativeType]` 指定类型名，`[Export]` 选择脚本可见的成员，`[ScriptDoc]` 描述类型、构造函数、字段、方法和参数。返回值使用 `[return: ScriptDoc("说明")]`。宿主调用 `options.Compiler.GenerateNativeDeclarations()` 生成 `native.global.as`。VS 和 MCP 从紧邻声明的 `///` 注释中读取说明、`@param` 和 `@returns`。
 
-宿主侧用 C# 实现静态或可实例化 Native Type 时，阅读 MCP 资源 `aurora://docs/host-integration` 与 `aurora://schema/host-api` 中的 `[NativeType]` / `[Export]` / `INativeTypedDocument` 说明；不要猜测 Bonding 回调签名。应用类型通过 `AddNativeType<T>()`、`WithNativeTypes(...)` 或 `AddNativeTypes(...)` 加入引擎 catalog；`Math` / `JSON` / `TDoc` / `console` / `Conv8` / `Env` / `HotPatch` 是基础设施 Type，无需列出。脚本 `tdoc Vec2 { ... }` / `tdoc Vec2 [ ... ]` / `tdoc Flag false` 以及宿主 TDoc 序列化要求 NativeType 实现 `INativeTypedDocument`。宿主可用 `options.Compiler.GenerateNativeDeclarations()` 导出包含 `declare type` 的独立 `@global()` 文件，不要使用 `declare class` 或 `declare module`。`native func ... void` 与 packed array 可空参数见 `aurora://docs/language`、`aurora://docs/performance` 与 `aurora://schema/features`。语法索引见 `aurora://schema/features` 与 `aurora://schema/ebnf`。
+手写声明时，紧邻声明上方或同一行末尾的 `//` 注释也会显示在悬停提示中。用空行分隔独立备注。
 
-> `aurora_check_script` and `aurora_check_file` can validate anonymous modules; no default name is derived from a filename when `@module(NAME);` is absent. Imports and includes are resolved by Source Resolver path, so dependency files can normally remain anonymous.
->
-> Module mode in `aurora_run_script` and `aurora_run_file` executes through the host module-name API. The compiled graph must contain the same explicit `@module` name as `moduleName`, normally on the entry module. When `aurora_run_script` omits `moduleName`, it defaults to `TEST`, so the graph should contain `@module(TEST);`.
->
-> Scripts can use `global.getModule("NAME")` to look up an already loaded module by its explicit name; anonymous or missing modules return `null`. `global.modules` remains keyed only by resolved `FullPath`, with no module-name aliases. The API is available through the MCP `aurora://schema/runtime-api` resource and runtime API query tools.
->
-> See `aurora://docs/language-design` (document ID `language-design`) for type boundaries. Initialize typed module and local bindings such as `var Number rate = 1.5;` and `const Array cases = [];` and read them directly. An `as` assertion checks only the current value. A loop such as `for (var Number item in values)` checks each item. A bare `try { ... } finally { ... }` consumes errors from the try block and runs cleanup.
->
-> When generating static or constructible native Types, read `aurora://docs/host-integration` and `aurora://schema/host-api` for `[NativeType]` / `[Export]` / `INativeTypedDocument` rather than inventing Bonding callback signatures. Select application types with `AddNativeType<T>()`, `WithNativeTypes(...)`, or `AddNativeTypes(...)`. Math, JSON, TDoc, console, Conv8, Env, and HotPatch are always available. Script `tdoc` literals and host TDoc serialize/deserialize require `INativeTypedDocument` on the NativeType. Script contracts use `declare type` in an `@global()` file; `declare class` and `declare module` are invalid. `native func ... void` and nullable packed-array parameters are in `aurora://docs/language`, `aurora://docs/performance`, and `aurora://schema/features`. See `aurora://schema/features` and `aurora://schema/ebnf`.
+从仓库根目录运行示例宿主即可导出声明。需要整体替换已有文件时，在命令末尾加上 `--overwrite`。
 
-## 开发
+```powershell
+dotnet run --project examples/Examples.csproj -c Release -- --export-native-api examples/tests
+```
 
-```bash
-dotnet build language-tools/AuroraScript.Mcp/AuroraScript.Mcp.csproj -c Release
+下列工具接受 `rootDirectory`、`sourcePath` 或 `source` 三者之一，分别对应脚本目录、声明文件路径或声明文本。
+
+| 工具 | 参数示例 | 返回内容 |
+|---|---|---|
+| `aurora_get_native_type` | `{"rootDirectory":"D:/game/scripts","name":"Vec2"}` | 类型、成员、参数和返回值说明。省略 `name` 时列出类型名 |
+| `aurora_generate_native_declarations` | `{"sourcePath":"D:/game/scripts/native.global.as"}` | 提取对象类型声明并格式化为文本。指定 `outputPath` 可写入专用文件 |
+| `aurora_validate_native_declarations` | `{"sourcePath":"D:/game/scripts/native.global.as"}` | `valid` 和诊断信息。可用 `expected` 传入宿主生成的声明文本，或用 `expectedPath` 指定参照文件，查看 `compared` 和 `differences` |
+
+`outputPath` 接受现有目录或完整的 `.as` 文件绝对路径。内容相同时跳过写入，内容不同时需设置 `overwrite=true` 才能整体替换。
+
+同名重载在 `members` 中各占一项。先按 `isStatic` 选择静态或实例成员，再核对参数个数、顺序、类型和 `rest` 标记。省略 `defaultValue` 表示没有默认值，显式的 `null` 是默认值。
+
+签名比较检查类型、读写权限、静态或实例作用域、参数顺序、可变参数、默认值和返回值。注释、成员顺序及参数名称不影响匹配。实际调用需在注册相应类型的宿主中验证。
+
+## 分析与验证
+
+`aurora_analyze_script` 的请求示例使用显式脚本对象构造。JSON 对象作为动态数据传入，脚本负责选择字段并建立类型契约。分析时可选传入 `moduleName`、`methodName` 和 `arguments`，检查 JSON 实参是否直接进入了要求脚本实例的参数。
+
+```json
+{
+  "source": "@module(TEST); type Point { Number x; Number y; } native func sum(Point p) Number { return p.x+p.y; } export func run(raw) Number { return sum(new Point {x:raw.x,y:raw.y}); }"
+}
+```
+
+执行该源码时，传入 `arguments` 为 `[{"x":2,"y":3}]`，结果为 `5`。模块模式通过显式模块名和导出函数名调用，内存执行默认使用 `TEST` 和 `run`。函数体模式传入 `mode=block` 和参数名数组 `parameters`。依赖文件通过 `sources` 传入，以相对路径作为键。
+
+| 字段 | 用法 |
+|---|---|
+| `valid`、`diagnostics` | 编译是否通过，诊断包含编号、阶段、级别、消息和源码范围 |
+| `functions` | 函数入口、返回值、捕获数量及变量声明。`contract` 是持久契约，`initialShape` 描述初始化表达式，`flowType` 是编译器使用的内部类型信息 |
+| `sites` | 选定的静态发射位置，包括直接调用、声明字段读取、动态访问、数值运算和存储访问。位置数与实际执行次数独立 |
+| `warnings` | 带来源位置和适用条件的建议。`aurora_validate_best_practices` 返回精简分析结果。建议不影响编译有效性 |
+| `truncated` | 报告上限为 128 个函数入口、每个入口 64 个绑定、256 个位置。分析热点时优先提交最小可运行模块 |
+
+检查与分析均只编译。执行请求使用独立进程，`timeoutMs` 范围 100 到 30000，默认 5000，包含启动和编译。标准输出和错误输出各限 65536 个字符，序列化响应限 1048576 个字符。进程使用本机账户权限，只运行可信源码。时限和输出限制不提供文件系统或内存隔离。
+
+## 开发与验证
+
+```powershell
+dotnet build language-tools/AuroraScript.Mcp -c Release
+dotnet test tests/AuroraScript.Mcp.Tests -c Release
 pwsh -File language-tools/AuroraScript.Mcp/Test-DesignPrompt.ps1
-dotnet pack language-tools/AuroraScript.Mcp/AuroraScript.Mcp.csproj -c Release -o artifacts/mcp-tool
 ```

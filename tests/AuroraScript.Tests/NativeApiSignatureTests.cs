@@ -98,13 +98,14 @@ public sealed class NativeApiSignatureTests
                 Assert.Contains(calls, call => call.Name == core && call.GetParameters()[^1].ParameterType == type);
                 Assert.DoesNotContain(calls, call => call.Name.Contains("InvokeProperty"));
             }
-            foreach (var (name, arity) in new[] { ("weakPrint", 1), ("weakPrintPair", 2) })
+            foreach (var (name, parameter) in new[] {
+                ("weakPrint", typeof(ScriptDatum)), ("weakPrintPair", typeof(ReadOnlySpan<ScriptDatum>)) })
             {
                 var calls = methods.Where(method => method.Name == name || method.Name.StartsWith(name + "$", StringComparison.Ordinal))
                     .SelectMany(StringOptimizationTests.GetCalls).ToArray();
                 Assert.Contains(calls, call => call.DeclaringType == typeof(ConsoleSupport) &&
-                    call.Name == "LogCore" && call.GetParameters().Length == arity + 1 &&
-                    call.GetParameters().Skip(1).All(parameter => parameter.ParameterType == typeof(ScriptDatum)));
+                    call.Name == "LogCore" && call.GetParameters().Length == 2 &&
+                    call.GetParameters()[1].ParameterType == parameter);
                 Assert.DoesNotContain(calls, call => call.Name.Contains("InvokeProperty"));
             }
             foreach (var name in new[] { "weakJoin", "weakPath", "weakTest", "weakDate" })

@@ -2094,8 +2094,10 @@ public sealed class CompilerBackendPlanTests
         var setProperty = Assert.IsType<SetPropertyExpression>(expressionStatements[0].Expression);
         Assert.IsType<NameExpression>(setProperty.Property);
         Assert.IsType<NewExpression>(setProperty.Value);
+        Assert.Equal(setProperty.Value.Range.EndColumn, setProperty.Range.EndColumn);
         var setElement = Assert.IsType<SetElementExpression>(expressionStatements[1].Expression);
         Assert.IsType<NameExpression>(setElement.Index);
+        Assert.Equal(setElement.Value.Range.EndColumn, setElement.Range.EndColumn);
     }
 
     [Fact]

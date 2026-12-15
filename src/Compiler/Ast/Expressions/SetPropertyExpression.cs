@@ -1,20 +1,14 @@
 namespace AuroraScript.Compiler.Ast.Expressions
 {
-    internal class SetPropertyExpression : OperatorExpression
+    internal class SetPropertyExpression : PropertyAccessExpression
     {
-
-        public SetPropertyExpression(Expression obj, Expression property, Expression value) : base(Operator.Assignment)
+        public SetPropertyExpression(Expression obj, Expression property, Expression value)
+            : base(Operator.Assignment, obj, property)
         {
-            Object = obj;
-            Property = property;
             Value = value;
-            Object.Parent = this;
-            Property.Parent = this;
             Value.Parent = this;
         }
 
-        public readonly Expression Object;
-        public readonly Expression Property;
         public readonly Expression Value;
 
         public override void Accept(IAstVisitor visitor)

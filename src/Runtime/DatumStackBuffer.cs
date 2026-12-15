@@ -1,4 +1,5 @@
-﻿using System.Runtime.CompilerServices;
+﻿using System;
+using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Runtime
 {
@@ -49,9 +50,14 @@ namespace AuroraScript.Runtime
         private ScriptDatum _element;
     }
 
-    [InlineArray(8)]
+    [InlineArray(DatumBuffer8.Capacity)]
     internal struct DatumBuffer8
     {
+        internal const int Capacity = 8;
         private ScriptDatum _element;
+
+        public static void Set(ScriptDatum value, ref DatumBuffer8 buffer, int index) => buffer[index] = value;
+
+        public static ReadOnlySpan<ScriptDatum> AsReadOnlySpan(ref DatumBuffer8 buffer, int count) => buffer[..count];
     }
 }

@@ -1,0 +1,78 @@
+{
+  "AS1000": {
+    "guidance": "Inspect token boundaries, quotes and literal syntax.",
+    "document": "language"
+  },
+  "AS1100": {
+    "guidance": "Inspect the syntax at the reported span.",
+    "document": "language"
+  },
+  "AS1101": {
+    "guidance": "Supply a function body for a block. Choose module mode for file declarations.",
+    "document": "script-best-practices"
+  },
+  "AS2000": {
+    "guidance": "Check visibility, declaration order and binding contracts.",
+    "document": "language"
+  },
+  "AS2101": {
+    "guidance": "Construct with new T { ... } and supply each declared field. Use as T only for an existing compatible instance or null.",
+    "document": "language",
+    "topic": "types"
+  },
+  "AS2102": {
+    "guidance": "Initialize every declared field once, including nullable fields.",
+    "document": "language",
+    "topic": "script-object"
+  },
+  "AS2103": {
+    "guidance": "Supply each key once in the initializer.",
+    "document": "language",
+    "topic": "script-object"
+  },
+  "AS2104": {
+    "guidance": "Select named fields explicitly when creating a script instance.",
+    "document": "language",
+    "topic": "script-object"
+  },
+  "AS2105": {
+    "guidance": "Use a script object declaration for a typed initializer. Call a registered host constructor with parentheses.",
+    "document": "host-integration",
+    "topic": "native-object"
+  },
+  "AS2106": {
+    "guidance": "Give the typed binding an initial value satisfying its contract.",
+    "document": "typed-patterns",
+    "topic": "module-variable"
+  },
+  "AS2107": {
+    "guidance": "Keep declared fields present. Use an extra key for removable data.",
+    "document": "language",
+    "topic": "script-object"
+  },
+  "AS2108": {
+    "guidance": "Match the destination contract and the supplied value, including integer range and signedness.",
+    "document": "language",
+    "topic": "types"
+  },
+  "AS2201": {
+    "guidance": "Give each declaration a distinct visible name. A visible outer const reserves its name.",
+    "document": "language"
+  },
+  "AS2202": {
+    "guidance": "Use a mutable binding for reassignment. Check the declaration in the owning scope.",
+    "document": "language"
+  },
+  "AS3000": {
+    "guidance": "Verify imported names, exports and registered types.",
+    "document": "language"
+  },
+  "AS4000": {
+    "guidance": "Inspect the failing expression and the enclosing function contract.",
+    "document": "language"
+  },
+  "MCP1001": {
+    "guidance": "Check request arguments, source paths and host configuration.",
+    "document": "guide"
+  }
+}

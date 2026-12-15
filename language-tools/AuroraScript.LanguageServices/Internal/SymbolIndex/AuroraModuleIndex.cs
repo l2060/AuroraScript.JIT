@@ -19,6 +19,8 @@ internal sealed class AuroraModuleIndex
 
     public string Path { get; }
     public string Text { get; }
+    private string[]? _documentationLines;
+    internal string[] DocumentationLines => _documentationLines ??= AmbientDocumentation.Lines(Text);
     public ModuleDeclaration Module { get; }
     public IReadOnlyDictionary<string, AuroraSymbolInfo> Symbols => _symbols;
     public IReadOnlyDictionary<string, AuroraSymbolInfo> Exports => _exports;

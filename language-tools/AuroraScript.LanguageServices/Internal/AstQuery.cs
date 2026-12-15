@@ -13,8 +13,7 @@ internal static class AstQuery
     {
         var state = new QueryState(position);
         Visit(root, state);
-        if (state.Name == null &&
-            state.PropertyAccess == null &&
+        if (state.Expression == null &&
             state.Call == null &&
             state.TypeReference == null)
         {
@@ -94,8 +93,11 @@ internal static class AstQuery
                 state.Expression = name;
                 state.Name = name;
                 return;
-            case GetPropertyExpression getProperty:
-                VisitGetProperty(getProperty, state);
+            case SetPropertyExpression setter when setter.Value.Range.Contains(state.Position):
+                Visit(setter.Value, state);
+                return;
+            case PropertyAccessExpression property:
+                VisitPropertyAccess(property, state);
                 return;
             case FunctionCallExpression call:
                 VisitFunctionCall(call, state);
@@ -134,11 +136,6 @@ internal static class AstQuery
                 Visit(getElement.Object, state);
                 Visit(getElement.Index, state);
                 return;
-            case SetPropertyExpression setProperty:
-                Visit(setProperty.Object, state);
-                Visit(setProperty.Property, state);
-                Visit(setProperty.Value, state);
-                return;
             case SetElementExpression setElement:
                 Visit(setElement.Object, state);
                 Visit(setElement.Index, state);
@@ -151,9 +148,16 @@ internal static class AstQuery
                 VisitList(array.Elements, state);
                 return;
             case MapExpression map:
+                VisitTypeReference(map.ConstructedType, state);
                 VisitList(map.Entries, state);
                 return;
             case MapKeyValueExpression mapEntry:
+                if (mapEntry.Parent is MapExpression { ConstructedType: not null } &&
+                    mapEntry.Key.Range.Contains(state.Position))
+                {
+                    state.Expression = mapEntry;
+                    return;
+                }
                 Visit(mapEntry.Value, state);
                 return;
             case TemplateStringExpression template:
@@ -267,7 +271,7 @@ internal static class AstQuery
         }
     }
 
-    private static void VisitGetProperty(GetPropertyExpression node, QueryState state)
+    private static void VisitPropertyAccess(PropertyAccessExpression node, QueryState state)
     {
         Visit(node.Object, state);
         Visit(node.Property, state);
@@ -299,7 +303,7 @@ internal static class AstQuery
     }
 
     private static void BindPropertyAccess(
-        GetPropertyExpression node,
+        PropertyAccessExpression node,
         QueryState state,
         bool onPropertyName,
         bool onPropertyOwner)
@@ -337,7 +341,7 @@ internal static class AstQuery
         public Token? TypeReference { get; set; }
         public Token? TypeQualifier { get; set; }
         public NameExpression? Name { get; set; }
-        public GetPropertyExpression? PropertyAccess { get; set; }
+        public PropertyAccessExpression? PropertyAccess { get; set; }
         public FunctionCallExpression? Call { get; set; }
         public NewExpression? NewExpression { get; set; }
         public bool IsOnPropertyOwner { get; set; }

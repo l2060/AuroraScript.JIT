@@ -390,7 +390,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 throw new AuroraCompilationException(
                     AuroraCompilationStage.Binding,
                     target,
-                    $"Cannot assign to constant '{name}'.");
+                    $"Cannot assign to constant '{name}'.", "AS2202");
             }
 
         }

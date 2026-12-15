@@ -264,7 +264,9 @@ public sealed class TypeBoundaryConsistencyTests
             export func point(raw) { var p = raw as Point; var n = p.x; return n; }
             export func alias(raw) { var p = raw as Point; raw.x = 'abc'; return p.x; }
             export func callback(raw) { var p = raw as Point; var mutate = () => raw.x = 'abc'; mutate(); return p.x; }
-            export func native(raw) { return nativePoint(raw); }
+            export func make(n) { return new Point {x: n}; }
+            export func makeNode() { var n = new Node {x: 9, next: null}; n.next = n; return n; }
+            export func native(raw) { return nativePoint(raw as Point); }
             export func recursive(raw) { var p = raw as Node; return p.next.x; }
             export func assign(Number x, raw) { x = raw; return x; }
             export func assignCaptured(Number x, raw) { var f = () => x; x = raw; return f(); }
@@ -281,20 +283,17 @@ public sealed class TypeBoundaryConsistencyTests
             ScriptAssert.Equal(1.5, TestWorkspace.Execute(domain, "weak", arguments: [ScriptDatum.FromNumber(1.5)]));
             foreach (var method in new[] { "point", "native", "alias", "callback" })
             {
-                var obj = new ScriptObject();
-                obj.Define("x", ScriptDatum.FromNumber(7));
+                var obj = TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(7)]).Object;
                 if (method is "alias" or "callback")
                     Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, method, arguments: [ScriptDatum.FromObject(obj)]));
                 else
                 {
                     ScriptAssert.Equal(7, TestWorkspace.Execute(domain, method, arguments: [ScriptDatum.FromObject(obj)]));
-                    obj.SetPropertyValue("x", StringValue.Of("abc"));
-                    Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, method, arguments: [ScriptDatum.FromObject(obj)]));
+                    Assert.Throws<AuroraRuntimeException>(() => obj.SetPropertyValue("x", StringValue.Of("abc")));
+                    ScriptAssert.Equal(7, TestWorkspace.Execute(domain, method, arguments: [ScriptDatum.FromObject(obj)]));
                 }
             }
-            var node = new ScriptObject();
-            node.Define("x", ScriptDatum.FromNumber(9));
-            node.Define("next", ScriptDatum.FromObject(node));
+            var node = TestWorkspace.Execute(domain, "makeNode").Object;
             ScriptAssert.Equal(9, TestWorkspace.Execute(domain, "recursive", arguments: [ScriptDatum.FromObject(node)]));
             foreach (var method in new[] { "assign", "assignCaptured" })
                 Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, method,
@@ -303,14 +302,13 @@ public sealed class TypeBoundaryConsistencyTests
             var accessor = new ScriptObject();
             accessor.Define("x", ScriptDatum.FromBondingGetter((ScriptObject _, ref ScriptDatum result) =>
                 result = ScriptDatum.FromNumber(++reads)));
-            ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "nativePoint", arguments: [ScriptDatum.FromObject(accessor)]));
-            Assert.Equal(2, reads); // One assertion and one actual getter read.
+            Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "nativePoint", arguments: [ScriptDatum.FromObject(accessor)]));
+            Assert.Equal(0, reads); // A plain object is rejected without running getters.
             reads = 0;
             accessor.Define("x", ScriptDatum.FromBondingGetter((ScriptObject _, ref ScriptDatum result) =>
                 result = ++reads == 1 ? ScriptDatum.FromNumber(1) : ScriptDatum.FromString("abc")));
             Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "point", arguments: [ScriptDatum.FromObject(accessor)]));
-            var writable = new ScriptObject();
-            writable.Define("x", ScriptDatum.FromNumber(1));
+            var writable = TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(1)]).Object;
             ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "increment", arguments: [ScriptDatum.FromObject(writable)]));
             Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "compound",
                 arguments: [ScriptDatum.FromObject(writable), ScriptDatum.FromString("abc")]));

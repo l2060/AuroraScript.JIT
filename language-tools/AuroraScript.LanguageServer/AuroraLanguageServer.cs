@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace AuroraScript.LanguageServer;
 
-public sealed class AuroraLanguageServer
+public sealed class AuroraLanguageServer : IDisposable
 {
     private readonly AuroraLanguageService _languageService;
     internal bool VisualStudio { get; init; }
@@ -255,6 +255,8 @@ public sealed class AuroraLanguageServer
         return array;
     }
 
+    public void Dispose() => _languageService.Dispose();
+
     private void ConfigureWorkspace(JsonObject parameters)
     {
         if (parameters.TryGetPropertyValue("locale", out var localeNode) &&
@@ -268,7 +270,7 @@ public sealed class AuroraLanguageServer
             _languageService.SetWorkspaceRoot(root);
         }
 
-        _languageService.WarmWorkspaceIndex();
+        _languageService.WarmWorkspaceIndex(watchFiles: VisualStudio);
     }
 
     private static bool TryReadWorkspaceRoot(JsonObject parameters, out string root)

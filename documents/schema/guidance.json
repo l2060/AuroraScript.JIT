@@ -1,0 +1,110 @@
+{
+  "types": {
+    "rule": "Construct script objects explicitly at the input boundary. Keep the same instance through typed calls.",
+    "condition": "Use as T to assert an existing compatible instance or null. JSON inputs need construction.",
+    "document": "language",
+    "example": "valid/dynamic-input.as"
+  },
+  "inference": {
+    "rule": "Carry proven values through local aliases. Inspect initialShape separately from the binding contract.",
+    "condition": "A mutable local can lose its proof at a reassignment or a control-flow merge.",
+    "document": "language-design",
+    "example": "valid/compatible-types.as"
+  },
+  "script-object": {
+    "rule": "Pass wider declarations directly when fields match.",
+    "condition": "Writable nested fields need the same declaration. Added keys do not count.",
+    "document": "language",
+    "example": "valid/compatible-types.as"
+  },
+  "module-variable": {
+    "rule": "Declare a stable mutable binding once, such as var Number rate = 1.5.",
+    "condition": "Ensure the initializer and every writer including the host satisfy the contract.",
+    "document": "typed-patterns",
+    "example": "valid/typed-variables.as"
+  },
+  "xml": {
+    "rule": "Use XML.parse or XML.create for XmlDocument. Traverse repeated elements with child and next, check for null and use XML.stringify for output.",
+    "condition": "Match local names and namespace URIs. Attributes are strings. Use hasAttribute before converting a required value to distinguish a missing attribute from an empty one.",
+    "document": "xml",
+    "example": "valid/xml.as"
+  },
+  "script-doc": {
+    "language": "csharp",
+    "rule": "Use NativeType for the script name, Export for the public surface and ScriptDoc for type, member, parameter and return documentation.",
+    "condition": "When implementing a C# host type, register it with WithNativeTypes and generate native.global.as from the same compiler options.",
+    "document": "script-doc"
+  },
+  "native-object": {
+    "rule": "Construct a registered native type with its exported constructor.",
+    "condition": "Check built-in signatures in the runtime API. For project types use aurora_get_native_type with the script rootDirectory. Releasing the buffer ends its use.",
+    "document": "host-integration",
+    "example": "valid/native-object.as"
+  },
+  "callable": {
+    "rule": "Declare callback signatures at stable boundaries.",
+    "condition": "Choose a dynamic callback when arity or return type varies.",
+    "document": "typed-patterns",
+    "example": "valid/typed-jobs.as"
+  },
+  "numeric": {
+    "rule": "Keep numeric inputs stable throughout repeated arithmetic.",
+    "condition": "Choose native helpers for repeated work and inspect calls at their actual callers.",
+    "document": "performance",
+    "example": "valid/numeric-kernel.as"
+  },
+  "integer": {
+    "rule": "Use one exact signedness through arithmetic. Format identifiers as decimal strings for JSON.",
+    "condition": "Mixed Number arithmetic can round large integers.",
+    "document": "language",
+    "example": "valid/integer.as"
+  },
+  "packed-array": {
+    "rule": "Choose fixed-length packed storage for a homogeneous numeric sequence.",
+    "condition": "Match precision, element range and output capacity. Guard nullable receivers.",
+    "document": "performance",
+    "example": "valid/packed-scale.as"
+  },
+  "loop": {
+    "rule": "Use a stable loop bound when the algorithm permits a snapshot.",
+    "condition": "Read the bound each iteration if callbacks or mutations must affect iteration.",
+    "document": "performance",
+    "example": "valid/numeric-kernel.as"
+  },
+  "allocation": {
+    "rule": "Pass reusable output buffers into a kernel.",
+    "condition": "Preserve the lifetime of earlier results and document permitted aliasing.",
+    "document": "performance",
+    "example": "valid/packed-scale.as"
+  },
+  "string": {
+    "rule": "Append pieces to a buffer for repeated text assembly.",
+    "condition": "Use a template for a small fixed expression. Release a buffer after the last use.",
+    "document": "performance",
+    "example": "valid/string-buffer.as"
+  },
+  "interop": {
+    "rule": "Convert dynamic input once and return serializable data.",
+    "condition": "Host registrations determine which calls can execute.",
+    "document": "host-integration",
+    "example": "valid/dynamic-input.as"
+  },
+  "error-handling": {
+    "rule": "Handle expected failures at the input boundary.",
+    "condition": "A try with only finally consumes exceptions in the protected body. Use explicit catch and throw to propagate.",
+    "document": "language",
+    "example": "valid/error-handling.as"
+  },
+  "scratch": {
+    "rule": "Give a repeated kernel caller-owned scratch storage and return independent values.",
+    "condition": "Reset logical length each call. Reuse requires exclusive ownership until the result is consumed.",
+    "document": "performance",
+    "example": "valid/reusable-scratch.as"
+  },
+  "astar": {
+    "rule": "Use packed grids, integer heap indices and a reusable output buffer for repeated searches.",
+    "condition": "Pass the supplied fs.as dependency in sources for the 3x3 fixture. The application supplies its own filesystem package and map.",
+    "document": "performance",
+    "example": "valid/astar.as"
+  }
+}

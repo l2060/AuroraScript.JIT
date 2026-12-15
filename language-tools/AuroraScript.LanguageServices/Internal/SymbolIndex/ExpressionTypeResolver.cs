@@ -1,6 +1,9 @@
 using AuroraScript.Compiler;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Backend.Code;
+using AuroraScript.Hosting;
+using AuroraScript.Runtime.Types;
 using AuroraScript.LanguageServices.Builtins;
 using AuroraScript.Tokens;
 using System;
@@ -103,8 +106,18 @@ internal sealed class ExpressionTypeResolver
             case LiteralExpression { Token: RegexToken }:
                 reference = CreateTypeReference("Regex");
                 return true;
-            case LiteralExpression { Token: NumberToken }:
-                reference = CreateTypeReference("Number");
+            case UnaryExpression { Expression: LiteralExpression { Token: NumberToken } operand } unary
+                when unary.Operator == Operator.Negate:
+                return TryResolve(operand, visited, out reference, out declaringModule, out declaringPath);
+            case LiteralExpression { Token: NumberToken } number:
+                reference = CreateTypeReference(LiteralTypeFacts.GetType(number) switch
+                {
+                    FlowValueType.Int32 => "int32",
+                    FlowValueType.UInt32 => "uint32",
+                    FlowValueType.Int64 => "int64",
+                    FlowValueType.UInt64 => "uint64",
+                    _ => "Number"
+                });
                 return true;
             case LiteralExpression { Token: BooleanToken }:
                 reference = CreateTypeReference("Boolean");
@@ -114,6 +127,9 @@ internal sealed class ExpressionTypeResolver
                 return true;
             case TemplateStringExpression:
                 reference = CreateTypeReference("String");
+                return true;
+            case MapExpression { ConstructedType: { } constructed }:
+                reference = constructed;
                 return true;
             case CheckExpression check when check.AssertedType != null:
                 reference = check.AssertedType;
@@ -197,6 +213,65 @@ internal sealed class ExpressionTypeResolver
                 out declaringPath);
     }
 
+    // No CLR metadata is available in the editor. Rank only conversions proven
+    // by script types, retaining all candidates for signature help on a tie.
+    internal AmbientMemberDeclaration? SelectOverload(AmbientMemberDeclaration first, FunctionCallExpression call,
+        HashSet<Expression>? visited = null)
+    {
+        if (first.NextOverload == null) return first;
+        if (call.HasSpread) return null;
+        var arguments = new string?[call.Arguments.Count];
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            var path = visited == null ? new HashSet<Expression>() : new HashSet<Expression>(visited);
+            if (TryResolve(call.Arguments[i], path, out var type, out _, out _))
+                arguments[i] = type.DisplayName;
+        }
+
+        AmbientMemberDeclaration? best = null;
+        var bestCost = int.MaxValue;
+        for (var candidate = first; candidate != null; candidate = candidate.NextOverload)
+        {
+            var cost = MatchCost(candidate, arguments);
+            if (cost == int.MaxValue || cost > bestCost) continue;
+            best = cost == bestCost ? null : candidate;
+            bestCost = cost;
+        }
+        return best;
+    }
+
+    private int MatchCost(AmbientMemberDeclaration member, string?[] arguments)
+    {
+        var parameters = member.Parameters;
+        var rest = parameters.Count != 0 && parameters[^1].IsSpreadOperator;
+        if (!rest && arguments.Length > parameters.Count) return int.MaxValue;
+        if (arguments.Length < parameters.Count &&
+            parameters[arguments.Length] is { Initializer: null, IsSpreadOperator: false }) return int.MaxValue;
+
+        // A fixed match beats a variadic fallback even when every argument needs conversion.
+        var cost = rest ? arguments.Length * 2 + 1 : 0;
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            var parameter = parameters[Math.Min(i, parameters.Count - 1)].DeclaredType?.DisplayName;
+            var actual = arguments[i];
+            if (parameter == actual || actual == null) continue;
+            var kind = parameter switch
+            {
+                null => AuroraExportValueKind.Datum,
+                "Number" => AuroraExportValueKind.Number,
+                "Object" => AuroraExportValueKind.Object,
+                _ => (AuroraExportValueKind?)null
+            };
+            if (!kind.HasValue) return int.MaxValue;
+            var flow = FlowValueTypeFacts.FromCheckedTypeName(actual);
+            if (flow == FlowValueType.None && _ambient?.TryGetContainer(actual, out _) == true)
+                flow = FlowValueType.Object;
+            if (!HostExportArgumentFacts.CanPass(kind.Value, typeof(ScriptObject), flow)) return int.MaxValue;
+            cost += HostExportArgumentFacts.ConversionCost(kind.Value, flow);
+        }
+        return cost;
+    }
+
     private bool TryResolveCall(
         FunctionCallExpression call,
         HashSet<Expression> visited,
@@ -251,7 +326,7 @@ internal sealed class ExpressionTypeResolver
         if (receiver is NameExpression owner &&
             !IsSourceDefinedReference(owner) &&
             TryResolveStaticCall(
-                owner.Identifier.Value,
+                call, visited, owner.Identifier.Value,
                 property.Identifier.Value,
                 out reference,
                 out declaringModule,
@@ -287,9 +362,9 @@ internal sealed class ExpressionTypeResolver
                 property.Identifier.Value,
                 instanceMembers: true,
                 out var ambientMember) &&
-            ambientMember.ReturnType != null)
+            SelectOverload(ambientMember, call, visited)?.ReturnType is { } result)
         {
-            reference = ambientMember.ReturnType;
+            reference = result;
             return true;
         }
 
@@ -297,7 +372,7 @@ internal sealed class ExpressionTypeResolver
     }
 
     private bool TryResolveStaticCall(
-        string ownerName,
+        FunctionCallExpression call, HashSet<Expression> visited, string ownerName,
         string memberName,
         out TypeReference reference,
         out ModuleDeclaration declaringModule,
@@ -329,9 +404,9 @@ internal sealed class ExpressionTypeResolver
                 memberName,
                 instanceMembers: false,
                 out var ambientMember) &&
-            ambientMember.ReturnType != null)
+            SelectOverload(ambientMember, call, visited)?.ReturnType is { } result)
         {
-            reference = ambientMember.ReturnType;
+            reference = result;
             return true;
         }
 

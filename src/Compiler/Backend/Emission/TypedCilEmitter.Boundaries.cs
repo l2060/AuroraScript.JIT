@@ -5,10 +5,9 @@ using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Interop;
+using AuroraScript.Runtime.Types;
 using AuroraScript.Tokens;
 using System;
-using System.Collections.Generic;
-using System.Reflection;
 using System.Reflection.Emit;
 
 namespace AuroraScript.Compiler.Backend.Emission
@@ -17,121 +16,8 @@ namespace AuroraScript.Compiler.Backend.Emission
     {
         private void EmitStructuralCheck(TypeDeclaration shape)
         {
-            var plan = _session.CompileSession.Structures[shape];
-            // Leave the original value on the stack. Only the traversal's
-            // receiver changes when a nested field is visited.
-            var value = DeclareLocal(typeof(ScriptDatum));
-            _il.Emit(OpCodes.Dup);
-            _il.Emit(OpCodes.Stloc, value);
-            _il.Emit(OpCodes.Ldarg_0);
-            _il.Emit(OpCodes.Ldloc, value);
-            EmitInt32(plan.Index);
-            _il.Emit(OpCodes.Call, GetShapeCheck(plan));
-        }
-
-        private MethodInfo GetShapeCheck(StructurePlan plan)
-        {
-            var key = plan.Group?[0] ?? plan;
-            var checks = _session.ShapeChecks;
-            if (checks.TryGetValue(key, out var method)) return method;
-            var definition = _session.Builder.DefineMethod(_module.Source.FullPath,
-                key.Type.Name.Value + "$check" + checks.Count, typeof(void),
-                [typeof(ScriptContext), typeof(ScriptDatum), typeof(int)]);
-            checks.Add(key, definition.Method);
-            var previous = _il;
-            _il = definition.IL;
-            try { EmitShapeBody(key); }
-            finally { _il = previous; }
-            return definition.Method;
-        }
-
-        private void EmitShapeBody(StructurePlan root)
-        {
-            var dynamicReads = _il.DeclareLocal(typeof(int));
-            var resume = _il.DefineLabel();
-            var group = root.Group;
-            var entries = group == null ? null : new Label[group.Count];
-            LocalBuilder traversal = null, child = null;
-            List<Label> returns = null;
-            if (group != null)
-            {
-                traversal = _il.DeclareLocal(typeof(StructureTraversal));
-                for (var i = 0; i < entries.Length; i++) entries[i] = _il.DefineLabel();
-                if (entries.Length > 1)
-                {
-                    _il.Emit(OpCodes.Ldarg_2);
-                    _il.Emit(OpCodes.Switch, entries);
-                }
-            }
-
-            for (var index = 0; index < (group?.Count ?? 1); index++)
-            {
-                _session.CompileSession.CancellationToken.ThrowIfCancellationRequested();
-                var plan = group?[index] ?? root;
-                var shape = plan.Type;
-                if (entries != null) _il.MarkLabel(entries[index]);
-                _il.Emit(OpCodes.Ldarg_1);
-                _session.Builder.LoadStringConstant(_il, shape.Range.FileName + ":" + shape.Name.Value);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.EnterStructure);
-                _il.Emit(OpCodes.Brfalse, resume);
-                if (plan.TrackIdentity)
-                {
-                    _il.Emit(OpCodes.Ldloca, traversal);
-                    _il.Emit(OpCodes.Ldarg_1);
-                    EmitInt32(index);
-                    _il.Emit(OpCodes.Call, typeof(StructureTraversal).GetMethod(nameof(StructureTraversal.Visit)));
-                    _il.Emit(OpCodes.Brfalse, resume);
-                }
-
-                var scope = shape.Parent as ModuleDeclaration ?? _module.Declaration;
-                for (var i = 0; i < shape.Fields.Count; i++)
-                {
-                    var field = shape.Fields[i];
-                    _il.Emit(OpCodes.Ldarg_1);
-                    _il.Emit(OpCodes.Ldarg_0);
-                    _session.Builder.LoadStringConstant(_il, field.Name.Value);
-                    _il.Emit(OpCodes.Ldloca, dynamicReads);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ReadStructuralField);
-                    if (plan.Children?[i] is not { } nested)
-                    {
-                        EmitNonStructuralBoundary(field.Type, scope, materializeCallable: false);
-                        _il.Emit(OpCodes.Pop);
-                        continue;
-                    }
-
-                    // Descend before reading later fields. A tail edge needs no return frame.
-                    if (i + 1 == shape.Fields.Count)
-                    {
-                        _il.Emit(OpCodes.Starg_S, (byte)1);
-                        _il.Emit(OpCodes.Br, entries[nested.Index]);
-                        break;
-                    }
-                    child ??= _il.DeclareLocal(typeof(ScriptDatum));
-                    returns ??= new();
-                    _il.Emit(OpCodes.Stloc, child);
-                    _il.Emit(OpCodes.Ldloca, traversal);
-                    _il.Emit(OpCodes.Ldarg_1);
-                    EmitInt32(returns.Count);
-                    _il.Emit(OpCodes.Call, typeof(StructureTraversal).GetMethod(nameof(StructureTraversal.Push)));
-                    _il.Emit(OpCodes.Ldloc, child);
-                    _il.Emit(OpCodes.Starg_S, (byte)1);
-                    _il.Emit(OpCodes.Br, entries[nested.Index]);
-                    var next = _il.DefineLabel();
-                    returns.Add(next);
-                    _il.MarkLabel(next);
-                }
-                if (index + 1 < group?.Count && plan.Children?[^1] == null)
-                    _il.Emit(OpCodes.Br, resume);
-            }
-            _il.MarkLabel(resume);
-            if (returns != null)
-            {
-                _il.Emit(OpCodes.Ldloca, traversal);
-                _il.Emit(OpCodes.Ldarga_S, (byte)1);
-                _il.Emit(OpCodes.Call, typeof(StructureTraversal).GetMethod(nameof(StructureTraversal.Resume)));
-                _il.Emit(OpCodes.Switch, returns.ToArray());
-            }
-            _il.Emit(OpCodes.Ret);
+            EmitDescriptor(_session.CompileSession.Structures[shape]);
+            _il.Emit(OpCodes.Call, typeof(ScriptTypeDescriptor).GetMethod(nameof(ScriptTypeDescriptor.Check)));
         }
 
         private TypeReference GetStructuralFieldType(GetPropertyExpression property)
@@ -141,14 +27,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private TypeReference GetStructuralFieldType(Expression owner, string name) => _code.GetFieldContract(_module, owner, name);
-
-        private void EmitPropertyValue(SetPropertyExpression property)
-        {
-            var target = TryGetStaticPropertyName(property.Property, out var name)
-                ? GetStructuralFieldType(property.Object, name) : null;
-            if (target == null) EmitDatum(property.Value);
-            else ConvertToDatum(EmitBoundary(property.Value, target));
-        }
 
         private TypeReference GetBindingContract(BoundName binding) => TypeReferenceFacts.GetBindingContract(_module, _function, binding);
 
@@ -165,14 +43,14 @@ namespace AuroraScript.Compiler.Backend.Emission
                 else if (binding.ModuleSymbol.IsValid)
                     _module.TryGetFunction(_module.Symbols[binding.ModuleSymbol].Declaration, out target);
             }
+            if (operand is GetPropertyExpression) return _code.GetImportedFunction(_module, operand);
             return target is { IsReassigned: false } ? target : null;
         }
 
         private void ValidateCallBoundary(FunctionCallExpression call)
         {
             var target = GetKnownFunction(call.Target);
-            if (target == null) _function.ImportedNativeCalls.TryGetValue(call, out target);
-            if (target == null || target.IsReassigned || call.HasSpread) return;
+            if (target == null || call.HasSpread) return;
             var fixedCount = target.Declaration.Parameters.Count - (target.HasRestParameter ? 1 : 0);
             for (var i = 0; i < Math.Min(call.Arguments.Count, fixedCount); i++)
                 ValidateBoundary(call.Arguments[i], target.Declaration.Parameters[i].DeclaredType);
@@ -184,22 +62,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (TypeReferenceFacts.TryGetFunctionType(_module.Declaration, target, out var signature) &&
                 signature.IsStrong && GetKnownFunction(value) is { } function)
                 CallableContractAnalyzer.ValidateCompatibility(value, function, signature);
-            if (value is MapExpression map && TypeReferenceFacts.TryGetCustomType(_module.Declaration, target, out var shape))
-            {
-                // Only the last explicit value can be known, and a spread can replace any preceding field.
-                foreach (var field in shape.Fields)
-                {
-                    if (field.Type.Declaration is not (FunctionTypeDeclaration or TypeDeclaration)) continue;
-                    for (var i = map.Entries.Count - 1; i >= 0; i--)
-                    {
-                        var entry = map.Entries[i];
-                        if (entry is SpreadExpression) break;
-                        if (GetMapEntryKey(entry) != field.Name.Value) continue;
-                        ValidateBoundary(GetMapEntryValue(entry), field.Type);
-                        break;
-                    }
-                }
-            }
+            if (target.Declaration is TypeDeclaration shape)
+                ValidateScriptValue(value, shape, assertion: false);
             var expected = TypeReferenceFacts.GetFlowType(_module.Declaration, target, _session.CompileSession.HostExports);
             var actual = _code.GetPossibleValueTypes(value);
             if (actual == FlowValueType.None || expected == FlowValueType.None) return;
@@ -213,7 +77,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             };
             if ((accepted & actual) == 0)
                 throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
-                    $"Type mismatch: expected {target.DisplayName}, actual {_code.GetExpressionType(value)}.");
+                    $"Type mismatch: expected {target.DisplayName}, actual {_code.GetExpressionType(value)}.", "AS2108");
             if (TypedDocumentLiteralConstants.TryGetNumber(value, out var number) &&
                 (expected == FlowValueType.Int32 && !TypeCheckOps.IsInt32(number) ||
                  expected == FlowValueType.UInt32 && !TypeCheckOps.IsUInt32(number)))
@@ -258,15 +122,65 @@ namespace AuroraScript.Compiler.Backend.Emission
             throw new InvalidOperationException($"Unresolved type contract '{target.DisplayName}'.");
         }
 
-        private StackValueKind EmitBoundary(Expression value, TypeReference target, bool materializeCallable = true)
+        private StackValueKind EmitBoundary(Expression value, TypeReference target, StackValueKind preferred,
+            bool materializeCallable = true, bool assertion = false)
         {
+            if (target.Declaration is TypeDeclaration shape && value != null)
+            {
+                bool proven = ValidateScriptValue(value, shape, assertion);
+                EmitDatum(value);
+                if (!proven) EmitStructuralCheck(shape);
+                else if (assertion) _observer?.Site(_function, EmissionSite.ProvenAssertion, value, target.DisplayName);
+                return StackValueKind.Datum;
+            }
             ValidateBoundary(value, target);
             if (FlowValueTypeFacts.TryGetCheckedType(target.Name, out var builtin))
             {
                 var type = FlowValueTypeFacts.FromCheckedType(builtin);
-                if (value != null && TryEmitProvenCheck(value, type, out var proven)) return proven;
+                if (value != null)
+                {
+                    if (preferred == StackValueKind.Object && builtin == CheckedType.Array &&
+                        TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var array))
+                    {
+                        EmitNativeObjectReference(value, array);
+                        return StackValueKind.Object;
+                    }
+                    if ((preferred == StackValueKind.Datum || type == FlowValueType.Object) &&
+                        CanForwardDatum(value, target, type))
+                    {
+                        EmitDatum(value);
+                        return StackValueKind.Datum;
+                    }
+                    if (FlowValueTypeFacts.IsPackedArray(type))
+                    {
+                        if (preferred != StackValueKind.Datum)
+                            return EmitPackedBoundary(value, type, PackedDestination(type, preferred));
+
+                        var kind = EmitExpression(value, StackValueKind.Datum);
+                        ConvertToDatum(kind);
+                        if (!IsPackedStackKind(kind) || TypedRuntimeMetadata.PackedArray(kind).Type != type)
+                            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
+                        return StackValueKind.Datum;
+                    }
+                    if (TryEmitProvenCheck(value, type, out var proven)) return proven;
+                }
                 EmitDatumOrNull(value);
-                return EmitBuiltinBoundary(builtin, type);
+                return EmitBuiltinBoundary(builtin, type, preferred);
+            }
+
+            if (value != null && TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var native))
+            {
+                if (preferred == StackValueKind.Object)
+                {
+                    EmitNativeObjectReference(value, native);
+                    return StackValueKind.Object;
+                }
+                var kind = EmitExpression(value, StackValueKind.Datum);
+                ConvertToDatum(kind);
+                if (!(kind == StackValueKind.Object && ReferenceEquals(_code.GetNativeObjectType(value), native)) &&
+                    !HasCheckedContract(value, target))
+                    EmitDatumBoundary(target);
+                return StackValueKind.Datum;
             }
 
             // A local with the same declaration is checked on entry and every store.
@@ -280,24 +194,140 @@ namespace AuroraScript.Compiler.Backend.Emission
             return StackValueKind.Datum;
         }
 
-        private StackValueKind EmitDatumBoundaryValue(TypeReference target, bool materializeCallable = true)
+        private bool CanForwardDatum(Expression value, TypeReference target, FlowValueType type)
+        {
+            var actual = _code.GetExpressionType(value);
+            // Native scalar facts are exact. int32 and uint32 also have the
+            // Number wire representation. int64/uint64 require their own tags.
+            if (actual == type && (FlowValueTypeFacts.IsNumeric(type) ||
+                type is FlowValueType.Boolean or FlowValueType.String)) return true;
+            if (type == FlowValueType.Number && actual is FlowValueType.Int32 or FlowValueType.UInt32) return true;
+            return HasCheckedContract(value, target);
+        }
+
+        // Only persistent contracts and explicit checks can prove a forwarded
+        // datum. A flow prediction or a mutable untyped binding cannot.
+        private bool HasCheckedContract(Expression value, TypeReference target)
+        {
+            while (value is GroupExpression { Expressions.Count: > 0 } group) value = group.Expressions[^1];
+            var source = value switch
+            {
+                CheckExpression check when check is not NumericCastExpression => check.AssertedType,
+                NameExpression name => GetBindingContract(_code.GetName(name)),
+                FunctionCallExpression call when TryGetNativeCall(call, out var callee, out _) =>
+                    callee.Declaration.ReturnType,
+                FunctionCallExpression call when _code.TryGetCallableType(_module, call.Target, out var signature, out _) &&
+                    signature.IsStrong => signature.ReturnType,
+                GetPropertyExpression field => GetStructuralFieldType(field),
+                GetElementExpression { Index: LiteralExpression { Token: StringToken key } } field =>
+                    GetStructuralFieldType(field.Object, key.Value),
+                _ => null
+            };
+            return target.RefersToSameType(source);
+        }
+
+        private void EmitLocalBoundary(LocalSlotId slot, Expression value, TypeReference contract, bool materializeCallable)
+        {
+            var destination = GetLocalStackKind(slot);
+            var kind = EmitBoundary(value, contract, destination, materializeCallable);
+            ConvertBoundaryToLocal(slot, kind);
+        }
+
+        private StackValueKind EmitDatumBoundaryValue(TypeReference target, StackValueKind preferred,
+            bool materializeCallable = true)
         {
             if (FlowValueTypeFacts.TryGetCheckedType(target.Name, out var builtin))
-                return EmitBuiltinBoundary(builtin, FlowValueTypeFacts.FromCheckedType(builtin));
+                return EmitBuiltinBoundary(builtin, FlowValueTypeFacts.FromCheckedType(builtin), preferred);
 
+            if (preferred == StackValueKind.Object &&
+                TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var native))
+            {
+                _il.Emit(OpCodes.Call, _session.GetNativeExtractor(native.ClrType));
+                return StackValueKind.Object;
+            }
             EmitDatumBoundary(target, materializeCallable: materializeCallable);
             return StackValueKind.Datum;
         }
 
-        private StackValueKind EmitBuiltinBoundary(CheckedType builtin, FlowValueType type)
+        private StackValueKind EmitBuiltinBoundary(CheckedType builtin, FlowValueType type, StackValueKind preferred)
         {
-            if (TypedRuntimeMetadata.GetIntegerCheck(type) is { } check)
+            if (preferred == StackValueKind.Datum)
+            {
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
+                return StackValueKind.Datum;
+            }
+            if (preferred == StackValueKind.Object && builtin == CheckedType.Array)
+            {
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckArrayValue);
+                return StackValueKind.Object;
+            }
+            // Both packed extractors perform the exact nullable type check.
+            if (FlowValueTypeFacts.IsPackedArray(type)) return EmitCheckedDatumConversion(type, preferred);
+            if (TypedRuntimeMetadata.GetScalarCheck(type) is { } check)
             {
                 _il.Emit(OpCodes.Call, check);
                 return GetScalarStackKind(type);
             }
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
             return EmitCheckedDatumConversion(type);
+        }
+
+        private StackValueKind PackedDestination(FlowValueType type, StackValueKind preferred) =>
+            IsPackedStackKind(preferred) && TypedRuntimeMetadata.PackedArray(preferred).Type == type
+                ? preferred : GetPackedLocalStackKind(type);
+
+        // ldlen, ldelem and stelem never publish the buffer. Only an escaping
+        // native reference needs the wrapper identity table.
+        private void EmitPackedAccessStorage(Expression receiver, FlowValueType type, bool length = false)
+        {
+            var packed = TypedRuntimeMetadata.PackedArray(type);
+            var kind = EmitExpression(receiver, receiver is NewExpression ? packed.BufferKind : packed.WrapperKind);
+            if (kind == packed.BufferKind) return;
+            if (kind != packed.WrapperKind)
+            {
+                ConvertToDatum(kind);
+                _il.Emit(OpCodes.Call, GetPackedToWrapperMethod(type, typeof(ScriptDatum)));
+            }
+            if (length || _code.Expressions.IsNonNull(receiver))
+            {
+                _il.Emit(OpCodes.Ldfld, packed.Items);
+                return;
+            }
+            // Delay a null receiver fault until the element instruction. Both
+            // the index and a store's RHS may still have observable effects.
+            var load = _il.DefineLabel();
+            var done = _il.DefineLabel();
+            _il.Emit(OpCodes.Dup);
+            _il.Emit(OpCodes.Brtrue, load);
+            _il.Emit(OpCodes.Pop);
+            _il.Emit(OpCodes.Ldnull);
+            _il.Emit(OpCodes.Br, done);
+            _il.MarkLabel(load);
+            _il.Emit(OpCodes.Ldfld, packed.Items);
+            _il.MarkLabel(done);
+        }
+
+        private StackValueKind EmitPackedBoundary(Expression value, FlowValueType type, StackValueKind destination)
+        {
+            if (_code.GetExpressionType(value) == FlowValueType.Null)
+            {
+                EmitKnownNullEffects(value);
+                _il.Emit(OpCodes.Ldnull);
+                return destination;
+            }
+            var kind = EmitExpression(value, destination);
+            if (kind == destination) return kind;
+            var packed = TypedRuntimeMetadata.PackedArray(type);
+            if (kind == packed.WrapperKind)
+                _il.Emit(OpCodes.Call, GetPackedToStorageMethod(type, packed.Items.DeclaringType));
+            else if (kind == StackValueKind.Object && destination == packed.WrapperKind)
+                _il.Emit(OpCodes.Call, GetPackedToWrapperMethod(type, typeof(ScriptObject)));
+            else
+            {
+                ConvertToDatum(kind);
+                return EmitCheckedDatumConversion(type, destination);
+            }
+            return destination;
         }
 
         // Only the final operation crosses an int32 contract. Do not push checked
@@ -326,7 +356,9 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void ConvertBoundaryToLocal(LocalSlotId slot, StackValueKind kind)
         {
-            if (TryGetCapturedIndex(slot, out _))
+            var destination = GetLocalStackKind(slot);
+            if (kind == destination) return;
+            if (destination == StackValueKind.Datum)
             {
                 ConvertToDatum(kind);
                 return;

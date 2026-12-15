@@ -987,7 +987,8 @@ namespace AuroraScript.Hosting.Generators
                     {
                         builder.Append(", DeclarationOnly = true");
                     }
-                    if (export.DynamicAdapter != null)
+                    if (export.DynamicAdapter != null &&
+                        !export.Parameters.Any(static parameter => parameter.Kind == ParameterKind.DatumSpan))
                     {
                         builder.Append(", UseDynamicForExtraArguments = true");
                     }

@@ -69,6 +69,8 @@ public sealed class EngineOptionsAndSourceTests
         Assert.Equal(ValueKind.Type, first.GetPropertyDatum(null!, "Math").Kind);
         Assert.Equal(ValueKind.Type, first.GetPropertyDatum(null!, "JSON").Kind);
         Assert.Equal(ValueKind.Type, first.GetPropertyDatum(null!, "TDoc").Kind);
+        foreach (var name in new[] { "XML", "XmlDocument", "XmlElement" })
+            Assert.Equal(ValueKind.Type, first.GetPropertyDatum(null!, name).Kind);
     }
 
     [Fact]

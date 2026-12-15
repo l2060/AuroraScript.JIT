@@ -14,25 +14,4 @@ declare const APP_VERSION;
 // 在线数量，可 读/写
 declare var ONLINE_TOTAL;
 
-declare type Stats {
-	static const Number PI;
-	static func mean(Number a, Number b) Number;
-}
-
-declare type Vec2 {
-	constructor(Number x, Number y);
-	Number x;
-	Number y;
-	func length() Number;
-	static const Number DIMENSIONS;
-	static func from(Number x, Number y) Vec2;
-	static func length(Number x, Number y) Number;
-}
-
 declare type Action(arg) void;
-
-declare type UserState {
-	Number x;
-	Number y;
-	func test(Number offset, String str) String;
-}

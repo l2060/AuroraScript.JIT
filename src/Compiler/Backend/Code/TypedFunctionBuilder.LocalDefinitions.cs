@@ -35,13 +35,13 @@ namespace AuroraScript.Compiler.Backend.Code
 
             public bool IsCaptured(LocalSlotId slot) => _captured != null && _captured[slot.Value] != Capture.None;
             public bool IsStableCapture(LocalSlotId slot) =>
-                _captured?[slot.Value] == Capture.Initialized && !WrittenLocals[slot.Value];
+                _captured?[slot.Value] == Capture.Initialized && WrittenLocals[slot.Value] == LocalWriteKind.None;
             public bool WritesUpvalue(int slot) => _writtenUpvalues?[slot] == true;
             public bool HasWrites(AstNode node) => node != null && _subtreeWrites?.ContainsKey(node) == true;
             public bool HasCopies { get; private set; }
             private bool _hasBackwardCopy;
             private int[] _copyOrder;
-            public bool[] WrittenLocals { get; }
+            public LocalWriteKind[] WrittenLocals { get; }
             public bool[] UnobservedInitialNulls { get; }
             public List<LocalDefinition>[] Definitions { get; }
             public bool[] Candidates { get; }
@@ -52,7 +52,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 var slots = binding.Function.LocalSlots;
                 Definitions = new List<LocalDefinition>[slots.Length];
                 Candidates = new bool[slots.Length];
-                WrittenLocals = new bool[slots.Length];
+                WrittenLocals = new LocalWriteKind[slots.Length];
                 if (slots.Length == 0 && binding.Function.UpvalueSlots.Length == 0) return;
                 if (binding.Function.CapturedLocalSlots.Length != 0)
                 {
@@ -272,12 +272,13 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (Candidates[local] && Definitions[local].Count == 0) Candidates[local] = false;
                 if (node is ForInStatement) Candidates[local] = false;
                 else AddDefinition(local, node);
-                RecordWriteSlot(local);
+                RecordWriteSlot(local, node is AssignmentExpression { Parent: ExpressionStatement }
+                    ? LocalWriteKind.Assignment : LocalWriteKind.Other);
             }
 
-            private void RecordWriteSlot(int local)
+            private void RecordWriteSlot(int local, LocalWriteKind kind = LocalWriteKind.Other)
             {
-                WrittenLocals[local] = true;
+                if (WrittenLocals[local] != LocalWriteKind.Other) WrittenLocals[local] = kind;
                 (_writes ??= new()).Add(local);
             }
 

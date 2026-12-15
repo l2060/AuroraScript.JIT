@@ -78,6 +78,9 @@ public sealed class SemanticTokensFeatureTests : IDisposable
         AssertToken(source, result, "HotPatch", AuroraSemanticTokenTypes.Type);
         AssertToken(source, result, "int32", AuroraSemanticTokenTypes.Type);
         AssertToken(source, result, "Predicate", AuroraSemanticTokenTypes.Type);
+        AssertToken(source, result, "return value", "value", AuroraSemanticTokenTypes.Parameter);
+        AssertToken(source, result, "if (local.log)", "local", AuroraSemanticTokenTypes.Variable);
+        AssertToken(source, result, "local.log();", "local", AuroraSemanticTokenTypes.Variable);
         AssertToken(source, result, "$arg", AuroraSemanticTokenTypes.BuiltinVariable);
         AssertNoToken(source, result, "$state", AuroraSemanticTokenTypes.BuiltinVariable);
         AssertNoToken(source, result, "$args", AuroraSemanticTokenTypes.BuiltinVariable);

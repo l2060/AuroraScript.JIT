@@ -381,6 +381,7 @@ public sealed class BuiltinApiCatalogTests
             ["global"] = Path.Combine(runtimeRoot, "ScriptGlobal.cs"),
             ["console"] = Path.Combine(runtimeRoot, "Builtin", "ConsoleSupport.cs"),
             ["JSON"] = Path.Combine(runtimeRoot, "Builtin", "JsonSupport.cs"),
+            ["XML"] = Path.Combine(runtimeRoot, "Builtin", "XmlSupport.cs"),
             ["TDoc"] = Path.Combine(runtimeRoot, "Builtin", "TDocSupport.cs"),
             ["Math"] = Path.Combine(runtimeRoot, "Builtin", "MathSupport.cs"),
             ["Env"] = Path.Combine(runtimeRoot, "Builtin", "EnvSupport.cs"),
@@ -399,7 +400,7 @@ public sealed class BuiltinApiCatalogTests
         {
             Assert.True(catalog.TryGetGlobal(registration.Key, out var global), $"runtime-api.json is missing global '{registration.Key}'.");
             var source = File.ReadAllText(registration.Value);
-            var memberNames = registration.Key is "console" or "JSON" or "TDoc" or "Math" or "Env" or "Conv8" or "HotPatch" or "String" or "Number" or "Boolean" or "Date" or "Array"
+            var memberNames = registration.Key is "console" or "JSON" or "XML" or "TDoc" or "Math" or "Env" or "Conv8" or "HotPatch" or "String" or "Number" or "Boolean" or "Date" or "Array"
                 ? ExtractExportNames(source)
                 : ExtractDefineNames(source, null);
             foreach (var memberName in memberNames)
@@ -409,6 +410,20 @@ public sealed class BuiltinApiCatalogTests
                     $"runtime-api.json is missing member '{registration.Key}.{memberName}' from {Path.GetFileName(registration.Value)}.");
             }
         }
+    }
+
+    [Theory]
+    [InlineData("XmlDocument", 1)]
+    [InlineData("XmlElement", 13)]
+    public void XmlPrototypeMembersMatchExports(string type, int count)
+    {
+        var catalog = LoadCatalog();
+        Assert.True(catalog.TryGetGlobal(type, out _));
+        var source = File.ReadAllText(Path.Combine(GetRuntimeRoot(), "Builtin", $"Script{type}.cs"));
+        var names = ExtractExportNames(source).ToArray();
+        Assert.Equal(count, names.Length);
+        foreach (var name in names)
+            Assert.True(catalog.TryGetPrototypeMember(type, name, out _), $"{type}.{name}");
     }
 
     [Fact]

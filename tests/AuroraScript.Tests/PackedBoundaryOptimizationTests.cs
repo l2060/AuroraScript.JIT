@@ -36,6 +36,8 @@ public sealed class PackedBoundaryOptimizationTests
         var wrapper = (ScriptPackedArray)Activator.CreateInstance(wrapperType, 3)!;
         wrapper.Define("tag", ScriptDatum.FromString("kept"));
         var datum = ScriptDatum.FromObject(wrapper);
+        Assert.True(datum.SameBits(ScriptDatum.FromPackedArray(wrapper)));
+        Assert.True(ScriptDatum.Null.SameBits(ScriptDatum.FromPackedArray(null!)));
         var toStorage = Resolve(kind, wrapperType, Conversion.ToStorage, "To" + name + "Storage");
         var datumToStorage = Resolve(kind, typeof(ScriptDatum), Conversion.ToStorage, "To" + name + "Storage");
         var datumToWrapper = Resolve(kind, typeof(ScriptDatum), Conversion.ToWrapper, "To" + name + "Array");
@@ -66,6 +68,7 @@ public sealed class PackedBoundaryOptimizationTests
     {
         var check = typeof(TypeCheckOps).GetMethod("Check" + name + "Array")!;
         var conversion = typeof(PackedArrayBoundaryOps).GetMethod("To" + name + "Array", [typeof(ScriptDatum)])!;
+        var storage = typeof(PackedArrayBoundaryOps).GetMethod("To" + name + "Storage", [typeof(ScriptDatum)])!;
         var target = (ScriptObject)Activator.CreateInstance(wrapperType, 0)!;
         var inputs = new List<ScriptDatum>
         {
@@ -86,6 +89,10 @@ public sealed class PackedBoundaryOptimizationTests
             Assert.Equal(beforeCause?.GetType(), afterCause?.GetType());
             Assert.Equal(beforeCause?.Message, afterCause?.Message);
             if (before == null) Assert.Same(expected, actual);
+            var extraction = Record.Exception(() => { storage.Invoke(null, [input]); });
+            var cause = extraction is TargetInvocationException e ? e.InnerException : extraction;
+            Assert.Equal(beforeCause?.GetType(), cause?.GetType());
+            Assert.Equal(beforeCause?.Message, cause?.Message);
         }
         GC.KeepAlive(elementType);
     }
@@ -135,6 +142,23 @@ public sealed class PackedBoundaryOptimizationTests
         Assert.Equal(0, allocated);
         Assert.Same(wrapper, result.Object);
         GC.KeepAlive(storage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedSignedAndUnsignedStorageKeepsDistinctWrapperContracts(bool unsignedFirst)
+    {
+        int[] storage = [-1];
+        var unsigned = (uint[])(object)storage;
+        if (unsignedFirst) PackedArrayBoundaryOps.FromUInt32Storage(unsigned);
+        var signedWrapper = Assert.IsType<ScriptInt32Array>(PackedArrayBoundaryOps.FromInt32Storage(storage).Object);
+        var unsignedWrapper = Assert.IsType<ScriptUInt32Array>(PackedArrayBoundaryOps.FromUInt32Storage(unsigned).Object);
+        Assert.Equal(-1, signedWrapper.GetElement(0));
+        Assert.Equal(uint.MaxValue, unsignedWrapper.GetElement(0));
+        Assert.Same(signedWrapper, PackedArrayBoundaryOps.FromInt32Storage(storage).Object);
+        Assert.Same(unsignedWrapper, PackedArrayBoundaryOps.FromUInt32Storage(unsigned).Object);
+        Assert.Same(storage, PackedArrayBoundaryOps.ToUInt32Storage(unsignedWrapper));
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.LanguageServices.Features.Hover;
+using AuroraScript.LanguageServices.Internal.SymbolIndex;
 using AuroraScript.LanguageServices.Text;
 using System;
 using System.Collections.Generic;
@@ -36,6 +37,26 @@ internal static class ScriptDocumentationQuery
             var function = module.Functions[i];
             if (TryGetFunctionHover(sourceName, sourceText, function, position, out hover))
             {
+                return true;
+            }
+        }
+
+        for (var i = 0; i < module.Types.Count; i++)
+        {
+            var type = module.Types[i];
+            if (!type.Range.Contains(position)) continue;
+            if (type.Name.Range.Contains(position))
+            {
+                hover = AuroraShapeQuery.CreateTypeHover(type, TextRange.FromSourceSpan(type.Name.Range), AmbientDocumentation.Lines(sourceText));
+                return true;
+            }
+
+            for (var j = 0; j < type.Fields.Count; j++)
+            {
+                var field = type.Fields[j];
+                if (!field.Name.Range.Contains(position)) continue;
+
+                hover = AuroraShapeQuery.CreateFieldHover(field, field.Name, AmbientDocumentation.Lines(sourceText));
                 return true;
             }
         }
@@ -193,10 +214,35 @@ internal static class ScriptDocumentationQuery
         if (function.Name == null ||
             !Contains(TextRange.FromSourceSpan(function.Name.Range), position))
         {
+            if (TryGetParameterHover(function, position, null, out hover)) return true;
             return TryGetStatementHover(sourceName, sourceText, function.Body, position, out hover);
         }
 
         return TryBuildFunctionHover(sourceName, sourceText, function, TextRange.FromSourceSpan(function.Name.Range), out hover);
+    }
+
+    private static bool TryGetParameterHover(
+        FunctionDeclaration function,
+        TextPosition position,
+        TextRange? referenceRange,
+        out HoverResult hover)
+    {
+        hover = null!;
+        if (function.Range.IsValid() && !function.Range.Contains(position)) return false;
+
+        for (var i = 0; i < function.Parameters.Count; i++)
+        {
+            var parameter = function.Parameters[i];
+            if (parameter.Name == null || !parameter.Name.Range.Contains(position)) continue;
+
+            var builder = new StringBuilder();
+            builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n');
+            CallableDisplay.AppendParameter(builder, parameter);
+            builder.Append("\n```");
+            hover = new HoverResult(builder.ToString(), referenceRange ?? TextRange.FromSourceSpan(parameter.Name.Range));
+            return true;
+        }
+        return false;
     }
 
     private static bool TryBuildFunctionHover(
@@ -360,7 +406,8 @@ internal static class ScriptDocumentationQuery
             case VariableDeclaration variable:
                 return TryFindMemberDeclaration(variable.Initializer, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case FunctionDeclaration function:
-                return TryFindMemberDeclaration(function.Body, sourceName, sourceText, definitionRange, hoverRange, out hover);
+                return TryGetParameterHover(function, definitionRange.Start, hoverRange, out hover) ||
+                    TryFindMemberDeclaration(function.Body, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case Compiler.Ast.Statements.BlockStatement block:
                 for (var i = 0; i < block.Functions.Count; i++)
                 {

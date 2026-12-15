@@ -14,14 +14,26 @@ namespace AuroraScript
             SourceSpan location,
             Exception exception = null,
             AuroraCompilationDiagnosticSeverity severity =
-                AuroraCompilationDiagnosticSeverity.Error)
+                AuroraCompilationDiagnosticSeverity.Error,
+            string code = null)
         {
             Stage = stage;
+            Code = code ?? stage switch
+            {
+                AuroraCompilationStage.Lexing => "AS1000",
+                AuroraCompilationStage.Parsing => "AS1100",
+                AuroraCompilationStage.Binding => "AS2000",
+                AuroraCompilationStage.Linking => "AS3000",
+                _ => "AS4000"
+            };
             Message = message ?? string.Empty;
             Location = location;
             OriginalException = exception;
             Severity = severity;
         }
+
+        /// <summary>Stable rule or compilation stage identifier.</summary>
+        public string Code { get; }
 
         internal AuroraCompilationStage Stage { get; }
 

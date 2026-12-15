@@ -887,7 +887,8 @@ internal static class SemanticTokenScanner
 
             if (TryResolveSymbolType(value, out var symbolType))
             {
-                if (IsDeclaredExternalType(symbolType))
+                if (symbolType is AuroraSemanticTokenTypes.Variable or AuroraSemanticTokenTypes.Parameter ||
+                    IsDeclaredExternalType(symbolType))
                 {
                     _builder.AddToken(node.Identifier, symbolType, SemanticTokenPriority.Identifier);
                 }
@@ -956,6 +957,8 @@ internal static class SemanticTokenScanner
 
         protected override void VisitMapExpression(MapExpression node)
         {
+            if (node.ConstructedType is { } type)
+                _builder.AddToken(type.Token, AuroraSemanticTokenTypes.Type, SemanticTokenPriority.Ast);
             for (var i = 0; i < node.Entries.Count; i++)
             {
                 var entry = node.Entries[i];

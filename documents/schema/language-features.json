@@ -96,7 +96,7 @@
         "Generate host contracts with options.Compiler.GenerateNativeDeclarations(). Registered native instance types are checked against actual exports. Only registration enables native calls.",
         "Do not use declare class, declare module, or a structural type declaration for host Types.",
         "Static-only Types omit constructor and mark members static; at most one constructor describes a constructible Type.",
-        "Application native types are selected with CompilerOptionsBuilder.WithNativeTypes, AddNativeType, or AddNativeTypes; Math, JSON, TDoc, console, Conv8, and HotPatch are always available.",
+        "Application native types are selected with CompilerOptionsBuilder.WithNativeTypes, AddNativeType, or AddNativeTypes; Math, JSON, XML, TDoc, console, Conv8, and HotPatch are always available.",
         "typeof of these globals is \"type\"; new fails when the Type has no exported constructor."
       ]
     },
@@ -105,9 +105,9 @@
       "syntax": "type Point { Number x; Number y; } | export type Job { Number input; func complete() void; }",
       "scope": "module",
       "notes": [
-        "Compile-time object shape for native field derivation.",
-        "Assertions, typed parameters and typed returns validate declared fields recursively. Qualified type names retain their declaration scope.",
-        "Inline func signatures describe callable fields. Supply implementations on the object. A typed read checks the current value, including after alias writes. Constructors belong to host declarations."
+        "Construct with new Point { x: 1, y: 2 }. Supply each declared field once without spread. Include callback implementations.",
+        "Typed boundaries require an instance with matching declared fields, or null. An assertion never converts a plain object.",
+        "Declared fields reject incompatible writes and deletion through every alias. Dynamic extensions do not affect compatibility."
       ]
     },
     {
@@ -162,7 +162,7 @@
       "notes": [
         "uint32 is a lowercase numeric constraint, not a script runtime type or global constructor.",
         "It accepts only finite integral Number values in 0..4294967295, rejects negative zero, and never truncates or wraps at a checked boundary.",
-        "U/u suffixes select UInt32 literal storage; unsuffixed literal inference is unchanged.",
+        "U/u suffixes select UInt32 literal storage.",
         "Native/direct parameters and returns use CLR System.UInt32, while UInt32Array element reads preserve the same scalar flow type.",
         "Arithmetic follows Number semantics. Use (a + b) >>> 0 for explicit unsigned wrapping. >> is signed and >>> is unsigned.",
         "Values retain Number identity, so typeof remains \"number\"."
@@ -240,7 +240,7 @@
         "Returns an interned type-name string.",
         "Primitives and privileged kinds use lowercase names: null, boolean, number, string, object, array, date, regex, function, type, error, clr:function, clr:bonding.",
         "Native objects stored as ValueKind.Object report constructor names: Int8Array, UInt8Array, Int16Array, UInt16Array, Int32Array, UInt32Array, Int64Array, UInt64Array, Float32Array, Float64Array, BooleanArray, StringBuffer, HashMap, Path.",
-        "Infrastructure NativeTypes (Math, JSON, TDoc, console, Conv8, HotPatch) and script NativeTypes report \"type\".",
+        "Infrastructure NativeTypes (Math, JSON, XML, TDoc, console, Conv8, HotPatch) and script NativeTypes report \"type\".",
         "Do not add ValueKind members for new native types; override ScriptObject.TypeOfValue instead.",
         "check TypeName value is a separate exact runtime assertion used by the typed backend."
       ]
@@ -276,6 +276,12 @@
       "syntax": "try { } catch (error) { } finally { } | try { } finally { }",
       "scope": "statement",
       "notes": ["Catch variable creates a catch scope.", "Without catch, exceptions from the try block are consumed and finally runs. Use catch (error) { throw error; } to propagate the error."]
+    },
+    {
+      "id": "runtime.xml",
+      "syntax": "XML.parse(text).root.child(name)",
+      "scope": "runtime",
+      "notes": ["Navigate XmlElement siblings with child and next. Check for null before reading attributes. Create documents with XML.create and serialize with XML.stringify."]
     },
     {
       "id": "runtime.string-buffer",

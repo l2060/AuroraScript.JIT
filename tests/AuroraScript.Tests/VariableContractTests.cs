@@ -24,7 +24,7 @@ public sealed class VariableContractTests
             @module(RATES);
             type Point { Number x; }
             export var Number rate = 1.5;
-            export var Point point = { x: 2 };
+            export var Point point = new Point { x: 2 };
             export func read() { return rate + point.x; }
             """);
         var (_, domain) = await workspace.CompileModuleAsync("""

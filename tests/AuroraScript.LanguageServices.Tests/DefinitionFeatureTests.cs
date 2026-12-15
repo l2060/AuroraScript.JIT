@@ -25,6 +25,100 @@ public sealed class DefinitionFeatureTests : IDisposable
     }
 
     [Fact]
+    public void AssignmentTargetsAndNestedValuesUseTheirOwnDeclarations()
+    {
+        var path = Path.Combine(_root, "main.as");
+        var libPath = Path.Combine(_root, "lib.as");
+        const string lib = "@module(LIB); export type Point { int32 x; }";
+        const string source = """
+            @module(TEST);
+            import lib from './lib';
+            type Box { lib.Point point; }
+            export func update(Box box, Array items, int32 x) {
+                box.point.x = x;
+                items[0] =
+                    box.point.x + x;
+                box.point.x += x;
+                items.length = x;
+            }
+            """;
+        var service = CreateService();
+        service.OpenOrUpdateDocument(libPath, lib);
+        service.OpenOrUpdateDocument(path, source);
+        Assert.Contains("int32 x", service.GetHover(libPath, PositionOf(lib, "x;"))!.Contents);
+        foreach (var use in new[] { "x = x", "x + x", "x += x" })
+        {
+            var position = PositionOf(source, use);
+            var definition = service.GetDefinition(path, position);
+            Assert.NotNull(definition);
+            Assert.Equal(ScriptPath.NormalizeFullPath(libPath), definition.Path);
+            Assert.Equal(PositionOf(lib, "x;"), definition.Range.Start);
+            Assert.Contains("int32 x", service.GetHover(path, position)!.Contents);
+        }
+        var parameter = PositionOf(source, "x) {");
+        Assert.Equal(parameter, service.GetDefinition(path, PositionOf(source, "x;"))!.Range.Start);
+        Assert.Equal(parameter, service.GetDefinition(path, PositionOfLast(source, "x;"))!.Range.Start);
+        var length = PositionOf(source, "length =");
+        Assert.Contains("length", service.GetHover(path, length)!.Contents);
+        Assert.NotNull(service.GetDefinition(path, length));
+    }
+
+    [Fact]
+    public void TypedInitializerKeysResolveInTheDeclaringModule()
+    {
+        var mainPath = Path.Combine(_root, "main.as");
+        var libPath = Path.Combine(_root, "lib.as");
+        const string lib = "@module(LIB); export type Point { int32 x; int32 y; }";
+        const string main = """
+            @module(MAIN);
+            import lib from './lib';
+            type Point { String x; }
+            export func create(int32 x, int32 y) lib.Point {
+                const plain = { x: x };
+                return new lib.Point { "x": x, y };
+            }
+            """;
+        var service = CreateService();
+        service.OpenOrUpdateDocument(libPath, lib);
+        service.OpenOrUpdateDocument(mainPath, main);
+
+        Assert.Null(service.GetDefinition(mainPath, PositionOf(main, "x: x")));
+        foreach (var (key, field) in new[] { ("\"x\"", "x"), ("y }", "y") })
+        {
+            var position = PositionOf(main, key);
+            var definition = service.GetDefinition(mainPath, position);
+            Assert.NotNull(definition);
+            Assert.Equal(ScriptPath.NormalizeFullPath(libPath), definition.Path);
+            Assert.Equal(PositionOf(lib, field + ";"), definition.Range.Start);
+            Assert.Contains("int32 " + field, service.GetHover(mainPath, position)!.Contents);
+        }
+        Assert.Equal(PositionOf(main, "x, int32"), service.GetDefinition(mainPath, PositionOf(main, "x, y }"))!.Range.Start);
+    }
+
+    [Fact]
+    public void ElseIfRangesCoverConditionsAndUnbracedBodies()
+    {
+        var path = Path.Combine(_root, "main.as");
+        const string source = """
+            @module(TEST);
+            export func choose(Boolean first, Boolean second, int32 value) int32 {
+                if (first) return value;
+                else if (second) return -value;
+                else return value + 1;
+            }
+            """;
+        var service = CreateService();
+        service.OpenOrUpdateDocument(path, source);
+        foreach (var (use, name) in new[] { ("first)", "first"), ("second)", "second"), ("value;", "value"), ("value +", "value") })
+        {
+            var position = PositionOfLast(source, use);
+            Assert.Equal(PositionOf(source, name), service.GetDefinition(path, position)!.Range.Start);
+            Assert.Contains(name, service.GetHover(path, position)!.Contents);
+        }
+        Assert.Contains("Boolean second", service.GetHover(path, PositionOf(source, "second"))!.Contents);
+    }
+
+    [Fact]
     public void ResolvesContextAliasAndNativeTypeDefinitions()
     {
         var mainPath = Path.Combine(_root, "main.as");
@@ -298,6 +392,35 @@ public sealed class DefinitionFeatureTests : IDisposable
         Assert.NotNull(secondDefinition);
         Assert.Equal(0, firstDefinition!.Range.Start.Line);
         Assert.Equal(2, secondDefinition!.Range.Start.Line);
+    }
+
+    [Fact]
+    public void WatchedIndexTracksEditsAndRestoresDiskImportsAfterClose()
+    {
+        var mainPath = Path.Combine(_root, "main.as");
+        var libPath = Path.Combine(_root, "lib.as");
+        const string main = "import lib from './lib'; func read() { return lib.value; }";
+        const string lib = "export const value = 1;";
+        File.WriteAllText(libPath, lib);
+        using var service = new AuroraLanguageService(new AuroraLanguageServiceOptions(
+            BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()))
+        {
+            BaseDirectory = _root,
+            IndexWorkspaceFiles = true
+        });
+        service.WarmWorkspaceIndex(watchFiles: true);
+        service.OpenOrUpdateDocument(mainPath, main);
+        var position = PositionOf(main, "value");
+        int? Line() => service.GetDefinition(mainPath, position)?.Range.Start.Line;
+        Assert.Equal(0, Line());
+        service.OpenOrUpdateDocument(libPath, "\n" + lib);
+        Assert.Equal(1, Line());
+        service.CloseDocument(libPath);
+        Assert.Equal(0, Line());
+        File.WriteAllText(libPath, "\n\n" + lib);
+        Assert.True(SpinWait.SpinUntil(() => Line() == 2, TimeSpan.FromSeconds(5)));
+        File.Delete(libPath);
+        Assert.True(SpinWait.SpinUntil(() => Line() == null, TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

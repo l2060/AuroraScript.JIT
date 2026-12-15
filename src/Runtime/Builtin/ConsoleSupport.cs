@@ -53,14 +53,13 @@ namespace AuroraScript.Runtime.Builtin
             ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(
                 value1.Kind == ValueKind.Error ? DatumToString(ctx, value1) : value1.ToString());
 
-
-        /// <summary>Writes a native ulong using script formatting.</summary>
+        /// <summary>Writes mixed script values in argument order.</summary>
         [Export("log", MatchFailure.Throw, DynamicAdapter = nameof(LOG))]
-        public static void LogCore(ScriptContext ctx, ScriptDatum value1, ScriptDatum value2) => ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(FormatArguments(ctx, [value1, value2]));
-
-
-
-
+        public static void LogCore(ScriptContext ctx, params ReadOnlySpan<ScriptDatum> args)
+        {
+            if (!args.IsEmpty)
+                ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(FormatArguments(ctx, args));
+        }
 
         /// <summary>Writes a native string using script formatting.</summary>
         [Export("error", MatchFailure.Throw, DynamicAdapter = nameof(ERROR))]
@@ -92,13 +91,8 @@ namespace AuroraScript.Runtime.Builtin
         public static void ErrorCore(ScriptContext ctx, ulong value) =>
             ctx.Engine.Options.Runtime.ConsoleErrorOut?.WriteLine(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-        private static void LOG(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
-        {
-            if (args.Length > 0)
-            {
-                ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(FormatArguments(ctx, args));
-            }
-        }
+        private static void LOG(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result) =>
+            LogCore(ctx, args);
 
         private static void ERROR(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
@@ -123,16 +117,15 @@ namespace AuroraScript.Runtime.Builtin
                 return DatumToString(ctx, args[0]);
             }
 
-            var builder = new StringBuilder();
+            var line = new DefaultInterpolatedStringHandler(0, args.Length, null, stackalloc char[128]);
             for (var i = 0; i < args.Length; i++)
             {
-                if (i > 0)
-                {
-                    builder.Append(", ");
-                }
-                builder.Append(DatumToString(ctx, args[i]));
+                if (i != 0) line.AppendLiteral(", ");
+                ref readonly var value = ref args[i];
+                if (value.IsDouble) line.AppendFormatted(value.Number);
+                else line.AppendLiteral(DatumToString(ctx, value));
             }
-            return builder.ToString();
+            return line.ToStringAndClear();
         }
 
         private static string DatumToString(ScriptContext ctx, ScriptDatum datum)

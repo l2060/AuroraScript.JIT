@@ -31,6 +31,7 @@ namespace AuroraScript.Compiler.GlobalDeclarations
         public IReadOnlyList<AmbientMemberDeclaration> Members =>
             (Symbol as AmbientDeclaration)?.Members ?? Array.Empty<AmbientMemberDeclaration>();
         internal AstNode Symbol { get; } = symbol;
+        internal AmbientDocumentation Documentation { get; set; }
         internal CallableSignature? FunctionSignature => Symbol switch
         {
             FunctionDeclaration function => function.Signature,
@@ -74,7 +75,7 @@ namespace AuroraScript.Compiler.GlobalDeclarations
         }
     }
 
-    internal sealed class GlobalDeclarationWorkspaceIndexBuilder
+    internal sealed class GlobalDeclarationWorkspaceIndexBuilder(bool includeDocumentation = false)
     {
         private readonly Dictionary<string, GlobalDeclarationInfo> _declarations = new(StringComparer.Ordinal);
         private readonly List<ModuleDeclaration> _modules = new();
@@ -101,20 +102,21 @@ namespace AuroraScript.Compiler.GlobalDeclarations
             var module = parser.Root;
             if (!module.IsGlobalDeclarationFile) return;
             _modules.Add(module);
+            var lines = includeDocumentation ? AmbientDocumentation.Lines(text) : null;
             foreach (var type in module.AmbientDeclarations)
-                AddDeclaration(new(filePath, GlobalDeclarationKind.Type, type.Name, type));
+                AddDeclaration(new(filePath, GlobalDeclarationKind.Type, type.Name, type), lines);
             foreach (var signature in module.FunctionTypes)
             {
                 if (!signature.IsDeclare) continue;
-                AddDeclaration(new(filePath, GlobalDeclarationKind.Type, signature.Name, signature));
+                AddDeclaration(new(filePath, GlobalDeclarationKind.Type, signature.Name, signature), lines);
                 _callableTypes.TryAdd(signature.Name.Value, signature);
             }
             foreach (var statement in module.Statements)
                 if (statement is VariableDeclaration { IsDeclare: true } variable)
                     AddDeclaration(new(filePath, variable.IsConst ? GlobalDeclarationKind.Const : GlobalDeclarationKind.Var,
-                        variable.Name, variable));
+                        variable.Name, variable), lines);
             foreach (var function in module.Functions)
-                AddDeclaration(new(filePath, GlobalDeclarationKind.Function, function.Name, GetFunctionSymbol(function)));
+                AddDeclaration(new(filePath, GlobalDeclarationKind.Function, function.Name, GetFunctionSymbol(function)), lines);
         }
 
         public GlobalDeclarationIndex ToIndex()
@@ -138,8 +140,18 @@ namespace AuroraScript.Compiler.GlobalDeclarations
             };
         }
 
-        private void AddDeclaration(GlobalDeclarationInfo declaration)
+        private void AddDeclaration(GlobalDeclarationInfo declaration, string[] lines)
         {
+            if (lines is { Length: > 0 })
+            {
+                declaration.Documentation = AmbientDocumentation.Read(lines, declaration.DeclarationRange);
+                if (declaration.Symbol is AmbientDeclaration type)
+                {
+                    type.Documentation = declaration.Documentation;
+                    foreach (var member in type.Members)
+                        member.Documentation = AmbientDocumentation.Read(lines, member.Range);
+                }
+            }
             if (_declarations.TryAdd(declaration.Name, declaration)) return;
             var existing = _declarations[declaration.Name];
             _diagnostics.Add(new AuroraCompilationDiagnostic(AuroraCompilationStage.Binding,

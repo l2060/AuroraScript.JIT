@@ -263,19 +263,19 @@ public sealed class TypeInferenceRegressionTests
             @module(TEST);
             type Point { Number x; }
             export func direct() {
-                var p = {x: 1} as Point;
+                var p = new Point {x: 1};
                 p = {x: 'ok'};
                 return p.x + 1;
             }
             export func closure() {
                 var p = null;
                 var replace = () => { p = {x: 'ok'}; };
-                p = {x: 1} as Point;
+                p = new Point {x: 1};
                 replace();
                 return p.x + 1;
             }
             export func finalRead() {
-                var p = {x: 1} as Point;
+                var p = new Point {x: 1};
                 var result = null;
                 try { p = {x: 'ok'}; throw 'done'; }
                 catch (e) {}
@@ -283,7 +283,7 @@ public sealed class TypeInferenceRegressionTests
                 return result;
             }
             export func caught() {
-                var p = {x: 1} as Point;
+                var p = new Point {x: 1};
                 try { p = {x: 'ok'}; throw 'done'; }
                 catch (e) { return p.x + 1; }
             }

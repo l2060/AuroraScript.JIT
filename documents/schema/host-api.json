@@ -218,6 +218,42 @@
         }
       }
     },
+    "XmlDocumentLimits": {
+      "kind": "record",
+      "namespace": "AuroraScript.Runtime.Builtin",
+      "summary": "Per-document XML resource limits.",
+      "members": {
+        "Default": {
+          "kind": "property",
+          "signature": "static XmlDocumentLimits Default"
+        },
+        "MaxInputCharacters": {
+          "kind": "property",
+          "signature": "int MaxInputCharacters",
+          "summary": "Maximum input length in UTF-16 code units. Default 4194304."
+        },
+        "MaxOutputCharacters": {
+          "kind": "property",
+          "signature": "int MaxOutputCharacters",
+          "summary": "Maximum output length in UTF-16 code units. Default 8388608."
+        },
+        "MaxDepth": {
+          "kind": "property",
+          "signature": "int MaxDepth",
+          "summary": "Maximum element depth from 1 through 512. The root counts as one. Default 128."
+        },
+        "MaxNodes": {
+          "kind": "property",
+          "signature": "int MaxNodes",
+          "summary": "Maximum total nodes, including text and attributes. Default 100000."
+        },
+        "MaxAttributesPerElement": {
+          "kind": "property",
+          "signature": "int MaxAttributesPerElement",
+          "summary": "Maximum attributes per element including namespace declarations. Default 256."
+        }
+      }
+    },
     "RuntimeOptions": {
       "kind": "record",
       "namespace": "AuroraScript",
@@ -230,6 +266,11 @@
         "EnableHotReload": {
           "kind": "property",
           "signature": "bool EnableHotReload"
+        },
+        "XmlLimits": {
+          "kind": "property",
+          "signature": "XmlDocumentLimits XmlLimits",
+          "summary": "Resource limits for XML parsing, editing and output."
         },
         "JsonSerializer": {
           "kind": "property",
@@ -269,6 +310,11 @@
         "HotReload": {
           "kind": "property",
           "signature": "bool HotReload"
+        },
+        "XmlLimits": {
+          "kind": "property",
+          "signature": "XmlDocumentLimits XmlLimits",
+          "summary": "Resource limits for XML parsing, editing and output."
         },
         "JsonSerializer": {
           "kind": "property",
@@ -328,6 +374,11 @@
           "kind": "property",
           "signature": "IReadOnlyList<Type> NativeTypes",
           "summary": "Application native types explicitly enabled for compilation and registered on the engine global. Infrastructure native types are always available."
+        },
+        "GenerateNativeDeclarations": {
+          "kind": "method",
+          "signature": "string GenerateNativeDeclarations()",
+          "summary": "Render native.global.as with exported signatures and ScriptDoc comments for the selected application NativeTypes."
         }
       }
     },
@@ -812,13 +863,13 @@
       },
       "notes": [
         "Dependency resolution follows importer.FullPath and may resolve outside Root if the relative path points there and the file exists.",
-        "References returned by this resolver still use this resolver Root as BaseDirectory so GetSourceAsync routes back here."
+        "References returned by this resolver use this resolver Root as BaseDirectory so GetSourceAsync routes back here."
       ]
     },
     "FileScriptSourceResolver": {
       "kind": "class",
       "namespace": "AuroraScript.Source",
-      "summary": "Backward-compatible alias for the default file-system resolver.",
+      "summary": "Provides the default file-system resolver instance.",
       "members": {
         "Instance": {
           "kind": "field",
@@ -826,7 +877,7 @@
         }
       },
       "notes": [
-        "Prefer ScriptSources.FileSystem(root) or FileSystemScriptSourceResolver for new host code."
+        "Use ScriptSources.FileSystem(root) or FileSystemScriptSourceResolver to specify a root."
       ]
     },
     "CompositeScriptSourceResolver": {
@@ -1822,8 +1873,8 @@
         }
       },
       "notes": [
-        "Year, Month, Day, Hour, Minute, Second, Millisecond and DayOfYear export their CLR get accessors directly. Their redundant Core wrapper methods have been removed; script properties remain Number values.",
-        "DayOfWeekCore and TicksCore preserve the enum/integer conversions to the existing script Number representation. Dynamic reads retain compatibility adapters and frozen prototype getters.",
+        "Year, Month, Day, Hour, Minute, Second, Millisecond and DayOfYear export their CLR get accessors directly. Script properties expose Number values.",
+        "DayOfWeekCore and TicksCore convert CLR values to Number. Dynamic reads use frozen prototype getters.",
         "Script date.toString() uses the invoking engine format for both direct and dynamic calls. Explicit script null retains its string conversion to the literal format null."
       ]
     },
@@ -2376,6 +2427,21 @@
         "The generator emits RegisterPackage(ScriptObject module) and HostExportCatalog metadata. Catalog TypeName is not a script global."
       ]
     },
+    "ScriptDocAttribute": {
+      "kind": "class",
+      "namespace": "AuroraScript.Hosting",
+      "summary": "Supplies script-facing documentation for a NativeType, exported constructor, field, method, visible parameter or return value. GenerateNativeDeclarations emits /// comments with @param and @returns tags.",
+      "members": {
+        "Constructor": {
+          "kind": "constructor",
+          "signature": "ScriptDocAttribute(string text)"
+        },
+        "Text": {
+          "kind": "property",
+          "signature": "string Text"
+        }
+      }
+    },
     "NativeTypeAttribute": {
       "kind": "class",
       "namespace": "AuroraScript.Hosting",
@@ -2479,7 +2545,7 @@
         "Core methods may prefix ScriptContext ctx and ScriptObject thisObject. Script parameters support double, int, bool, string, ScriptDatum, ScriptObject subclasses, trailing defaults, and params double[] or params ScriptDatum[].",
         "A CLR void return is a procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null, matching native func ... void.",
         "params exports generate Datum adapters only; they are not compiler direct-call candidates.",
-        "DynamicAdapter names an existing compatibility callback and suppresses generation of a dynamic wrapper. IsGetter exports a zero-argument instance Core or CLR get accessor as a property getter. IsSetter exports a one-required-argument void native-instance Core as the matching setter.",
+        "DynamicAdapter names a callback and suppresses generation of a dynamic wrapper. IsGetter exports a zero-argument instance Core or CLR get accessor as a property getter. IsSetter exports a one-required-argument void native-instance Core as the matching setter.",
         "CallableType links a callback argument to a package declaration such as export type Callback(Object value) void;. The ordinary ScriptObject callback ABI remains available. A compatible non-capturing lambda may additionally expose a context-aware native target; capturing lambdas retain their dynamic closure entry.",
         "For a CLR property, put Export with an explicit script name and IsGetter = true on its get accessor, not on the property declaration. Proven reads call get_Property directly; dynamic reads use the usual adapter. Preserve script value kinds and conversion behavior when removing a Core wrapper.",
         "Writable and Enumerable default to false for methods and constants. Mutable native instance fields default to writable and all native instance fields default to enumerable unless explicitly overridden. Writable method and constant slots are omitted from the compiler native-call catalog. Native fields and getter/setter exports are routed by generated instance property overrides."
@@ -2676,7 +2742,7 @@
     {
       "id": "interop.native-host-exports",
       "summary": "Implement static-only and constructible host Types with [NativeType] and [Export]. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Write CompilerOptions.GenerateNativeDeclarations() to a resolver-visible @global() file for editor assistance and contract checking. Only the primary signature is emitted for overloads. Implement INativeTypedDocument on a native instance type so script tdoc literals and host TDoc serialize/deserialize construct that NativeType directly.",
-      "apis": ["NativeTypeAttribute", "ExportAttribute", "ReceiverExportAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
+      "apis": ["NativeTypeAttribute", "ExportAttribute", "ScriptDocAttribute", "ReceiverExportAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
     },
     {
       "id": "interop.register-clr-type",

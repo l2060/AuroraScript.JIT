@@ -141,7 +141,11 @@ namespace AuroraScript.Hosting.Generators
                     return null;
                 }
 
-                var parameterKind = ResolveParameterKind(parameter);
+                // A static export can consume the entire script argument list as a borrowed span.
+                var parameterKind = methodSymbol.IsStatic && receiverType == null &&
+                    index == start && parameter.IsParams &&
+                    IsType(parameter.Type, "System.ReadOnlySpan<AuroraScript.Runtime.ScriptDatum>")
+                    ? ParameterKind.DatumSpan : ResolveParameterKind(parameter);
                 // 64-bit inputs use an explicit adapter for dynamic conversion semantics.
                 if (parameterKind == ParameterKind.Unsupported && !parameter.IsOptional &&
                     exportAttribute.NamedArguments.Any(pair => pair.Key == "DynamicAdapter" && pair.Value.Value is string))
@@ -267,6 +271,7 @@ namespace AuroraScript.Hosting.Generators
                 ParameterKind.Object => "Object",
                 ParameterKind.Datum => "Datum",
                 ParameterKind.DatumParams => "DatumParams",
+                ParameterKind.DatumSpan => "DatumSpan",
                 ParameterKind.NumberParams => "NumberParams",
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
@@ -306,6 +311,10 @@ namespace AuroraScript.Hosting.Generators
                         break;
                     case ParameterKind.NumberParams:
                         AppendNumberParamsCoercion(builder, export, parameter);
+                        break;
+                    case ParameterKind.DatumSpan:
+                        builder.Append("            global::System.ReadOnlySpan<global::AuroraScript.Runtime.ScriptDatum> ")
+                            .Append(parameter.VariableName).AppendLine(" = args;");
                         break;
                     case ParameterKind.DatumParams:
                         AppendDatumParamsCoercion(builder, parameter);
@@ -1123,6 +1132,7 @@ namespace AuroraScript.Hosting.Generators
             Number,
             NumberParams,
             DatumParams,
+            DatumSpan,
             Int32,
             Int64,
             UInt64,

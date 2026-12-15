@@ -1,31 +1,13 @@
-# AuroraScript AI Language Pack
+# AuroraScript language pack
 
-This directory contains machine-readable and AI-readable language material for AuroraScript.
-It is intended to be shipped with NuGet packages, mirrored by documentation sites, and used by AI agents.
+Start with the [AI programming guide](docs/ai-programming-guide.md). Select a [topic](schema/guidance.json) for a rule, its conditions and a runnable input. Use the [example manifest](examples/examples.manifest.json) to reproduce results. For entries with a `projectFile` use the repository-relative source. The MCP package embeds it at the manifest path. Supply any `sources` map from the entry with the request.
 
-Contents:
-
-- `llms.txt`: LLM entry point and document index.
-- `docs/aurora-script-ai.md`: compact AI reference for syntax, semantics, runtime APIs, and pitfalls.
-- `docs/script-authoring-best-practices.md`: recommended defaults for AI-generated AuroraScript modules and blocks.
-- `docs/language-reference.md`: human-readable language reference.
-- [Language design principles](docs/language-design.md) covers type boundaries, observable behavior and allocation policy in Chinese.
-- `docs/performance-best-practices.md`: compiler and runtime performance guidance.
-- `docs/host-integration.md`: .NET host API and advanced integration guide, including custom source resolver rules, `[NativeType]` / `AddNativeType` / `WithNativeTypes`, and `declare type` contracts.
-- `schema/aurora-script.ebnf`: grammar summary.
-- `schema/*.schema.json`: JSON Schema files for tools.
-- `schema/language-features.json`: structured feature index.
-- `schema/runtime-api.json`: machine-readable script-side runtime API index.
-- `schema/host-api.json`: machine-readable .NET host-side API index.
-- `examples/valid`: examples that should compile and run.
-- `examples/invalid`: examples that should fail compilation.
-- `examples/examples.manifest.json`: expected result metadata for examples.
-- `language-tools/AuroraScript.Mcp/README.md`: MCP server usage, Codex configuration, and tool examples in the repository root.
-
-Recommended public deployment:
-
-1. Include this directory in the AuroraScript NuGet package under `documents/`.
-2. Publish `llms.txt` at the documentation site root.
-3. Publish the MCP server as a .NET tool package.
-4. Keep examples and tests aligned with every language semantics change.
-
+| Question | Resource |
+|---|---|
+| What should the host call? | [Module and block patterns](docs/script-authoring-best-practices.md) |
+| How do I preserve a type contract? | [Typed patterns](docs/typed-patterns.md) and [language principles](docs/language-design.md) |
+| What syntax and behavior are defined? | [Quick reference](docs/aurora-script-ai.md), [language reference](docs/language-reference.md), [grammar](schema/aurora-script.ebnf) |
+| Which optimizations apply? | [Performance guide](docs/performance-best-practices.md) |
+| How do I read or edit XML? | [XML document API](docs/xml.md) and [runnable example](examples/valid/xml.as) |
+| Which API is available? | [Script API](schema/runtime-api.json), [host API](schema/host-api.json), [host integration](docs/host-integration.md) |
+| What does a diagnostic mean? | [Diagnostic codes](schema/diagnostics.json) and [result schema](schema/diagnostics.schema.json) |

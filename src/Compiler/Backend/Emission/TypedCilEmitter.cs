@@ -65,7 +65,9 @@ namespace AuroraScript.Compiler.Backend.Emission
         UInt16Buffer,
         UInt32Buffer,
         Int64Buffer,
-        UInt64Buffer
+        UInt64Buffer,
+        // No consumer preference. Never describes an actual IL stack value.
+        Any
     }
 
     /// <summary>
@@ -88,6 +90,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         ];
 
         private readonly EmissionSession _session;
+        private readonly IEmissionObserver _observer;
         private readonly ModulePlan _module;
         private readonly PreparedMethod[] _methods;
         private readonly PreparedDirectMethod[] _directMethods;
@@ -118,6 +121,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private Dictionary<int, int> _capturedLocalBySlot;
         private LocalBuilder _capturedUpvalues;
         private LocalBuilder _contextUpvalues;
+        private LocalBuilder _inlineArguments;
         private bool _hasArgumentBufferCleanup;
         private List<(LocalBuilder Arguments, LocalBuilder Count)> _argumentBuffers;
         private string _typedDocumentPath;
@@ -125,6 +129,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         public TypedCilEmitter(EmissionSession session, ModulePlan module)
         {
             _session = session ?? throw new ArgumentNullException(nameof(session));
+            _observer = session.Options.EmissionObserver;
             _module = module ?? throw new ArgumentNullException(nameof(module));
             _methods = new PreparedMethod[module.Functions.Count];
             _directMethods = new PreparedDirectMethod[module.Functions.Count];
@@ -301,10 +306,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                         TypedRuntimeMetadata.GetArgumentOrDefault);
                 }
 
-                // Datum contracts are checked by the native body. Rechecking a shape
-                // here would also trigger its getters twice.
                 var parameter = native.ParameterTypes[i];
-                if (GetNativeParameterType(parameter) != typeof(ScriptDatum))
+                // The external shell accepts untrusted arguments. Direct CIL calls
+                // already prove script type compatibility before calling the body.
+                if (function.Declaration.Parameters[i].DeclaredType?.Declaration is TypeDeclaration shape)
+                {
+                    var previous = _il;
+                    _il = il;
+                    EmitStructuralCheck(shape);
+                    _il = previous;
+                }
+                else if (GetNativeParameterType(parameter) != typeof(ScriptDatum))
                     EmitCheckedNativeValue(il, function.Declaration.Parameters[i].DeclaredType, parameter);
             }
 
@@ -320,23 +332,27 @@ namespace AuroraScript.Compiler.Backend.Emission
             DirectParameterType parameter, ModuleDeclaration scope = null, bool keepPackedDatum = false)
         {
             if (declared != null && !parameter.IsCoercion &&
-                TypedRuntimeMetadata.GetIntegerCheck(parameter.Type) is { } integerCheck)
+                TypedRuntimeMetadata.GetScalarCheck(parameter.Type) is { } scalarCheck)
             {
-                il.Emit(OpCodes.Call, integerCheck);
+                il.Emit(OpCodes.Call, scalarCheck);
                 return GetScalarStackKind(parameter.Type);
             }
 
-            // The native extractor validates its CLR type itself. Built-ins such
-            // as Array also require a script kind check before extraction.
-            if (declared != null && (parameter.NativeObject == null || FlowValueTypeFacts.IsCheckedTypeName(declared.Name)))
+            if (!keepPackedDatum && parameter.NativeObject == null && FlowValueTypeFacts.IsPackedArray(parameter.Type))
+            {
+                il.Emit(OpCodes.Call, GetPackedToStorageMethod(parameter.Type, typeof(ScriptDatum)));
+                return TypedRuntimeMetadata.PackedArray(parameter.Type).BufferKind;
+            }
+
+            // Native extractors validate both the value and its representation.
+            if (declared != null && (parameter.NativeObject == null ||
+                parameter.NativeObject.ClrType != typeof(ScriptArray) && FlowValueTypeFacts.IsCheckedTypeName(declared.Name)))
             {
                 var previous = _il;
                 _il = il;
                 try { EmitDatumBoundary(declared, scope); }
                 finally { _il = previous; }
             }
-            // A callback returns a script value, while a native parameter can
-            // consume the raw packed storage.
             if (keepPackedDatum && parameter.NativeObject == null && FlowValueTypeFacts.IsPackedArray(parameter.Type))
                 return StackValueKind.Datum;
             EmitDatumToNativeParameter(il, parameter);
@@ -468,6 +484,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             out int localCount,
             Action emitBody = null)
         {
+            _observer?.Function(_module, function, code, directMode);
             _function = function;
             _code = code;
             _il = il;
@@ -479,7 +496,6 @@ namespace AuroraScript.Compiler.Backend.Emission
             _localCount = 0;
             _capturedLocalBySlot = BuildCapturedLocalMap(function);
             _locals = DeclareLocals();
-            DeclareIntegerReads(code);
             try
             {
                 var body = function.Declaration.Body as Statement;
@@ -604,6 +620,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _capturedLocalBySlot = null;
                 _capturedUpvalues = null;
                 _contextUpvalues = null;
+                _inlineArguments = null;
                 _hasArgumentBufferCleanup = false;
                 _argumentBuffers = null;
                 _typedDocumentPath = null;
@@ -617,6 +634,10 @@ namespace AuroraScript.Compiler.Backend.Emission
         private LocalBuilder[] DeclareLocals()
         {
             var result = new LocalBuilder[_function.LocalSlots.Length];
+            if (result.Length == 0) return result;
+            Span<LocalUses> uses = result.Length <= 256 ? stackalloc LocalUses[result.Length] : new LocalUses[result.Length];
+            uses.Clear();
+            CollectLocalUses(uses);
             // Only generic dynamic slots can use these conversion caches.
             ParameterCacheCollector caches = null;
             if (!_directMode && Array.IndexOf(_code.LocalTypes, FlowValueType.Dynamic) >= 0)
@@ -630,7 +651,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                     !_capturedLocalBySlot.ContainsKey(i)
                         ? _code.GetLocalNativeObjectType(_function.LocalSlots[i].Id)
                         : null;
-                var type = nativeObject?.ClrType
+                var type = uses[i].Datum && !uses[i].Other && CanForwardLocal(_function.LocalSlots[i])
+                    ? typeof(ScriptDatum)
+                    : nativeObject?.ClrType
                     ?? (IsUntypedContextObjectLocal(i)
                         ? typeof(ScriptObject)
                         : _code.LocalTypes[i] switch
@@ -642,17 +665,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                             FlowValueType.Number => _code.UsesWideIntegerStorage(new LocalSlotId(i)) ? typeof(long) : typeof(double),
                             FlowValueType.Boolean => typeof(bool),
                             FlowValueType.String => typeof(string),
-                            FlowValueType.Int32Array => GetPackedLocalClrType(FlowValueType.Int32Array),
-                            FlowValueType.Int8Array => GetPackedLocalClrType(FlowValueType.Int8Array),
-                            FlowValueType.Float32Array => GetPackedLocalClrType(FlowValueType.Float32Array),
-                            FlowValueType.Float64Array => GetPackedLocalClrType(FlowValueType.Float64Array),
-                            FlowValueType.BooleanArray => GetPackedLocalClrType(FlowValueType.BooleanArray),
-                            FlowValueType.UInt8Array => GetPackedLocalClrType(FlowValueType.UInt8Array),
-                            FlowValueType.Int16Array => GetPackedLocalClrType(FlowValueType.Int16Array),
-                            FlowValueType.UInt16Array => GetPackedLocalClrType(FlowValueType.UInt16Array),
-                            FlowValueType.UInt32Array => GetPackedLocalClrType(FlowValueType.UInt32Array),
-                            FlowValueType.Int64Array => GetPackedLocalClrType(FlowValueType.Int64Array),
-                            FlowValueType.UInt64Array => GetPackedLocalClrType(FlowValueType.UInt64Array),
+                            var packed when FlowValueTypeFacts.IsPackedArray(packed) => GetPackedLocalClrType(packed),
                             _ => typeof(ScriptDatum),
                         });
                 result[i] = DeclareLocal(type);
@@ -665,29 +678,120 @@ namespace AuroraScript.Compiler.Backend.Emission
                     (_parameterNumbers ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(double));
                     (_parameterNumberValid ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(bool));
                 }
-                if (caches.BooleanUses[i] && !_code.WrittenLocals[i])
+                if (caches.BooleanUses[i] && _code.WrittenLocals[i] == LocalWriteKind.None)
                     (_parameterBooleans ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(bool));
             }
+            for (var i = 0; i < result.Length; i++)
+                if (uses[i].IntegerReads > 1 && result[i].LocalType != typeof(ScriptDatum) && !TryGetCapturedIndex(new LocalSlotId(i), out _))
+                    (_integerReadLocals ??= new LocalBuilder[result.Length])[i] = DeclareLocal(typeof(int));
             return result;
         }
 
-        private void DeclareIntegerReads(TypedFunctionCode code)
+        private struct LocalUses
         {
-            if (Array.IndexOf(code.LocalTypes, FlowValueType.Number) < 0) return;
-            Span<int> integerUses = _locals.Length <= 256 ? stackalloc int[_locals.Length] : new int[_locals.Length];
-            integerUses.Clear();
-            foreach (var pair in code.Expressions.Entries)
-                if (pair.Key is NameExpression name && pair.Value.Type == FlowValueType.Int32 &&
-                    code.GetName(name) is var binding && binding.IsLocal &&
-                    code.GetLocalType(binding.Local) == FlowValueType.Number &&
+            public int CopySourcePlusOne;
+            public byte IntegerReads;
+            public bool Datum;
+            public bool Other;
+        }
+
+        // Select storage only after inference. A forwarding local retains its
+        // logical contract even when all of its readers accept a checked datum.
+        private bool CanForwardLocal(LocalSlot slot)
+        {
+            if (_function.IsModuleInitializer ||
+                TryGetCapturedIndex(slot.Id, out _) || _code.UsesWideIntegerStorage(slot.Id) ||
+                slot.Declaration is not VariableDeclaration { Pattern: null } variable) return false;
+            var writes = _code.WrittenLocals[slot.Id.Value];
+            if (writes == LocalWriteKind.Other || writes != LocalWriteKind.None && variable.DeclaredType == null)
+                return false;
+            if (slot.IsParameter) return !_directMode && variable.DeclaredType != null;
+            return variable.Initializer != null && (variable.DeclaredType != null ||
+                variable.Initializer is NameExpression or CheckExpression or GetPropertyExpression or GetElementExpression or NewExpression);
+        }
+
+        private void CollectLocalUses(Span<LocalUses> uses)
+        {
+            foreach (var pair in _code.Expressions.Entries)
+            {
+                if (pair.Key is not NameExpression name) continue;
+                var binding = _code.GetName(name);
+                if (!binding.IsLocal) continue;
+                ref var use = ref uses[binding.Local.Value];
+                if (use.IntegerReads < 2 && pair.Value.Type == FlowValueType.Int32 &&
+                    _code.GetLocalType(binding.Local) == FlowValueType.Number &&
                     !(name.Parent is AssignmentExpression assignment && ReferenceEquals(assignment.Left, name)) &&
                     !(name.Parent is UnaryExpression mutation &&
                         (mutation.Operator == Operator.PreIncrement || mutation.Operator == Operator.PostIncrement ||
                             mutation.Operator == Operator.PreDecrement || mutation.Operator == Operator.PostDecrement)))
-                    integerUses[binding.Local.Value]++;
-            for (var slot = 0; slot < integerUses.Length; slot++)
-                if (integerUses[slot] > 1 && !TryGetCapturedIndex(new LocalSlotId(slot), out _))
-                    (_integerReadLocals ??= new LocalBuilder[_locals.Length])[slot] = DeclareLocal(typeof(int));
+                    use.IntegerReads++;
+                if (use.Other || name.Parent is AssignmentExpression store && store.Left == name) continue;
+                AstNode read = name;
+                while (read.Parent is GroupExpression { Expressions.Count: 1 } group) read = group;
+                if (read.Parent is VariableDeclaration { Pattern: null } declaration &&
+                    declaration is not ParameterDeclaration && declaration.Initializer == name &&
+                    _code.GetDeclarationSlot(declaration) is { IsValid: true } destination &&
+                    destination.Value > binding.Local.Value)
+                {
+                    uses[destination.Value].CopySourcePlusOne = binding.Local.Value + 1;
+                    continue;
+                }
+                if (ConsumesDatum(read)) use.Datum = true;
+                else use.Other = true;
+            }
+
+            // A simple copy can only refer to an earlier slot. Propagate its
+            // consumers backwards once, stopping at mixed-use locals.
+            for (var i = uses.Length - 1; i >= 0; i--)
+            {
+                var source = uses[i].CopySourcePlusOne - 1;
+                if (source < 0) continue;
+                if (uses[i].Datum && !uses[i].Other && CanForwardLocal(_function.LocalSlots[i]))
+                    uses[source].Datum = true;
+                else uses[source].Other = true;
+            }
+        }
+
+        private bool ConsumesDatum(AstNode read)
+        {
+            switch (read.Parent)
+            {
+                case ArrayLiteralExpression or MapKeyValueExpression:
+                    return true;
+                case ReturnStatement:
+                    return _methodReturnKind == StackValueKind.Datum;
+                case AssignmentExpression { Left: NameExpression target } assignment when assignment.Right == read:
+                    var binding = _code.GetName(target);
+                    return !binding.IsLocal || _code.GetLocalType(binding.Local) == FlowValueType.Dynamic ||
+                        TryGetCapturedIndex(binding.Local, out _);
+                case SetPropertyExpression property when property.Value == read:
+                    return _code.GetNativeObjectType(property.Object) == null && !_code.TryGetClrMember(property, out _);
+                case SetElementExpression element when element.Value == read:
+                    return !FlowValueTypeFacts.IsPackedArray(_code.GetExpressionType(element.Object)) &&
+                        !TryGetNativeIndexer(element.Object, element.Index, out _);
+                case FunctionCallExpression { Target: GetPropertyExpression } call
+                    when _code.TryGetHostCall(call, out var export) && export != null:
+                    if (export.TakesDatumSpan) return true;
+                    for (var i = 0; i < export.ParameterKinds.Length && i < call.Arguments.Count; i++)
+                        if (call.Arguments[i] == read)
+                            return export.ParameterKinds[i] == AuroraExportValueKind.Datum;
+                    return false;
+                case FunctionCallExpression { Target: NameExpression } call when call.Target != read:
+                    if (TryGetNativeCall(call, out _, out var entry))
+                    {
+                        // A mixed direct signature can still forward individual
+                        // arguments as data, including script object contracts.
+                        for (int i = 0; i < entry.ParameterTypes.Length && i < call.Arguments.Count; i++)
+                            if (call.Arguments[i] == read)
+                                return GetNativeParameterType(entry.ParameterTypes[i]) == typeof(ScriptDatum);
+                        return false;
+                    }
+                    return !_code.TryGetCallableType(_module, call.Target, out _, out _) &&
+                        _code.TryGetHostCall(call, out var host) && host == null &&
+                        !_code.TryGetClrCall(call, out _);
+                default:
+                    return false;
+            }
         }
 
         private static Dictionary<int, int> BuildCapturedLocalMap(FunctionPlan function)
@@ -969,7 +1073,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                     : null;
             if (declaredType != null)
             {
-                var kind = EmitDatumBoundaryValue(declaredType, materializeCallable: false);
+                var kind = _directMode && _function.IsNativeDeclared && declaredType.Declaration is TypeDeclaration
+                    ? StackValueKind.Datum : EmitDatumBoundaryValue(declaredType, GetLocalStackKind(slot), materializeCallable: false);
                 ConvertBoundaryToLocal(slot, kind);
                 return;
             }
@@ -1158,10 +1263,15 @@ namespace AuroraScript.Compiler.Backend.Emission
             var returnReference = _function.Declaration?.ReturnType;
             if (returnReference != null && !TypeReferenceFacts.IsVoid(returnReference))
             {
-                if (TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, returnReference, out var nativeReturn))
-                    EmitNativeReturn(expression, nativeReturn);
-                else
-                    ConvertReturnStack(EmitBoundary(expression, returnReference));
+                if (_methodNativeReturn != null && TypeReferenceFacts.TryGetNativeObject(
+                    _session.CompileSession.HostExports, returnReference, out var nativeReturn) &&
+                    ReferenceEquals(_methodNativeReturn, nativeReturn))
+                {
+                    ValidateBoundary(expression, returnReference);
+                    if (expression == null) _il.Emit(OpCodes.Ldnull);
+                    else EmitNativeObjectReference(expression, nativeReturn);
+                }
+                else ConvertReturnStack(EmitBoundary(expression, returnReference, _methodReturnKind));
                 return;
             }
             if (_methodReturnKind == StackValueKind.Int32)
@@ -1204,43 +1314,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (expression == null) EmitNull();
                 else EmitDatum(expression);
             }
-        }
-
-        private void EmitNativeReturn(
-            Expression expression,
-            HostNativeObjectDescriptor nativeReturn)
-        {
-            ValidateBoundary(expression, _function.Declaration.ReturnType);
-            if (_methodReturnKind == StackValueKind.Object &&
-                ReferenceEquals(_methodNativeReturn, nativeReturn))
-            {
-                if (expression == null)
-                {
-                    _il.Emit(OpCodes.Ldnull);
-                }
-                else
-                {
-                    EmitNativeObjectReference(expression, nativeReturn);
-                }
-                return;
-            }
-
-            if (expression == null)
-            {
-                EmitNull();
-                return;
-            }
-
-            if (ReferenceEquals(_code.GetNativeObjectType(expression), nativeReturn))
-            {
-                EmitNativeObjectReference(expression, nativeReturn);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
-                return;
-            }
-
-            EmitDatum(expression);
-            _il.Emit(OpCodes.Call, _session.GetNativeExtractor(nativeReturn.ClrType));
-            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
         }
 
         private void ConvertReturnStack(StackValueKind kind)
@@ -1323,8 +1396,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 // A for-in binding receives its first value at MoveNext.
                 if (variable.Initializer == null && variable.Parent is ForInStatement) return;
-                ConvertBoundaryToLocal(slot, EmitBoundary(variable.Initializer, variable.DeclaredType,
-                    materializeCallable: _function.IsModuleInitializer));
+                EmitLocalBoundary(slot, variable.Initializer, variable.DeclaredType, _function.IsModuleInitializer);
                 EmitStoreLocalFromStack(slot);
                 return;
             }
@@ -1335,6 +1407,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                 while (initializer is GroupExpression { Expressions.Count: 1 } group) initializer = group.Expression;
                 if (initializer is LambdaExpression literal && _module.TryGetFunction(literal.Function, out var lambda) &&
                     lambda.LocalInvocationSites is { } sites && CanOmitLocalClosure(sites)) return;
+            }
+            if (_locals[slot.Value].LocalType == typeof(ScriptDatum))
+            {
+                EmitDatumOrNull(variable.Initializer);
+                EmitStoreLocalFromStack(slot);
+                return;
             }
             var nativeObject = _code.GetLocalNativeObjectType(slot);
             if (nativeObject != null)
@@ -1411,9 +1489,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     }
                     break;
                 default:
-                    if (variable.Initializer == null) EmitNull();
-                    else EmitDatum(variable.Initializer);
-                    break;
+                    throw new InvalidOperationException("Unsupported local representation.");
             }
             EmitStoreLocalFromStack(slot);
         }
@@ -1422,6 +1498,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             VariableDeclaration declaration,
             ObjectDestructuringPattern pattern)
         {
+            if (TryEmitLiteralDestructuring(declaration, pattern)) return;
             var source = DeclareLocal(typeof(ScriptDatum));
             EmitDatumOrNull(declaration.Initializer);
             _il.Emit(OpCodes.Stloc, source);
@@ -1442,6 +1519,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             VariableDeclaration declaration,
             ArrayDestructuringPattern pattern)
         {
+            if (TryEmitLiteralDestructuring(declaration, pattern)) return;
             var source = DeclareLocal(typeof(ScriptDatum));
             EmitDatumOrNull(declaration.Initializer);
             _il.Emit(OpCodes.Stloc, source);
@@ -1759,21 +1837,24 @@ namespace AuroraScript.Compiler.Backend.Emission
             throw new NotSupportedException("Typed delete target.");
         }
 
-        private StackValueKind EmitExpression(Expression expression, bool materializeVoid = true, bool memberReceiver = false)
+        // The consumer requests a representation. A producer can keep its natural
+        // representation and report it instead (e.g. a direct call has a fixed ABI).
+        private StackValueKind EmitExpression(Expression expression, StackValueKind preferred = StackValueKind.Any, bool memberReceiver = false)
         {
-            if (TryEmitSavedOperand(expression, out var savedKind)) return savedKind;
+            var materializeVoid = preferred != StackValueKind.Void;
+            if (TryEmitSavedOperand(expression, out var savedKind, preferred)) return savedKind;
             if (expression != null && TryEmitGuardedExpression(expression, out var guardedKind))
                 return guardedKind;
             switch (expression)
             {
                 case CheckExpression check:
-                    return EmitCheck(check);
+                    return EmitCheck(check, preferred);
                 case TypedDocumentExpression tdoc:
                     return EmitTypedDocument(tdoc);
                 case LiteralExpression literal:
                     return EmitLiteral(literal);
                 case NameExpression name:
-                    return EmitName(name, memberReceiver: memberReceiver);
+                    return EmitName(name, memberReceiver: memberReceiver, preferred: preferred);
                 case BinaryExpression binary:
                     return EmitBinary(binary);
                 case AssignmentExpression assignment:
@@ -1788,16 +1869,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                         return EmitDirectCall(call, targetFunction, entry, materializeVoid);
                     if (TryEmitCallableCall(
                             call,
-                            materializeVoid,
+                            preferred,
                             out var callableKind))
                         return callableKind;
                     return EmitCall(call, materializeVoid);
                 case GetPropertyExpression property:
-                    return EmitGetProperty(property);
+                    return EmitGetProperty(property, preferred);
                 case SetPropertyExpression property:
                     return EmitSetProperty(property);
                 case GetElementExpression element:
-                    return EmitGetElement(element);
+                    return EmitGetElement(element, preferred);
                 case SetElementExpression element:
                     return EmitSetElement(element, materializeVoid);
                 case ArrayLiteralExpression array:
@@ -1811,7 +1892,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 case TemplateStringExpression template:
                     return EmitTemplateString(template);
                 case NewExpression @new:
-                    return EmitNew(@new);
+                    return EmitNew(@new, preferred);
                 case LambdaExpression lambda:
                     return EmitLambda(lambda);
                 case GroupExpression group:
@@ -1824,13 +1905,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                     {
                         EmitExpressionDiscarded(group.Expressions[i]);
                     }
-                    return EmitExpression(group.Expressions[^1], materializeVoid);
+                    return EmitExpression(group.Expressions[^1], preferred, memberReceiver);
                 default:
                     throw new NotSupportedException("Typed expression: " + expression.GetType().Name);
             }
         }
 
-        private StackValueKind EmitCheck(CheckExpression expression)
+        private StackValueKind EmitCheck(CheckExpression expression, StackValueKind preferred)
         {
             if (expression is NumericCastExpression)
             {
@@ -1861,7 +1942,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
                 return StackValueKind.Int32;
             }
-            return EmitBoundary(expression.Value, expression.AssertedType);
+            return EmitBoundary(expression.Value, expression.AssertedType, preferred, assertion: true);
         }
 
         /// <summary>
@@ -1936,7 +2017,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             return false;
         }
 
-        private StackValueKind EmitCheckedDatumConversion(FlowValueType type)
+        private StackValueKind EmitCheckedDatumConversion(FlowValueType type, StackValueKind preferred = StackValueKind.Any)
         {
             if (type is FlowValueType.Null or FlowValueType.Object) return StackValueKind.Datum;
             if (type == FlowValueType.String)
@@ -1946,10 +2027,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (FlowValueTypeFacts.IsPackedArray(type))
             {
-                _il.Emit(OpCodes.Call, _directMode
+                var destination = PackedDestination(type, preferred);
+                _il.Emit(OpCodes.Call, destination == TypedRuntimeMetadata.PackedArray(type).BufferKind
                     ? GetPackedToStorageMethod(type, typeof(ScriptDatum))
                     : GetPackedToWrapperMethod(type, typeof(ScriptDatum)));
-                return GetPackedLocalStackKind(type);
+                return destination;
             }
 
             // Only instance getters need the address of a temporary datum.
@@ -1975,22 +2057,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             return GetScalarStackKind(type);
         }
 
-        private StackValueKind EmitStructuralField(Expression owner, string name, TypeReference type, bool materializeCallable)
-        {
-            // Even a previously checked plain object can change through an alias
-            // or an unrelated getter. Check just the slot returned by this read.
-            ConvertToDatum(EmitExpression(owner, memberReceiver: true));
-            _il.Emit(OpCodes.Ldarg_0);
-            _session.Builder.LoadStringConstant(_il, name);
-            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetStructuralField);
-            return EmitDatumBoundaryValue(type, materializeCallable);
-        }
-
-        private StackValueKind EmitGetProperty(GetPropertyExpression expression, bool materializeCallable = true)
+        private StackValueKind EmitGetProperty(GetPropertyExpression expression, StackValueKind preferred)
         {
             if (TryGetStaticPropertyName(expression.Property, out var fieldName) &&
                 GetStructuralFieldType(expression.Object, fieldName) is { } structuralField)
-                return EmitStructuralField(expression.Object, fieldName, structuralField, materializeCallable);
+                return EmitStructuralField(expression.Object, fieldName, structuralField, preferred);
 
             if (_code.Function.CompileTimeProperties.TryGetValue(
                     expression,
@@ -2004,11 +2075,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 throw new NotSupportedException("Dynamic dot-property name.");
             }
+            if (TryEmitLiteralRead(expression.Object, name, null)) return StackValueKind.Datum;
             var receiverType = _code.GetExpressionType(expression.Object);
             if (FlowValueTypeFacts.IsPackedArray(receiverType) &&
                 StringComparer.Ordinal.Equals(name, "length"))
             {
-                EmitPackedArrayStorage(expression.Object, receiverType);
+                EmitPackedAccessStorage(expression.Object, receiverType, length: true);
                 _il.Emit(OpCodes.Ldlen);
                 return StackValueKind.Int32;
             }
@@ -2048,6 +2120,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 return EmitNativeGetter(expression.Object, getterOwner, getter);
             }
+            _observer?.Site(_function, EmissionSite.DynamicPropertyRead, expression, name);
             var receiverKind = EmitExpression(expression.Object, memberReceiver: true);
             if (receiverKind == StackValueKind.Object)
             {
@@ -2079,6 +2152,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
             }
 
+            if (preferred == StackValueKind.Datum) return StackValueKind.Datum;
             var fieldType = _code.GetExpressionType(expression);
             if (fieldType == FlowValueType.Number)
             {
@@ -2124,6 +2198,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 throw new NotSupportedException("Dynamic dot-property name.");
             }
+            if (_code.GetShape(_module, expression.Object) is { } shape && shape.TryGetField(name, out var field))
+                return EmitDeclaredStore(shape, expression.Object, name, field.Type, expression.Value);
             if (TryGetClrMember(
                     expression.Object,
                     name,
@@ -2167,7 +2243,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var objectReceiver = DeclareLocal(typeof(ScriptObject));
                 var objectValue = DeclareLocal(typeof(ScriptDatum));
                 _il.Emit(OpCodes.Stloc, objectReceiver);
-                EmitPropertyValue(expression);
+                EmitDatum(expression.Value);
                 _il.Emit(OpCodes.Stloc, objectValue);
                 _il.Emit(OpCodes.Ldloc, objectReceiver);
                 _il.Emit(OpCodes.Ldarg_0);
@@ -2181,7 +2257,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var receiver = DeclareLocal(typeof(ScriptDatum));
             var value = DeclareLocal(typeof(ScriptDatum));
             _il.Emit(OpCodes.Stloc, receiver);
-            EmitPropertyValue(expression);
+            EmitDatum(expression.Value);
             _il.Emit(OpCodes.Stloc, value);
 
             _il.Emit(OpCodes.Ldloc, receiver);
@@ -2192,16 +2268,17 @@ namespace AuroraScript.Compiler.Backend.Emission
             return StackValueKind.Datum;
         }
 
-        private StackValueKind EmitGetElement(GetElementExpression expression, bool materializeCallable = true)
+        private StackValueKind EmitGetElement(GetElementExpression expression, StackValueKind preferred)
         {
+            if (TryEmitLiteralRead(expression.Object, null, expression.Index)) return StackValueKind.Datum;
             if (TryGetNativeIndexer(expression.Object, expression.Index, out var nativeOwner))
                 return EmitNativeIndexRead(expression.Object, expression.Index, nativeOwner);
             if (_code.GetShape(_module, expression.Object) is { } shape)
             {
                 if (expression.Index is LiteralExpression { Token: StringToken key } &&
                     shape.TryGetField(key.Value, out var field))
-                    return EmitStructuralField(expression.Object, key.Value, field.Type, materializeCallable);
-                return EmitIndexedField(shape, expression.Object, expression.Index, expression, materializeCallable);
+                    return EmitStructuralField(expression.Object, key.Value, field.Type, preferred);
+                return EmitIndexedField(shape, expression.Object, expression.Index, expression);
             }
             var receiverType = _code.GetExpressionType(expression.Object);
 
@@ -2261,13 +2338,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                 FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(expression.Index));
             if (nativeIndex) EmitInt32Value(expression.Index);
             else if (numberIndex) EmitNumber(expression.Index);
-            else EmitDatum(expression.Index);
+            else
+            {
+                EmitDatum(expression.Index);
+                _il.Emit(OpCodes.Ldarg_0);
+            }
             EmitDatum(expression.Value);
             _il.Emit(OpCodes.Call, nativeIndex
                 ? TypedRuntimeMetadata.SetElementIndex
                 : numberIndex
                     ? TypedRuntimeMetadata.SetElementNumber
-                    : TypedRuntimeMetadata.SetElement);
+                    : TypedRuntimeMetadata.SetElementContext);
             return StackValueKind.Datum;
         }
 
@@ -2276,7 +2357,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             Expression index,
             FlowValueType arrayType)
         {
-            EmitPackedArrayStorage(receiver, arrayType);
+            _observer?.Site(_function, EmissionSite.PackedRead, receiver.Parent ?? receiver);
+            EmitPackedAccessStorage(receiver, arrayType);
             EmitPackedIndex(index);
             return EmitPackedElementLoad(arrayType);
         }
@@ -2329,13 +2411,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             FlowValueType arrayType,
             bool materializeValue)
         {
+            _observer?.Site(_function, EmissionSite.PackedWrite, expression);
             if (!materializeValue &&
                 CanEmitDirectStackOperand(expression.Object) &&
                 CanEmitDirectStackOperand(expression.Index) &&
                 CanEmitDirectStackOperand(expression.Value) &&
                 !TryGetCachedParameter(expression.Value, out _, out _))
             {
-                EmitPackedArrayStorage(expression.Object, arrayType);
+                EmitPackedAccessStorage(expression.Object, arrayType);
                 EmitPackedIndex(expression.Index);
                 var directKind = EmitExpression(expression.Value);
                 EmitPackedElementStore(arrayType, directKind);
@@ -2343,7 +2426,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             var receiver = DeclareLocal(TypedRuntimeMetadata.PackedArray(arrayType).Items.FieldType);
-            EmitPackedArrayStorage(expression.Object, arrayType);
+            EmitPackedAccessStorage(expression.Object, arrayType);
             _il.Emit(OpCodes.Stloc, receiver);
 
             var index = DeclareLocal(typeof(int));
@@ -2450,6 +2533,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitArrayLiteral(ArrayLiteralExpression expression)
         {
+            _observer?.Site(_function, EmissionSite.ArrayConstruction, expression);
             var hasSpread = false;
             for (var i = 0; i < expression.Elements.Count; i++)
             {
@@ -2487,6 +2571,10 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitMap(MapExpression expression)
         {
+            _observer?.Site(_function, EmissionSite.ObjectConstruction, expression, expression.ConstructedType?.DisplayName);
+            if (expression.ConstructedType?.Declaration is TypeDeclaration shape)
+                return EmitTypedInitializer(expression, _session.CompileSession.Structures[shape]);
+
             var hasReadOnly = false;
             for (var i = 0; i < expression.Entries.Count; i++)
             {
@@ -3293,13 +3381,14 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitExpressionDiscarded(Expression expression)
         {
-            if (expression != null && EmitExpression(expression, materializeVoid: false) != StackValueKind.Void)
+            if (expression != null && EmitExpression(expression, StackValueKind.Void) != StackValueKind.Void)
                 _il.Emit(OpCodes.Pop);
         }
 
         private StackValueKind EmitDirectCall(
             FunctionCallExpression call, FunctionPlan function, NativeEntry prepared, bool materializeVoid)
         {
+            _observer?.Site(_function, EmissionSite.DirectCall, call, function.Name);
             if (function.Module.Equals(_module.Id))
                 RecordModuleStateCall(function.Id);
             var parameterCount = prepared.ParameterTypes.Length;
@@ -3324,8 +3413,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var argument = call.Arguments[i];
                 var parameter = prepared.ParameterTypes[i];
                 Type source = null;
-                var check = firstCheck != null || i < lastEffect
-                    ? GetArgumentCheck(argument, parameter, out source) : null;
+                MethodInfo check = null;
+                if (!parameter.IsCoercion && FlowValueTypeFacts.IsNativeDirectParameter(parameter) &&
+                    _code.GetExpressionType(argument) == FlowValueType.Dynamic)
+                {
+                    source = typeof(ScriptDatum);
+                    check = TypedRuntimeMetadata.GetScalarCheck(parameter.Type) ??
+                        GetPackedToStorageMethod(parameter.Type, source);
+                }
+                else if (firstCheck != null || i < lastEffect)
+                    check = GetArgumentCheck(argument, parameter, out source);
                 if (check == null) EmitDirectArgument(argument, parameter);
                 else if (source == typeof(double)) EmitNumber(argument);
                 else EmitDatum(argument);
@@ -3503,7 +3600,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             else if (FlowValueTypeFacts.IsPackedArray(parameter.Type))
             {
-                EmitPackedArrayStorage(argument, parameter.Type);
+                EmitPackedBoundary(argument, parameter.Type, TypedRuntimeMetadata.PackedArray(parameter.Type).BufferKind);
             }
             else
             {
@@ -3521,13 +3618,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return false;
             }
             if (call.Target is GetPropertyExpression property &&
-                TryGetStaticPropertyName(property.Property, out var name) &&
-                (TryGetNativeMethodCall(call, property.Object, name, out _, out _) ||
-                    TryGetHostExportCall(call, property.Object, name, out _)))
+                TryGetStaticPropertyName(property.Property, out var name))
             {
-                return false;
+                if (TryGetNativeMethodCall(call, property.Object, name, out _, out _)) return false;
+                if (TryGetHostExportCall(call, property.Object, name, out var export))
+                    return export.TakesDatumSpan && call.Arguments.Count > DatumBuffer8.Capacity;
             }
-            return call.HasSpread || call.Arguments.Count > 7;
+            return call.HasSpread || call.Arguments.Count > FixedArgumentLimit;
         }
 
         private bool ConstructorUsesArgumentBuffer(NewExpression expression)
@@ -3586,6 +3683,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
+        private TypeReference ArgumentContract(FunctionCallExpression call, FunctionTypeDeclaration contract, int index)
+        {
+            var type = contract?.Parameters[index].DeclaredType;
+            // Spread changes the mapping from source operands to parameter slots.
+            return type != null && !call.HasSpread && FlowValueTypeFacts.IsCheckedTypeName(type.Name)
+                && HasCheckedContract(call.Arguments[index], type) ? null : type;
+        }
+
         private void EmitFixedArguments(FunctionCallExpression call, FunctionTypeDeclaration contract)
         {
             // All expressions must run before any contract check. Leave the
@@ -3594,7 +3699,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             for (var i = 0; i < count; i++)
             {
                 EmitDatum(call.Arguments[i]);
-                if (contract?.Parameters[i].DeclaredType is not { } first) continue;
+                if (ArgumentContract(call, contract, i) is not { } first) continue;
                 var scope = contract.Parent as ModuleDeclaration;
                 FixedArgumentLocals values = default;
                 SaveArguments(call, i + 1, ref values);
@@ -3602,7 +3707,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 for (var j = i + 1; j < count; j++)
                 {
                     _il.Emit(OpCodes.Ldloc, values[j]);
-                    EmitDatumBoundary(contract.Parameters[j].DeclaredType, scope);
+                    EmitDatumBoundary(ArgumentContract(call, contract, j), scope);
                 }
                 return;
             }
@@ -3623,6 +3728,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return EmitPropertyCall(call, property.Object, name, materializeVoid);
             }
 
+            _observer?.Site(_function, EmissionSite.ValueCall, call);
             var hasSpread = call.HasSpread;
             if (!hasSpread && call.Arguments.Count <= FixedArgumentLimit)
             {
@@ -3655,13 +3761,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckArgumentCount)));
                 for (var i = 0; i < contract.Parameters.Count; i++)
                 {
-                    if (contract.Parameters[i].DeclaredType == null) continue;
+                    if (ArgumentContract(call, contract, i) is not { } parameter) continue;
                     _il.Emit(OpCodes.Ldloc, arguments);
                     EmitInt32(i);
                     _il.Emit(OpCodes.Ldloc, arguments);
                     EmitInt32(i);
                     _il.Emit(OpCodes.Ldelem, typeof(ScriptDatum));
-                    EmitDatumBoundary(contract.Parameters[i].DeclaredType, contract.Parent as ModuleDeclaration);
+                    EmitDatumBoundary(parameter, contract.Parent as ModuleDeclaration);
                     _il.Emit(OpCodes.Stelem, typeof(ScriptDatum));
                 }
             }
@@ -3932,6 +4038,71 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitObjectReference(descriptor.ImportedNative ? call.Target : receiver);
             }
 
+            if (descriptor.TakesDatumSpan)
+                EmitDatumSpanCall(call, descriptor.Method);
+            else
+            {
+                EmitFixedHostArguments(call, descriptor);
+                _il.Emit(OpCodes.Call, descriptor.Method);
+            }
+            if (descriptor.ReturnKind == AuroraExportValueKind.Void)
+            {
+                if (!materializeVoid) return StackValueKind.Void;
+                EmitNull();
+                return StackValueKind.Datum;
+            }
+            return descriptor.ReturnKind switch
+            {
+                AuroraExportValueKind.Number => StackValueKind.Number,
+                AuroraExportValueKind.Int32 => StackValueKind.Int32,
+                AuroraExportValueKind.Int64 => StackValueKind.Int64,
+                AuroraExportValueKind.UInt64 => StackValueKind.UInt64,
+                AuroraExportValueKind.Boolean => StackValueKind.Boolean,
+                AuroraExportValueKind.String => StackValueKind.String,
+                AuroraExportValueKind.Object => StackValueKind.Object,
+                AuroraExportValueKind.Datum => StackValueKind.Datum,
+                _ => throw new NotSupportedException(
+                    "Unsupported generated host export return type.")
+            };
+        }
+
+        private void EmitDatumSpanCall(FunctionCallExpression call, MethodInfo method)
+        {
+            var length = call.Arguments.Count;
+            if (length <= DatumBuffer8.Capacity)
+            {
+                // Reuse a local across calls, but keep it unavailable to nested arguments.
+                var buffer = _inlineArguments ?? DeclareLocal(typeof(DatumBuffer8));
+                _inlineArguments = null;
+                for (var i = 0; i < length; i++)
+                {
+                    EmitDatum(call.Arguments[i]);
+                    _il.Emit(OpCodes.Ldloca, buffer);
+                    EmitInt32(i);
+                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetInlineArgument);
+                }
+                _il.Emit(OpCodes.Ldloca, buffer);
+                EmitInt32(length);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.InlineArgumentSpan);
+                _il.Emit(OpCodes.Call, method);
+                _inlineArguments = buffer;
+                return;
+            }
+
+            var arguments = DeclareLocal(typeof(ScriptDatum[]));
+            var count = DeclareLocal(typeof(int));
+            InitializeArgumentBuffer(arguments, count);
+            EmitArgumentBuffer(call.Arguments, arguments, count);
+            _il.Emit(OpCodes.Ldloc, arguments);
+            EmitInt32(0);
+            _il.Emit(OpCodes.Ldloc, count);
+            _il.Emit(OpCodes.Newobj, TypedRuntimeMetadata.ArgumentSpan);
+            _il.Emit(OpCodes.Call, method);
+            ReleaseArgumentBuffer(arguments, count);
+        }
+
+        private void EmitFixedHostArguments(FunctionCallExpression call, HostExportDescriptor descriptor)
+        {
             for (var i = 0; i < descriptor.ParameterKinds.Length; i++)
             {
                 var parameter = descriptor.GetScriptParameter(i);
@@ -3968,27 +4139,6 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 EmitExpressionDiscarded(call.Arguments[i]);
             }
-
-            _il.Emit(OpCodes.Call, descriptor.Method);
-            if (descriptor.ReturnKind == AuroraExportValueKind.Void)
-            {
-                if (!materializeVoid) return StackValueKind.Void;
-                EmitNull();
-                return StackValueKind.Datum;
-            }
-            return descriptor.ReturnKind switch
-            {
-                AuroraExportValueKind.Number => StackValueKind.Number,
-                AuroraExportValueKind.Int32 => StackValueKind.Int32,
-                AuroraExportValueKind.Int64 => StackValueKind.Int64,
-                AuroraExportValueKind.UInt64 => StackValueKind.UInt64,
-                AuroraExportValueKind.Boolean => StackValueKind.Boolean,
-                AuroraExportValueKind.String => StackValueKind.String,
-                AuroraExportValueKind.Object => StackValueKind.Object,
-                AuroraExportValueKind.Datum => StackValueKind.Datum,
-                _ => throw new NotSupportedException(
-                    "Unsupported generated host export return type.")
-            };
         }
 
         private void EmitHostExportArgument(
@@ -4140,7 +4290,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, arguments);
         }
 
-        private StackValueKind EmitNew(NewExpression expression)
+        private StackValueKind EmitNew(NewExpression expression, StackValueKind preferred)
         {
             var call = expression.Expression;
             if (TryGetClrCall(call, call.Target, null, out var clrOwner, out var clrStatic, out var clrConstructor))
@@ -4168,15 +4318,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitNumber(call.Arguments[0]);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ValidatePackedArrayLength);
                 }
-                if (_directMode)
+                var packed = TypedRuntimeMetadata.PackedArray(resultType);
+                // Fresh storage has no aliases. A script consumer can own the
+                // wrapper immediately, without entering the identity table.
+                if (preferred == packed.BufferKind ||
+                    _directMode && preferred is StackValueKind.Any or StackValueKind.Void)
                 {
-                    _il.Emit(OpCodes.Newarr, TypedRuntimeMetadata.PackedArray(resultType).Items.FieldType.GetElementType());
+                    _il.Emit(OpCodes.Newarr, packed.Items.FieldType.GetElementType());
+                    return packed.BufferKind;
                 }
-                else
-                {
-                    _il.Emit(OpCodes.Newobj, TypedRuntimeMetadata.PackedArray(resultType).Constructor);
-                }
-                return GetPackedLocalStackKind(resultType);
+                _il.Emit(OpCodes.Newobj, packed.Constructor);
+                return packed.WrapperKind;
             }
 
             var hasSpread = call.HasSpread;
@@ -4237,6 +4389,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             // The closure is left as a raw reference so an object consumer does
             // not have to unwrap a ScriptDatum this method just wrapped.
+            _observer?.Site(_function, EmissionSite.ClosureConstruction, expression);
             ClosureMaterializer.EmitClosure(_session, _il, function, EmitClosureUpvalue);
             return StackValueKind.Object;
         }
@@ -4309,7 +4462,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private StackValueKind EmitName(NameExpression expression, bool materializeCallable = true, bool memberReceiver = false)
+        private StackValueKind EmitName(NameExpression expression, bool materializeCallable = true, bool memberReceiver = false,
+            StackValueKind preferred = StackValueKind.Any)
         {
             var binding = _code.GetName(expression);
             if (materializeCallable && (binding.IsLocal || binding.Upvalue.IsValid) &&
@@ -4346,6 +4500,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return StackValueKind.Datum;
                 }
 
+                _observer?.Site(_function, EmissionSite.ModuleRead, expression, binding.Name);
                 if (TryEmitModuleCachedRead(expression, out var cachedKind)) return cachedKind;
 
                 _il.Emit(OpCodes.Ldarg_0);
@@ -4361,7 +4516,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(CheckedType.Object));
                     return StackValueKind.Datum;
                 }
-                return EmitDatumBoundaryValue(contract, materializeCallable);
+                return EmitDatumBoundaryValue(contract, preferred, materializeCallable);
             }
 
             if (_code.GetExpressionType(expression) == FlowValueType.Int32 &&
@@ -4387,6 +4542,8 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind GetLocalStackKind(LocalSlotId slot)
         {
+            if (_locals[slot.Value].LocalType == typeof(ScriptDatum) || TryGetCapturedIndex(slot, out _))
+                return StackValueKind.Datum;
             if (_code.GetLocalNativeObjectType(slot) != null ||
                 IsUntypedContextObjectLocal(slot.Value))
             {
@@ -4469,6 +4626,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (result == FlowValueType.UInt32 && op != Operator.Divide)
                 {
                     EmitUInt32Binary(op, left, right);
+                    _observer?.Site(_function, EmissionSite.NumericArithmetic, binary);
                     return StackValueKind.UInt32;
                 }
                 if (result == FlowValueType.Int32 && _code.GetExpressionType(left) == FlowValueType.Int32 &&
@@ -4478,6 +4636,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitInt32Value(left);
                     EmitInt32Value(right);
                     EmitInt32ArithmeticOperator(op);
+                    _observer?.Site(_function, EmissionSite.NumericArithmetic, binary);
                     return StackValueKind.Int32;
                 }
                 if (_code.IsExactIntegerNumber(binary) && CanEmitIntegerNumber(left) && CanEmitIntegerNumber(right))
@@ -4485,19 +4644,24 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitIntegerNumber(left);
                     EmitIntegerNumber(right);
                     EmitArithmeticOperator(op);
+                    _observer?.Site(_function, EmissionSite.NumericArithmetic, binary);
                     if (result != FlowValueType.Int32) return StackValueKind.NumberInt64;
                     _il.Emit(OpCodes.Conv_I4);
                     return StackValueKind.Int32;
                 }
                 var leftType = _code.GetExpressionType(left);
                 if (leftType is FlowValueType.Int64 or FlowValueType.UInt64 && _code.GetExpressionType(right) == leftType)
+                {
+                    _observer?.Site(_function, EmissionSite.NumericArithmetic, binary);
                     return EmitExact64Binary(op, left, right, leftType);
+                }
                 if (result == FlowValueType.Number)
                 {
                     // Only integer division may omit a proven redundant remainder.
                     EmitArithmeticNumber(binary.Left);
                     EmitArithmeticNumber(right);
                     EmitArithmeticOperator(op);
+                    _observer?.Site(_function, EmissionSite.NumericArithmetic, binary);
                     return StackValueKind.Number;
                 }
             }
@@ -4515,6 +4679,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             EmitDatum(binary.Left);
             EmitDatum(binary.Right);
+            _observer?.Site(_function, EmissionSite.DynamicBinary, binary);
             _il.Emit(OpCodes.Call, GetDynamicBinary(op));
             return StackValueKind.Datum;
         }
@@ -4753,8 +4918,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return false;
             }
 
+            // A plain local and a null literal cannot trigger getters or writes.
+            if (reference is NameExpression name && _code.GetName(name).IsLocal &&
+                (leftType == FlowValueType.Null ? binary.Left : binary.Right) is LiteralExpression { Token: NullToken } &&
+                _code.Expressions.IsNonNull(reference))
+            {
+                EmitInt32(binary.Operator == Operator.NotEqual ? 1 : 0);
+                return true;
+            }
             if (referenceType != FlowValueType.String &&
-                !FlowValueTypeFacts.IsPackedArray(referenceType))
+                !FlowValueTypeFacts.IsPackedArray(referenceType) &&
+                (referenceType != FlowValueType.Object || _code.GetNativeObjectType(reference) == null))
             {
                 return false;
             }
@@ -5197,7 +5371,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _session.Builder.LoadStringConstant(_il, binding.Name);
                 }
                 if (contract == null) EmitDatum(assignment.Right);
-                else ConvertToDatum(EmitBoundary(assignment.Right, contract, materializeCallable: !binding.Upvalue.IsValid));
+                else ConvertToDatum(EmitBoundary(assignment.Right, contract, StackValueKind.Datum, materializeCallable: !binding.Upvalue.IsValid));
                 if (binding.Upvalue.IsValid)
                 {
                     var value = DeclareLocal(typeof(ScriptDatum));
@@ -5212,7 +5386,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (contract != null)
             {
-                ConvertBoundaryToLocal(binding.Local, EmitBoundary(assignment.Right, contract, materializeCallable: false));
+                EmitLocalBoundary(binding.Local, assignment.Right, contract, materializeCallable: false);
                 _il.Emit(OpCodes.Dup);
                 EmitStoreLocalFromStack(binding.Local);
                 if (resultUsed && TypeReferenceFacts.TryGetFunctionType(_module.Declaration, contract, out var signature) &&
@@ -5438,8 +5612,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitClrMemberWrite(clrReceiver, clrValue, propertyName, clrOwner, clrStatic, clrWrite);
                     return StackValueKind.Datum;
                 }
-                var contract = GetStructuralFieldType(property);
-                ValidateBoundary(expression, contract);
+                if (GetStructuralFieldType(property) is { } contract)
+                    return EmitDeclaredUpdate(property.Object, propertyName, contract, expression);
                 var receiverKind = EmitExpression(property.Object, memberReceiver: true);
                 var objectReceiver = receiverKind == StackValueKind.Object;
                 if (!objectReceiver) ConvertToDatum(receiverKind);
@@ -5449,8 +5623,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldarg_0);
                 _session.Builder.LoadStringConstant(_il, propertyName);
                 _il.Emit(OpCodes.Call, objectReceiver ? TypedRuntimeMetadata.GetObjectProperty : TypedRuntimeMetadata.GetProperty);
-                var left = contract == null ? StackValueKind.Datum : EmitDatumBoundaryValue(contract);
-                EmitMemberCompoundValue(expression, left, contract);
+                EmitMemberCompoundValue(expression, StackValueKind.Datum, null);
                 var result = DeclareLocal(typeof(ScriptDatum));
                 _il.Emit(OpCodes.Stloc, result);
                 _il.Emit(OpCodes.Ldloc, receiver);
@@ -5688,7 +5861,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldloc, value);
                 if (binding.IsLocal)
                 {
-                    var kind = EmitDatumBoundaryValue(contract);
+                    var kind = EmitDatumBoundaryValue(contract, GetLocalStackKind(binding.Local));
                     _il.Emit(OpCodes.Dup);
                     ConvertToDatum(kind);
                     _il.Emit(OpCodes.Stloc, value);
@@ -5739,11 +5912,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     case FlowValueType.UInt32Array:
                     case FlowValueType.Int64Array:
                     case FlowValueType.UInt64Array:
-                        _il.Emit(
-                            OpCodes.Call,
-                            GetPackedToWrapperMethod(
-                                _code.GetLocalType(binding.Local),
-                                typeof(ScriptDatum)));
+                        EmitCheckedDatumConversion(_code.GetLocalType(binding.Local));
                         break;
                 }
                 EmitStoreLocalFromStack(binding.Local);
@@ -5886,6 +6055,9 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (unary.Expression is GetPropertyExpression property)
             {
+                if (TryGetStaticPropertyName(property.Property, out var fieldName) &&
+                    GetStructuralFieldType(property.Object, fieldName) is { } contract)
+                    return EmitDeclaredUpdate(property.Object, fieldName, contract, unary);
                 var nativeKind = TryEmitNativeFieldMutation(unary, property);
                 if (nativeKind.HasValue)
                 {
@@ -5994,7 +6166,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             out LocalBuilder receiver, out LocalBuilder index)
         {
             receiver = DeclareLocal(TypedRuntimeMetadata.PackedArray(arrayType).Items.FieldType);
-            EmitPackedArrayStorage(element.Object, arrayType);
+            EmitPackedAccessStorage(element.Object, arrayType);
             _il.Emit(OpCodes.Stloc, receiver);
             index = DeclareLocal(typeof(int));
             EmitPackedIndex(element.Index);
@@ -6114,14 +6286,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _il.Emit(OpCodes.Ldarg_0);
                     _session.Builder.LoadStringConstant(_il, propertyName);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetObjectProperty);
-                    EmitDatumBoundary(GetStructuralFieldType(property));
                     _il.Emit(OpCodes.Stloc, oldValue);
                     EmitChangedValue(oldValue, newValue, delta);
                     _il.Emit(OpCodes.Ldloc, objectReceiver);
                     _il.Emit(OpCodes.Ldarg_0);
                     _session.Builder.LoadStringConstant(_il, propertyName);
                     _il.Emit(OpCodes.Ldloc, newValue);
-                    EmitDatumBoundary(GetStructuralFieldType(property));
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetObjectProperty);
                     _il.Emit(OpCodes.Pop);
                 }
@@ -6134,14 +6304,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _il.Emit(OpCodes.Ldarg_0);
                     _session.Builder.LoadStringConstant(_il, propertyName);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetProperty);
-                    EmitDatumBoundary(GetStructuralFieldType(property));
                     _il.Emit(OpCodes.Stloc, oldValue);
                     EmitChangedValue(oldValue, newValue, delta);
                     _il.Emit(OpCodes.Ldloc, receiver);
                     _il.Emit(OpCodes.Ldarg_0);
                     _session.Builder.LoadStringConstant(_il, propertyName);
                     _il.Emit(OpCodes.Ldloc, newValue);
-                    EmitDatumBoundary(GetStructuralFieldType(property));
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetProperty);
                     _il.Emit(OpCodes.Pop);
                 }
@@ -6151,13 +6319,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 EmitNativeIndexTarget(nativeElement.Object, nativeElement.Index, nativeOwner,
                     out var receiver, out var index);
-                EmitNativeIndexCheck(receiver, index, write: false);
+                if (!_code.Expressions.IsNonNull(nativeElement.Object)) EmitNativeIndexCheck(receiver, index, write: false);
                 _il.Emit(OpCodes.Ldloc, receiver);
                 _il.Emit(OpCodes.Ldloc, index);
                 _il.Emit(OpCodes.Callvirt, nativeOwner.IndexGetter);
                 _il.Emit(OpCodes.Stloc, oldValue);
                 EmitChangedValue(oldValue, newValue, delta);
-                EmitNativeIndexStore(nativeOwner, receiver, index, newValue);
+                EmitNativeIndexStore(nativeOwner, receiver, index, newValue, nonNull: true);
             }
             else if (unary.Expression is GetElementExpression element)
             {
@@ -6212,19 +6380,8 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitDatum(Expression expression)
         {
-            if (TryEmitSavedOperand(expression, out var savedKind))
-            {
-                ConvertToDatum(savedKind);
-                return;
-            }
-            var expressionType = _code.GetExpressionType(expression);
-            if (expressionType is FlowValueType.Int64 or FlowValueType.UInt64)
-            {
-                var exactKind = EmitExpression(expression);
-                ConvertToDatum(exactKind);
-                return;
-            }
-            if (TryGetNumericConstant(expression, out var constant))
+            if (_code.GetExpressionType(expression) is not (FlowValueType.Int64 or FlowValueType.UInt64) &&
+                !_savedOperands.ContainsKey(expression) && TryGetNumericConstant(expression, out var constant))
             {
                 if (constant >= int.MinValue && constant <= int.MaxValue &&
                     Math.Truncate(constant) == constant &&
@@ -6249,33 +6406,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
                 return;
             }
-            var kind = EmitExpression(expression);
-            ConvertToDatum(kind);
+            ConvertToDatum(EmitExpression(expression, StackValueKind.Datum));
         }
 
-        private void EmitPackedArrayReference(Expression expression, FlowValueType expectedType)
-        {
-            if (_directMode)
-            {
-                EmitPackedArrayStorage(expression, expectedType);
-                return;
-            }
-
-            var kind = EmitExpression(expression);
-            if (kind == TypedRuntimeMetadata.PackedArray(expectedType).WrapperKind) return;
-
-            if (kind != StackValueKind.Object)
-            {
-                ConvertToDatum(kind);
-                _il.Emit(
-                    OpCodes.Call,
-                    GetPackedToWrapperMethod(expectedType, typeof(ScriptDatum)));
-                return;
-            }
-            _il.Emit(
-                OpCodes.Call,
-                GetPackedToWrapperMethod(expectedType, typeof(ScriptObject)));
-        }
+        private void EmitPackedArrayReference(Expression expression, FlowValueType type) =>
+            EmitPackedBoundary(expression, type, GetPackedLocalStackKind(type));
 
         private void EmitObjectReference(Expression expression)
         {
@@ -6289,57 +6424,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (expression is not LiteralExpression { Token: NullToken })
                 EmitExpressionDiscarded(expression);
-        }
-
-        private void EmitPackedArrayStorage(Expression expression, FlowValueType expectedType)
-        {
-            if (_code.GetExpressionType(expression) == FlowValueType.Null)
-            {
-                EmitKnownNullEffects(expression);
-                _il.Emit(OpCodes.Ldnull);
-                return;
-            }
-            var kind = EmitExpression(expression);
-            if (kind == TypedRuntimeMetadata.PackedArray(expectedType).BufferKind)
-            {
-                return;
-            }
-            if (kind == TypedRuntimeMetadata.PackedArray(expectedType).WrapperKind)
-            {
-                _il.Emit(
-                    OpCodes.Call,
-                    GetPackedToStorageMethod(
-                        expectedType,
-                        TypedRuntimeMetadata.PackedArray(expectedType).Items.DeclaringType));
-                return;
-            }
-            if (kind == StackValueKind.Datum)
-            {
-                _il.Emit(
-                    OpCodes.Call,
-                    GetPackedToStorageMethod(
-                        expectedType,
-                        typeof(ScriptDatum)));
-                return;
-            }
-            if (kind != StackValueKind.Object && !IsPackedStackKind(kind))
-            {
-                ConvertToDatum(kind);
-                _il.Emit(
-                    OpCodes.Call,
-                    GetPackedToStorageMethod(
-                        expectedType,
-                        typeof(ScriptDatum)));
-                return;
-            }
-            _il.Emit(
-                OpCodes.Call,
-                GetPackedToWrapperMethod(expectedType, typeof(ScriptObject)));
-            _il.Emit(
-                OpCodes.Call,
-                GetPackedToStorageMethod(
-                    expectedType,
-                    TypedRuntimeMetadata.PackedArray(expectedType).Items.DeclaringType));
         }
 
         private void ConvertToDatum(StackValueKind kind) => ConvertToDatum(_il, kind);
@@ -6375,8 +6459,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                     il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromString);
                     return;
                 case StackValueKind.Object:
-                case >= StackValueKind.Int32Array and <= StackValueKind.UInt64Array:
                     il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
+                    return;
+                case >= StackValueKind.Int32Array and <= StackValueKind.UInt64Array:
+                    il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromPackedArray);
                     return;
                 case >= StackValueKind.Int32Buffer and <= StackValueKind.UInt64Buffer:
                     il.Emit(OpCodes.Call, GetPackedFromStorageMethod(TypedRuntimeMetadata.PackedArray(kind).Type));

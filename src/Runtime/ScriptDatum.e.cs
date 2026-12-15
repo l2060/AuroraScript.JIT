@@ -184,6 +184,11 @@ namespace AuroraScript.Runtime
             return CreateReference(ValueKind.Array, value);
         }
 
+        /// <summary>Creates a datum for a nullable packed array with a known object tag.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum FromPackedArray(ScriptPackedArray value) =>
+            CreateReference(ValueKind.Object, value);
+
         /// <summary> Writes a script array into the destination datum. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void WriteAsArray(ref ScriptDatum dst, ScriptArray value)

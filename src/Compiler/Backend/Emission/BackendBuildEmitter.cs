@@ -58,6 +58,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextGlobal);
             il.Emit(OpCodes.Stloc, globalLocal);
+            if (_session.TypeInitializer != null)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, _session.TypeInitializer);
+            }
 
             for (var i = 0; i < modules.Length; i++)
             {

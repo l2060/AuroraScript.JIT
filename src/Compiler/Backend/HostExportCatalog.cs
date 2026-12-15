@@ -19,7 +19,7 @@ namespace AuroraScript.Compiler.Backend
     {
         private readonly Dictionary<ExportKey, HostExportDescriptor> _exports;
         private readonly Dictionary<ExportKey, FieldInfo> _constants;
-        private Dictionary<ExportKey, AuroraGeneratedExportAttribute> _dynamicSignatures;
+        private Dictionary<ExportKey, List<AuroraGeneratedExportAttribute>> _dynamicSignatures;
 
         private readonly Dictionary<string, string> _packageTypeNames;
         private Dictionary<ClosureFunction, HostExportDescriptor> _loadedNativeExports;
@@ -244,7 +244,12 @@ namespace AuroraScript.Compiler.Backend
                 {
                     // Only application types can be exported as an @global file.
                     if (selectedTypes != null)
-                        (_dynamicSignatures ??= new()).TryAdd(new ExportKey(attribute.GlobalName, attribute.MemberName), attribute);
+                    {
+                        var dynamicKey = new ExportKey(attribute.GlobalName, attribute.MemberName);
+                        if (!(_dynamicSignatures ??= new()).TryGetValue(dynamicKey, out var signatures))
+                            _dynamicSignatures.Add(dynamicKey, signatures = new());
+                        signatures.Add(attribute);
+                    }
                     continue;
                 }
 
@@ -416,6 +421,7 @@ namespace AuroraScript.Compiler.Backend
                 AuroraExportValueKind.Object => typeof(ScriptObject),
                 AuroraExportValueKind.Datum => typeof(ScriptDatum),
                 AuroraExportValueKind.DatumParams => typeof(ScriptDatum[]),
+                AuroraExportValueKind.DatumSpan => typeof(ReadOnlySpan<ScriptDatum>),
                 AuroraExportValueKind.NumberParams => typeof(double[]),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind))
             };
@@ -457,10 +463,9 @@ namespace AuroraScript.Compiler.Backend
                 throw new InvalidOperationException(
                     $"Export '{method.DeclaringType?.FullName}.{method.Name}' has a negative callable argument position.");
             }
-            RequiredScriptParameterCount = runtimeDefaults != null ? parameterKinds.Length - runtimeDefaults.Length : CountRequiredScriptParameters(
-                _parameters,
-                takesContext,
-                takesThisObject);
+            RequiredScriptParameterCount = TakesDatumSpan ? 0 :
+                runtimeDefaults != null ? parameterKinds.Length - runtimeDefaults.Length :
+                CountRequiredScriptParameters(_parameters, takesContext, takesThisObject);
         }
 
         internal ScriptDatum[] RuntimeDefaults { get; }
@@ -470,6 +475,7 @@ namespace AuroraScript.Compiler.Backend
         public AuroraExportValueKind[] ParameterKinds { get; }
         public bool TakesContext { get; }
         public bool TakesThisObject { get; }
+        public bool TakesDatumSpan => ParameterKinds is [AuroraExportValueKind.DatumSpan];
         public bool UseDynamicForExtraArguments { get; }
         public int RequiredScriptParameterCount { get; }
         public string CallableTypeName { get; }

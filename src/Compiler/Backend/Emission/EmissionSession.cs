@@ -15,10 +15,7 @@ namespace AuroraScript.Compiler.Backend.Emission
     {
         private readonly int _dynamicDelegateCapacity;
         private CallableReturnPredictions _callableReturns;
-        private Dictionary<StructurePlan, MethodInfo> _shapeChecks;
-        internal Dictionary<StructurePlan, MethodInfo> ShapeChecks => _shapeChecks ??= new();
-        private Dictionary<Ast.TypeDeclaration, MethodInfo> _indexedChecks;
-        internal Dictionary<Ast.TypeDeclaration, MethodInfo> IndexedChecks => _indexedChecks ??= new();
+        internal MethodInfo TypeInitializer { get; private set; }
         private Dictionary<Ast.FunctionTypeDeclaration, CallablePlan> _callables;
         internal CallablePlan GetCallable(Ast.FunctionTypeDeclaration declaration)
         {
@@ -32,6 +29,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private Dictionary<Type, MethodInfo> _nativeExtractors;
         internal MethodInfo GetNativeExtractor(Type type)
         {
+            if (type == typeof(Runtime.Types.ScriptArray)) return TypedRuntimeMetadata.CheckArrayValue;
             _nativeExtractors ??= new();
             if (!_nativeExtractors.TryGetValue(type, out var method))
             {
@@ -133,6 +131,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 moduleEmitter.EmitWithoutReport(states[i]);
             }
 
+            if (CompileSession.Structures != null)
+                TypeInitializer = new TypedCilEmitter(this, modules[0]).EmitScriptTypes();
             CompleteDynamicDelegates();
         }
 

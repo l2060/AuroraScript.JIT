@@ -35,7 +35,7 @@ internal sealed class AuroraObjectMemberIndex
         return index;
     }
 
-    public bool TryGetDefinition(GetPropertyExpression propertyAccess, out DefinitionLocation definition)
+    public bool TryGetDefinition(PropertyAccessExpression propertyAccess, out DefinitionLocation definition)
     {
         definition = null!;
         if (propertyAccess.Object is not NameExpression owner ||
@@ -216,7 +216,7 @@ internal sealed class AuroraObjectMemberIndex
                 VisitExpression(assignment.Right);
                 return;
             case SetPropertyExpression setProperty:
-                VisitSetProperty(setProperty);
+                VisitSetProperty(setProperty, setProperty.Value);
                 VisitExpression(setProperty.Value);
                 return;
             case FunctionCallExpression call:
@@ -307,7 +307,7 @@ internal sealed class AuroraObjectMemberIndex
     {
         if (assignment.Left is GetPropertyExpression property)
         {
-            VisitSetProperty(new SetPropertyExpression(property.Object, property.Property, assignment.Right));
+            VisitSetProperty(property, assignment.Right);
         }
         else
         {
@@ -315,7 +315,7 @@ internal sealed class AuroraObjectMemberIndex
         }
     }
 
-    private void VisitSetProperty(SetPropertyExpression property)
+    private void VisitSetProperty(PropertyAccessExpression property, Expression value)
     {
         if (property.Object is NameExpression owner &&
             property.Property is NameExpression propertyName)
@@ -325,7 +325,7 @@ internal sealed class AuroraObjectMemberIndex
                 propertyName.Identifier.Value,
                 TextRange.FromSourceSpan(propertyName.Identifier.Range),
                 overwrite: false,
-                isMethod: property.Value is LambdaExpression);
+                isMethod: value is LambdaExpression);
         }
 
         VisitExpression(property.Object);

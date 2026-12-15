@@ -40,6 +40,7 @@ namespace AuroraScript.Compiler.Ast
 
         public AmbientDeclarationKind Kind { get; }
         public Token Name { get; }
+        internal AmbientDocumentation Documentation { get; set; }
         public IReadOnlyList<AmbientMemberDeclaration> Members { get; }
 
         public override void Accept(IAstVisitor visitor)
@@ -70,9 +71,25 @@ namespace AuroraScript.Compiler.Ast
 
         public AmbientMemberKind Kind { get; }
         public Token Name { get; }
+        internal AmbientDocumentation Documentation { get; set; }
         public bool IsStatic { get; }
         public IReadOnlyList<ParameterDeclaration> Parameters { get; }
         public TypeReference ReturnType { get; }
+        internal AmbientMemberDeclaration NextOverload { get; set; }
+
+        internal bool HasSameParameters(AmbientMemberDeclaration other)
+        {
+            if (Parameters.Count != other.Parameters.Count) return false;
+            for (var i = 0; i < Parameters.Count; i++)
+            {
+                var a = Parameters[i];
+                var b = other.Parameters[i];
+                if (a.IsSpreadOperator != b.IsSpreadOperator || a.DeclaredType?.DisplayName != b.DeclaredType?.DisplayName)
+                    return false;
+            }
+            return true;
+        }
+
         public CallableSignature Signature => new(Parameters, ReturnType);
 
         public override void Accept(IAstVisitor visitor)

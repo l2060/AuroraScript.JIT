@@ -6,14 +6,18 @@ using System;
 
 namespace Examples
 {
+    [ScriptDoc("Two-dimensional vector.")]
     [NativeType("Vec2")]
     public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
     {
+        [ScriptDoc("Horizontal coordinate.")]
         [Export("x")] public double X;
+        [ScriptDoc("Vertical coordinate.")]
         [Export("y")] public double Y;
         [Export("DIMENSIONS")]
         public static readonly double Dimensions = 2;
 
+        [ScriptDoc("Creates a vector from two coordinates.")]
         [Export]
         public Vec2(double x, double y) : base(NativePrototype)
         {
@@ -59,6 +63,7 @@ namespace Examples
 
             return value.Number;
         }
+        [ScriptDoc("Length of this vector.")]
         [Export("length")]
         public double LengthCore() => Math.Sqrt((X * X) + (Y * Y));
 
@@ -84,8 +89,10 @@ namespace Examples
         public static readonly double PI = Math.PI;
 
         /// <summary>Returns the arithmetic mean of two numbers.</summary>
+        [ScriptDoc("Returns the arithmetic mean of two numbers.")]
         [Export("mean", MatchFailure.ReturnNaN)]
-        public static double MeanCore(double a, double b) => (a + b) / 2D;
+        [return: ScriptDoc("The midpoint of the two values.")]
+        public static double MeanCore([ScriptDoc("First value.")] double a, [ScriptDoc("Second value.")] double b) => (a + b) / 2D;
 
         /// <summary>Returns the sum of two exact numbers.</summary>
         [Export("sumExact", MatchFailure.Throw)]

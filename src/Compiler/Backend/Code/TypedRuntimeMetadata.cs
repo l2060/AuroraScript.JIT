@@ -23,6 +23,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo DatumFromUInt64 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromUInt64), typeof(ulong));
         public static readonly MethodInfo DatumFromBoolean = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromBoolean), typeof(bool));
         public static readonly MethodInfo DatumFromString = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.FromNullableString), typeof(string));
+        public static readonly MethodInfo DatumFromPackedArray = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromPackedArray), typeof(ScriptPackedArray));
         public static readonly MethodInfo DatumFromObject = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromObject), typeof(ScriptObject));
         public static readonly MethodInfo DatumToObject = Method(typeof(ScriptDatum), nameof(ScriptDatum.ToObject), typeof(ScriptDatum));
         public static readonly MethodInfo DatumToString = Method(typeof(ScriptDatum), nameof(ScriptDatum.ToString), typeof(ScriptDatum));
@@ -42,9 +43,9 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CheckUInt64 = TypeCheck(nameof(TypeCheckOps.CheckUInt64));
         public static readonly MethodInfo CheckUInt64Number = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckUInt64Number), typeof(double));
         public static readonly MethodInfo CheckUInt64Value = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckUInt64Value), typeof(ScriptDatum));
-        public static readonly MethodInfo GetStructuralField = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetStructuralField));
         public static readonly MethodInfo CheckString = TypeCheck(nameof(TypeCheckOps.CheckString));
         public static readonly MethodInfo CheckObject = TypeCheck(nameof(TypeCheckOps.CheckObject));
+        public static readonly MethodInfo CheckArrayValue = TypeCheck(nameof(TypeCheckOps.CheckArrayValue));
         public static readonly MethodInfo CheckArray = TypeCheck(nameof(TypeCheckOps.CheckArray));
         public static readonly MethodInfo CheckInt32Array = TypeCheck(nameof(TypeCheckOps.CheckInt32Array));
         public static readonly MethodInfo CheckInt8Array = TypeCheck(nameof(TypeCheckOps.CheckInt8Array));
@@ -117,6 +118,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo ChangeByOne = Method(typeof(ValueOps), nameof(ValueOps.ChangeByOne), typeof(ScriptDatum), typeof(double));
         public static readonly MethodInfo TypeOf = Method(typeof(ScriptDatum), nameof(ScriptDatum.TypeOf), typeof(ScriptDatum));
 
+        public static readonly MethodInfo EnsureWritable = InstanceMethod(typeof(ScriptObject), nameof(ScriptObject.EnsureWritable));
         public static readonly MethodInfo CheckNativeReceiver = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeReceiver), typeof(ScriptObject), typeof(string));
         public static readonly MethodInfo CheckNativeWrite = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeWrite), typeof(ScriptObject), typeof(string));
         public static readonly MethodInfo CheckNativeIndex = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeIndex), typeof(ScriptObject), typeof(int), typeof(bool));
@@ -128,6 +130,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo SetObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.SetProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo GetElement = Method(typeof(ObjectOps), nameof(ObjectOps.GetElement), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo GetElementNumber = Method(typeof(ObjectOps), nameof(ObjectOps.GetElementNumber), typeof(ScriptDatum), typeof(double));
+        public static readonly MethodInfo SetElementContext = Method(typeof(ObjectOps), nameof(ObjectOps.SetElementContext), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum));
         public static readonly MethodInfo SetElement = Method(typeof(ObjectOps), nameof(ObjectOps.SetElement), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo SetElementNumber = Method(typeof(ObjectOps), nameof(ObjectOps.SetElementNumber), typeof(ScriptDatum), typeof(double), typeof(ScriptDatum));
         public static readonly MethodInfo CompoundAddElement = Method(typeof(ObjectOps), nameof(ObjectOps.CompoundAddElement), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptDatum));
@@ -145,6 +148,9 @@ namespace AuroraScript.Compiler.Backend.Code
 
         public static readonly MethodInfo[] Invoke = CallMethods(property: false);
         public static readonly MethodInfo[] InvokeProperty = CallMethods(property: true);
+        public static readonly MethodInfo SetInlineArgument = Method(typeof(DatumBuffer8), nameof(DatumBuffer8.Set), typeof(ScriptDatum), typeof(DatumBuffer8).MakeByRefType(), typeof(int));
+        public static readonly MethodInfo InlineArgumentSpan = Method(typeof(DatumBuffer8), nameof(DatumBuffer8.AsReadOnlySpan), typeof(DatumBuffer8).MakeByRefType(), typeof(int));
+        public static readonly ConstructorInfo ArgumentSpan = Constructor(typeof(ReadOnlySpan<ScriptDatum>), typeof(ScriptDatum[]), typeof(int), typeof(int));
         public static readonly MethodInfo RentArguments = Method(typeof(CallOps), nameof(CallOps.RentArguments), typeof(int));
         public static readonly MethodInfo PrepareArguments = Method(typeof(CallOps), nameof(CallOps.PrepareArguments), typeof(ScriptDatum[]).MakeByRefType(), typeof(int).MakeByRefType(), typeof(int));
         public static readonly MethodInfo AppendArgument = Method(typeof(CallOps), nameof(CallOps.AppendArgument), typeof(ScriptDatum[]), typeof(int).MakeByRefType(), typeof(ScriptDatum));
@@ -322,11 +328,16 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo StringBuilderToString = typeof(StringBuilder).GetMethod(nameof(StringBuilder.ToString), Type.EmptyTypes);
 
         public static readonly MethodInfo GetStringValue = TypeCheck(nameof(TypeCheckOps.GetStringValue));
-        public static readonly MethodInfo EnterStructure = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.EnterStructure));
-        public static readonly MethodInfo ReadStructuralField = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.ReadStructuralField));
 
-        public static MethodInfo GetIntegerCheck(FlowValueType type) => type switch
+        private static readonly MethodInfo CheckNumberValue = TypeCheck(nameof(TypeCheckOps.CheckNumberValue));
+        private static readonly MethodInfo CheckBooleanValue = TypeCheck(nameof(TypeCheckOps.CheckBooleanValue));
+        private static readonly MethodInfo CheckStringValue = TypeCheck(nameof(TypeCheckOps.CheckStringValue));
+
+        public static MethodInfo GetScalarCheck(FlowValueType type) => type switch
         {
+            FlowValueType.Number => CheckNumberValue,
+            FlowValueType.Boolean => CheckBooleanValue,
+            FlowValueType.String => CheckStringValue,
             FlowValueType.Int32 => CheckInt32Value,
             FlowValueType.UInt32 => CheckUInt32Value,
             FlowValueType.Int64 => CheckInt64Value,

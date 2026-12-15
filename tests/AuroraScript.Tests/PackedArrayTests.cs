@@ -378,9 +378,7 @@ public sealed class PackedArrayTests
             """
             @module(TEST);
 
-            type MaybePacked { }
-
-            export native func optional(Float64Array values) MaybePacked {
+            export native func optional(Float64Array values) Float64Array {
                 if (values == null) return null;
                 values[0] += 1;
                 return values;

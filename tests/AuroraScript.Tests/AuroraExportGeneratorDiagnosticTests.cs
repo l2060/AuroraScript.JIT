@@ -584,6 +584,9 @@ public sealed class AuroraExportGeneratorDiagnosticTests
                 [Export("create", DynamicAdapter = nameof(CREATE))]
                 public static Widget CreateCore(ScriptObject value) => new Widget();
 
+                [Export("create", DynamicAdapter = nameof(CREATE))]
+                public static Widget CreateCore(params ReadOnlySpan<ScriptDatum> values) => new Widget();
+
                 public static void FORMAT(ScriptContext context, ScriptObject receiver,
                     Span<ScriptDatum> args, ref ScriptDatum result) { }
                 public static void CREATE(ScriptContext context, ScriptObject receiver,
@@ -604,6 +607,7 @@ public sealed class AuroraExportGeneratorDiagnosticTests
         Assert.Equal(1, generated.Split("public static void FORMAT(").Length - 1);
         Assert.Equal(4, generated.Split("UseDynamicForExtraArguments = true").Length - 1);
         Assert.Contains("AuroraExportValueKind.DatumParams", generated);
+        Assert.Contains("AuroraExportValueKind.DatumSpan", generated);
     }
 
     [Fact]

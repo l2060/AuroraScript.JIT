@@ -16,6 +16,9 @@
       "type": "object",
       "required": ["message", "fileName", "lineNumber", "columnNumber"],
       "properties": {
+        "code": { "type": "string" },
+        "stage": { "type": "string" },
+        "severity": { "enum": ["error", "warning", "performance", "suggestion"] },
         "message": { "type": "string" },
         "fileName": { "type": ["string", "null"] },
         "lineNumber": { "type": "integer" },

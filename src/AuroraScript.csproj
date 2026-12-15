@@ -82,6 +82,7 @@
 		<Compile Remove="AuroraScript.Hosting/**" />
 		<None Remove="AuroraScript.Hosting/**" />
 		<Content Include="icon.ico" />
+		<InternalsVisibleTo Include="AuroraScript.Mcp" />
 		<InternalsVisibleTo Include="AuroraScript.LanguageServices" />
 		<InternalsVisibleTo Include="AuroraScript.LanguageServices.Tests" />
 	</ItemGroup>

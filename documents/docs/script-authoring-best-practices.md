@@ -2,29 +2,7 @@
 
 Version target: AuroraScript.JIT 4.0.0
 
-This document tells AI agents how to write AuroraScript code by default. Use it with `docs/aurora-script-ai.md`, `docs/language-reference.md`, and `schema/runtime-api.json`.
-
-## Default Workflow For AI
-
-1. Decide whether the user needs a full module or a `CompileBlock` body.
-2. Add `@module(NAME);` only when host APIs or script `global.getModule` need a stable lookup name, and put every `include` or `import` before declarations.
-3. Write the smallest runnable module with one clear exported entry function.
-4. Prefer runtime APIs listed in `schema/runtime-api.json`; do not invent JavaScript APIs.
-5. Run `aurora_check_script` before returning generated code.
-6. Run `aurora_run_script` when expected output or behavior can be checked quickly.
-
-Read [Typed script patterns](typed-patterns.md) for boundary decisions and buffer ownership. Start with [typed jobs](../examples/valid/typed-jobs.as) for object methods and callbacks or [packed scale](../examples/valid/packed-scale.as) for numeric loops.
-
-## Authoring Priority
-
-When several valid styles are possible, choose this order:
-
-1. Correct, compile-checked AuroraScript over JavaScript-like code.
-2. Clear module boundaries over hidden `include` coupling.
-3. Plain serializable return values over console-only output.
-4. Local variables for repeated dynamic reads over repeated property access.
-5. Small named helpers over duplicated logic.
-6. A runnable example over an unverified snippet.
+Use the [programming guide](ai-programming-guide.md) for the decision process. These templates cover host entry points, module structure and data exchange.
 
 ## Choose Module Or CompileBlock
 
@@ -133,7 +111,7 @@ Rules:
 - Use relative paths from the importing file: `./lib`, `../shared/util`.
 - Omit `.as` unless the user explicitly writes it; the resolver can add the configured extension.
 - Do not place imports after variables or functions.
-- Do not assume file-system roots, `compiler.Directory`, or a process working directory. Path resolution is resolver-owned.
+- Resolve entry files from the configured resolver root. Use module-relative paths for imports.
 - The parser preserves raw paths; the module graph calls `ResolveAsync`, then loads the returned reference with `GetSourceAsync`.
 - Entry paths resolve from the resolver root. Dependency paths resolve from the directory of the importing file's full path.
 - Use `/` in paths that you generate, including on Windows.
@@ -218,7 +196,7 @@ Rules:
 
 ## Data Shape
 
-Prefer plain objects and arrays for host-friendly results:
+For a JSON-facing entry with an untyped return, use plain objects and arrays. For a declared script return, construct an instance explicitly using `new TypeName { ... }`.
 
 ```as
 return {
@@ -334,7 +312,7 @@ for (var key in object) {
 
 Rules:
 
-- Cache repeated dynamic lookups:
+- For stable values and side-effect-free lookups, reuse a local snapshot.
 
 ```as
 var items = model.items;
@@ -344,30 +322,14 @@ for (var i = 0; i < itemCount; i++) {
 }
 ```
 
-- Cache loop bounds in locals before index loops. Do not use `items.length` directly as the loop condition.
+- Use the initial length for snapshot iteration. Read the live length when changes affect the iteration.
 - Prefer runtime array methods only when they make the code simpler and are known in `runtime-api.json`.
 - Do not assume unsupported JavaScript methods exist.
 - Avoid closures in hot loops. Use a named helper or an index loop unless a closure is the result you need.
 
-## Performance Defaults For AI
+## Performance
 
-Use these defaults unless the user asks for a different style:
-
-- Cache loop bounds before index loops: `var count = values.length;`.
-- Cache repeated object paths before reuse: `var items = model.items;`.
-- Use `const` for module constants and local values that do not change.
-- Use `StringBuffer` for large loop-built strings.
-- Distinguish packed arrays with `typeof value == "Int8Array"` or `check Int8Array value`; do not compare `typeof` to `"object"` for those values.
-- Encode binary layouts on `UInt8Array` with `Conv8` (`littleEndian` default `true`; strings are UTF-8). Do not invent an `Encoding` global or pass `Int8Array` to `Conv8`.
-- Inferred storage preserves Number semantics. Use explicit bitwise operations for intentional 32-bit wrapping; `(int32)value` truncates numeric input and checks the resulting range.
-- Script `/` on `Number`/`int32` is floating division. For an exact 32-bit quotient write `((a - b) / c) as int32`. Parentheses are required because `as` binds tighter than `/`. Do not wrap with `Math.floor` if a non-integral result should fail.
-- Use `int64`/`uint64` (`1L`, `1UL`, `tdoc Int64`, `Int64Array`) when a value must stay exact past `Number.MAX_SAFE_INTEGER`. Keep both operands the same kind. Same-kind `/` is integer division.
-- `Env.ticks()` returns monotonic 100-nanosecond ticks as `int64`; `Env.elapsedMs()` returns milliseconds as `Number`. Do not invent a `Date.now` high-resolution clock.
-- Packed-array parameters accept `null`. Call `work(null)` without `as Float64Array`; non-null values still require the exact packed-array type.
-- Use `native func name(...) ReturnType { ... }` only for a stable ABI. Use `void` as the return contract for a procedure: fall through or `return;` is valid, `return expression;` is not. Direct native statement calls use a CLR `void` ABI; dynamic calls evaluate to `null`.
-- Bind `ScriptContext.UserState` with module-level `context name;` or `context name as NativeType;`. Do not emit `$state`. A NativeType return from `native func` stays that CLR type on the native entry.
-- Keep `console.log` and `console.error` out of hot paths.
-- Avoid array methods such as `map`, `filter`, or `reduce` in performance-sensitive examples unless clarity matters more and the API is known in `runtime-api.json`.
+Choose storage and calling conventions using the [performance guide](performance-best-practices.md). Inspect repeated operations with `aurora_analyze_script` and test changes with representative input.
 
 ## Error Handling
 
@@ -465,6 +427,7 @@ When writing a module, validate with dependencies:
 {
   "mode": "module",
   "sourceName": "main.as",
+  "moduleName": "MAIN",
   "source": "@module(MAIN); import util from './util'; export func run() { return util.value(); }",
   "sources": {
     "util.as": "export func value() { return 42; }"
@@ -485,7 +448,7 @@ When writing a block:
 }
 ```
 
-When validating loop code, use the recommended cached-bound form:
+This block sums a fixed input collection.
 
 ```json
 {
@@ -495,20 +458,3 @@ When validating loop code, use the recommended cached-bound form:
   "arguments": [[1, 2, 3, 4]]
 }
 ```
-
-## Common AI Mistakes To Avoid
-
-- Do not write JavaScript-only APIs without checking `runtime-api.json`.
-- Do not use `let` or `class`.
-- Do not write multi-binding declarations such as `var a = 1, b = 2;`.
-- Do not put `import` or `include` after normal declarations.
-- In `CompileBlock`, only leading imports of already loaded dependencies are allowed from file/module syntax.
-- Do not redeclare same-scope names.
-- Do not mutate `const`.
-- Do not use repeated dynamic property reads such as `items.length` directly in loop conditions; cache the bound first.
-- Do not assume a path is file-system based; custom resolvers may load from memory, database, or virtual stores.
-- Do not return console output as the only result when the host expects a value.
-- Do not generate a full JavaScript program. Generate AuroraScript syntax and validate it with AuroraScript tooling.
-- Do not use broad runtime APIs until they are confirmed in `schema/runtime-api.json`.
-- Do not put `void` on ordinary `func`, parameters, fields, or `as` assertions; it is a return contract for `native func` and callable `type Name(...)` declarations.
-- Do not write `return expression;` from `native func ... void`.

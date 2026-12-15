@@ -485,13 +485,9 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private void BindImportedCall(FunctionCallExpression call)
             {
-                if (call.Target is not GetPropertyExpression { Object: NameExpression owner, Property: NameExpression member } ||
-                    !Names.TryGetValue(owner, out var binding) || binding.IsLocal || !binding.ModuleSymbol.IsValid ||
-                    !_module.TryGetImportedModule(binding.ModuleSymbol, out var imported) ||
-                    !imported.TryGetExportedFunction(member.Identifier.Value, out var target) || !target.IsNativeDeclared)
-                    return;
-                if (call.HasSpread) return;
-                _function.ImportedNativeCalls[call] = target;
+                if (!call.HasSpread && TypeReferenceFacts.GetImportedFunction(_module, Names, call.Target)
+                    is { IsNativeDeclared: true } target)
+                    _function.ImportedNativeCalls[call] = target;
             }
 
             private void BindConstantProperty(GetPropertyExpression property)
@@ -783,7 +779,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     for (var i = 0; i < writtenLocals.Length; i++)
                     {
-                        var native = writtenLocals[i] || !_definitionCandidates[i]
+                        var native = writtenLocals[i] != LocalWriteKind.None || !_definitionCandidates[i]
                             ? _entryShapes?[i].Native : _localShapes[i].Native;
                         if (native != null)
                             (nativeLocals ??= new HostNativeObjectDescriptor[_locals.Length])[i] = native;
@@ -913,8 +909,7 @@ namespace AuroraScript.Compiler.Backend.Code
                             : AnalyzeExpression(variable.Initializer);
                         if (variable.DeclaredType != null)
                             initializerType = TypeReferenceFacts.GetFlowType(_module.Declaration, variable.DeclaredType, _hostExports);
-                        var initialShape = variable.DeclaredType == null
-                            ? ExpressionShape(variable.Initializer) : ContractShape(variable.DeclaredType);
+                        var initialShape = ExpressionShape(variable.Initializer, initializerType, variable.DeclaredType);
                         if (_declarations.TryGetValue(variable, out var slot))
                         {
                             if (!_function.IsModuleInitializer && variable.Initializer == null && _unobservedInitialNulls?[slot.Value] == true)
@@ -943,15 +938,15 @@ namespace AuroraScript.Compiler.Backend.Code
                         AnalyzeExpression(@if.Condition);
                         var stringBoundsBeforeIf = StringBoundCount;
                         var integerBeforeIf = SnapshotIntegerRanges();
-                        RefineIntegerCondition(@if.Condition);
                         var ifBefore = CopyShapes(_localShapes);
+                        RefineCondition(@if.Condition);
                         var thenExit = AnalyzeStatement(@if.Body);
                         var thenShapes = _localShapes;
                         // Keep the completed path and give the other path its own entry state.
                         var integerThen = StartAlternatePath(integerBeforeIf);
                         RestoreStringBounds(stringBoundsBeforeIf);
-                        RefineIntegerCondition(@if.Condition, truth: false);
                         _localShapes = ifBefore;
+                        RefineCondition(@if.Condition, truth: false);
                         var elseExit = AnalyzeStatement(@if.Else);
                         RestoreStringBounds(stringBoundsBeforeIf);
                         if (elseExit == Fallthrough.Never)
@@ -975,10 +970,11 @@ namespace AuroraScript.Compiler.Backend.Code
                         var stringBoundsBeforeWhile = StringBoundCount;
                         InvalidateLoopWrites(@while);
                         var integerBeforeWhile = SnapshotIntegerRanges();
+                        var beforeWhile = CopyShapes(_localShapes);
                         AnalyzeExpression(@while.Condition);
-                        RefineIntegerCondition(@while.Condition);
+                        RefineCondition(@while.Condition);
                         AnalyzeStatement(@while.Body);
-                        InvalidateWrittenShapes(@while);
+                        RestoreShapes(beforeWhile);
                         RestoreIntegerRanges(integerBeforeWhile);
                         RestoreStringBounds(stringBoundsBeforeWhile);
                         return Fallthrough.Normal;
@@ -994,13 +990,17 @@ namespace AuroraScript.Compiler.Backend.Code
                         // a later iteration after the body has run.
                         InvalidateLoopWrites(forIn);
                         var integerBeforeForIn = SnapshotIntegerRanges();
+                        var beforeForIn = CopyShapes(_localShapes);
                         AnalyzeStatement(forIn.Body);
-                        InvalidateWrittenShapes(forIn);
+                        RestoreShapes(beforeForIn);
                         RestoreIntegerRanges(integerBeforeForIn);
                         return Fallthrough.Normal;
                     case TryStatement @try:
                         _guardedIntegerRanges?.Clear();
-                        var tryBefore = @try.CatchBody == null ? null : CopyShapes(_localShapes);
+                        // An exception can reach catch or finally before any successful dereference.
+                        var tryBefore = CopyShapes(_localShapes);
+                        var finallyBefore = @try.CatchBody != null && @try.FinallyBody != null
+                            ? CopyShapes(_localShapes) : null;
                         var tryExit = AnalyzeStatement(@try.Body);
                         var catchExit = Fallthrough.AfterImplicitCatch;
                         if (@try.CatchBody != null)
@@ -1014,7 +1014,10 @@ namespace AuroraScript.Compiler.Backend.Code
                         }
                         _guardedIntegerRanges?.Clear();
                         if (@try.CatchBody == null || @try.FinallyBody != null)
+                        {
+                            RestoreShapes(@try.CatchBody == null ? tryBefore : finallyBefore);
                             InvalidateWrittenShapes(@try);
+                        }
                         var finalExit = AnalyzeStatement(@try.FinallyBody);
                         _guardedIntegerRanges?.Clear();
                         var guardedExit = tryExit > catchExit ? tryExit : catchExit;
@@ -1068,7 +1071,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         // Binding already resolved the destination. A simple store
                         // does not read its previous value or depend on its type.
                         var assignmentRange = TryGetIntegerRange(assignment.Right, out var assignmentMin, out var assignmentMax);
-                        var assignedShape = ExpressionShape(assignment.Right);
+                        TypeReference assignmentContract = null;
                         if (assignment.Left is NameExpression target && _names.TryGetValue(target, out var destination) &&
                             TypeReferenceFacts.GetBindingContract(_module, _function, destination) is { } contract)
                         {
@@ -1076,11 +1079,12 @@ namespace AuroraScript.Compiler.Backend.Code
                             // A Number check preserves the representation of a proven integer.
                             if (expected != FlowValueType.Number || !FlowValueTypeFacts.IsNumberCompatible(type))
                                 type = expected;
-                            assignedShape = ContractShape(contract);
+                            assignmentContract = contract;
                         }
+                        var assignedShape = ExpressionShape(assignment.Right, type, assignmentContract);
                         WriteTarget(assignment.Left, type, assignmentRange, assignmentMin, assignmentMax, assignedShape);
                         RecordShape(assignment, assignedShape);
-                        return RecordValue(assignment, type, assignmentRange, assignmentMin, assignmentMax);
+                        return RecordValue(assignment, type, assignmentRange, assignmentMin, assignmentMax, assignedShape.NonNull);
                     case CompoundExpression compound:
                         var left = AnalyzeExpression(compound.Left);
                         var right = AnalyzeExpression(compound.Right);
@@ -1170,6 +1174,8 @@ namespace AuroraScript.Compiler.Backend.Code
                         else if (TryGetNativeMethodCall(call, out _, out var nativeMethod))
                         {
                             type = GetNativeFlowType(nativeMethod.ReturnKind);
+                            if (!call.HasSpread && call.Target is GetPropertyExpression method)
+                                MarkNonNull(method.Object, call);
                         }
                         else if (TryGetHostExport(call, out var hostExport))
                         {
@@ -1228,10 +1234,15 @@ namespace AuroraScript.Compiler.Backend.Code
                     case SetPropertyExpression property:
                         AnalyzeExpression(property.Object);
                         type = AnalyzeExpression(property.Value);
+                        if (_nativeObjectTypes?.ContainsKey(property.Object) == true)
+                            MarkNonNull(property.Object, property);
                         break;
                     case GetElementExpression element:
                         var elementObjectType = AnalyzeExpression(element.Object);
                         var indexType = AnalyzeExpression(element.Index);
+                        if (FlowValueTypeFacts.IsNumeric(indexType) && IsValueRead(element) &&
+                            (FlowValueTypeFacts.IsPackedArray(elementObjectType) || _nativeObjectTypes?.ContainsKey(element.Object) == true))
+                            MarkNonNull(element.Object, element);
                         type = FlowValueTypeFacts.IsPackedArray(elementObjectType)
                             ? FlowValueTypeFacts.GetPackedElementType(elementObjectType)
                             : element.Index is LiteralExpression { Token: StringToken key } &&
@@ -1246,6 +1257,9 @@ namespace AuroraScript.Compiler.Backend.Code
                         var setObjectType = AnalyzeExpression(element.Object);
                         var setIndexType = AnalyzeExpression(element.Index);
                         type = AnalyzeExpression(element.Value);
+                        if (FlowValueTypeFacts.IsNumeric(setIndexType) &&
+                            (FlowValueTypeFacts.IsPackedArray(setObjectType) || _nativeObjectTypes?.ContainsKey(element.Object) == true))
+                            MarkNonNull(element.Object, element);
                         if (UnwrapGroups(element.Index) is NameExpression setIndex &&
                             _names.TryGetValue(setIndex, out var indexBinding) && indexBinding.IsLocal &&
                             !WritesLocal(element.Value, indexBinding.Local))
@@ -1333,10 +1347,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 var bounds = StringBoundCount;
                 var skipped = SnapshotIntegerRanges();
                 var writes = _binding.LocalDefinitions.HasWrites(root.Right);
-                var shapes = writes ? CopyShapes(_localShapes) : null;
+                var shapes = CopyShapes(_localShapes);
                 while (true)
                 {
-                    RefineIntegerCondition(test, root.Operator == Operator.LogicalAnd);
+                    RefineCondition(test, root.Operator == Operator.LogicalAnd);
                     var right = AnalyzeExpression(node.Right);
                     type = RecordExpression(node, FlowValueTypeFacts.BinaryResult(node.Operator, type, right));
                     if (ReferenceEquals(node, root)) break;
@@ -1344,29 +1358,37 @@ namespace AuroraScript.Compiler.Backend.Code
                     node = (BinaryExpression)node.Parent;
                 }
                 RestoreStringBounds(bounds);
-                if (writes)
-                {
-                    MergeIntegerRanges(skipped);
-                    JoinShapes(shapes);
-                }
+                JoinShapes(shapes);
+                if (writes) MergeIntegerRanges(skipped);
                 else RestoreIntegerRanges(skipped);
                 return type;
             }
 
             private FlowValueType RecordExpression(Expression expression, FlowValueType type)
             {
+                var nonNull = false;
                 if (expression is not (LiteralExpression or BinaryExpression or UnaryExpression))
                 {
+                    var native = InferNativeObjectType(expression);
+                    nonNull = expression switch
+                    {
+                        NewExpression creation => native?.Constructor != null ||
+                            FlowValueTypeFacts.IsPackedArray(type) && !creation.Expression.HasSpread && creation.Expression.Arguments.Count <= 1,
+                        ArrayLiteralExpression or MapExpression => true,
+                        GroupExpression { Expressions.Count: > 0 } group => _expressions.IsNonNull(group.Expressions[^1]),
+                        CheckExpression check when check is not NumericCastExpression => _expressions.IsNonNull(check.Value),
+                        _ => false
+                    };
                     RecordShape(expression, new LocalShape
                     {
                         Structural = InferStructuralType(expression),
-                        Native = InferNativeObjectType(expression),
+                        Native = native,
                         Clr = InferClrType(expression)
                     });
                 }
                 long min = 0, max = 0;
                 var known = FlowValueTypeFacts.IsNumberCompatible(type) && ComputeIntegerRange(expression, type, out min, out max);
-                return RecordValue(expression, type, known, min, max);
+                return RecordValue(expression, type, known, min, max, nonNull);
             }
 
             private void RecordShape(Expression expression, LocalShape shape)
@@ -1379,12 +1401,12 @@ namespace AuroraScript.Compiler.Backend.Code
                     (_clrTypes ??= new(ReferenceEqualityComparer.Instance))[expression] = shape.Clr;
             }
 
-            private FlowValueType RecordValue(Expression expression, FlowValueType type, bool known, long min, long max)
+            private FlowValueType RecordValue(Expression expression, FlowValueType type, bool known, long min, long max, bool nonNull = false)
             {
                 known &= FlowValueTypeFacts.IsNumberCompatible(type);
                 if (known && expression is BinaryExpression && type == FlowValueType.Number && FitsInt32(min, max))
                     type = FlowValueType.Int32;
-                _expressions.Record(expression, type, known, min, max);
+                _expressions.Record(expression, type, known, min, max, nonNull);
                 InvalidateModuleValuesAfter(expression);
                 return type;
             }
@@ -1738,11 +1760,13 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (receiver.TryGetField(name, out var field))
                 {
                     type = GetNativeFlowType(field.Kind);
+                    if (IsValueRead(property)) MarkNonNull(property.Object);
                     return type != FlowValueType.None;
                 }
                 if (receiver.TryGetGetter(name, out var getter))
                 {
                     type = GetNativeFlowType(getter.ReturnKind);
+                    if (IsValueRead(property)) MarkNonNull(property.Object);
                     return type != FlowValueType.None;
                 }
                 if (receiver.TryGetMethod(name, out _))
@@ -1811,10 +1835,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (expression is GetElementExpression { Index: LiteralExpression { Token: StringToken text } } element)
                     return InferStructuralFieldType(element.Object, text.Value);
 
-                if (expression is MapExpression)
-                {
-                    return InferStructuralTypeFromContext(expression);
-                }
+                if (expression is MapExpression { ConstructedType: { } type } &&
+                    TypeReferenceFacts.TryGetCustomType(_module.Declaration, type, out var constructed))
+                    return constructed;
 
                 return null;
             }
@@ -1830,53 +1853,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 return declaration.Parent as ModuleDeclaration;
             }
 
-            private TypeDeclaration InferStructuralTypeFromContext(Expression expression)
-            {
-                var parent = SkipGroups(expression.Parent);
-                if (parent is ReturnStatement)
-                {
-                    return TypeReferenceFacts.TryGetCustomType(
-                        _module.Declaration,
-                        _function.Declaration?.ReturnType,
-                        out var returned)
-                            ? returned
-                            : null;
-                }
-
-                if (parent is FunctionCallExpression call)
-                {
-                    for (var i = 0; i < call.Arguments.Count; i++)
-                    {
-                        if (ReferenceEquals(UnwrapGroups(call.Arguments[i]), expression))
-                        {
-                            return GetCallArgumentStructuralType(call, i);
-                        }
-                    }
-                    return null;
-                }
-
-                // Only the target's declaration can impose a shape on a new map.
-                if (parent is AssignmentExpression { Left: NameExpression target } assignment &&
-                    ReferenceEquals(UnwrapGroups(assignment.Right), expression) &&
-                    _names.TryGetValue(target, out var binding) &&
-                    TypeReferenceFacts.TryGetCustomType(_module.Declaration,
-                        TypeReferenceFacts.GetBindingContract(_module, _function, binding), out var declared))
-                    return declared;
-
-                return null;
-            }
-
-            private TypeDeclaration GetCallArgumentStructuralType(
-                FunctionCallExpression call,
-                int argumentIndex)
-            {
-                var declaration = GetDirectCallDeclaration(call);
-                return declaration != null && argumentIndex < declaration.Parameters.Count &&
-                    TypeReferenceFacts.TryGetCustomType(
-                        _module.Declaration, declaration.Parameters[argumentIndex].DeclaredType,
-                        out var parameterType) ? parameterType : null;
-            }
-
             private bool TryGetCallableType(
                 Expression expression,
                 out FunctionTypeDeclaration declaration,
@@ -1884,15 +1860,6 @@ namespace AuroraScript.Compiler.Backend.Code
                 TypeReferenceFacts.TryGetCallableType(
                     _module, _function, _names, _structuralTypes, expression,
                     out declaration, out declarationModule);
-
-            private static AstNode SkipGroups(AstNode node)
-            {
-                while (node is GroupExpression group)
-                {
-                    node = group.Parent;
-                }
-                return node;
-            }
 
             /// <summary>
             /// Per-local shape facts that only survive a branch when both paths agree.
@@ -1902,23 +1869,50 @@ namespace AuroraScript.Compiler.Backend.Code
                 public TypeDeclaration Structural;
                 public HostNativeObjectDescriptor Native;
                 public Type Clr;
+                public bool NonNull;
             }
 
-            private LocalShape ExpressionShape(Expression value)
+            private LocalShape ExpressionShape(Expression value, FlowValueType type, TypeReference contract)
             {
-                LocalShape shape = default;
+                var shape = contract == null ? default : ContractShape(contract);
                 if (value == null) return shape;
-                _structuralTypes?.TryGetValue(value, out shape.Structural);
-                _nativeObjectTypes?.TryGetValue(value, out shape.Native);
-                _clrTypes?.TryGetValue(value, out shape.Clr);
+                if (contract == null)
+                {
+                    _structuralTypes?.TryGetValue(value, out shape.Structural);
+                    _nativeObjectTypes?.TryGetValue(value, out shape.Native);
+                    _clrTypes?.TryGetValue(value, out shape.Clr);
+                }
+                if ((type & FlowValueTypeFacts.References) != 0) shape.NonNull = _expressions.IsNonNull(value);
                 return shape;
+            }
+
+            private static bool IsValueRead(Expression value)
+            {
+                while (value.Parent is GroupExpression group) value = group;
+                return value.Parent is not DeleteStatement &&
+                    !(value.Parent is FunctionCallExpression call && call.Target == value);
+            }
+
+            // The fact belongs to this local value, never to an aliasable cell
+            // or a module binding. Arguments can overwrite a saved receiver.
+            private void MarkNonNull(Expression value, AstNode evaluation = null)
+            {
+                if (_function.IsModuleInitializer || _expressions.IsNonNull(value) ||
+                    UnwrapGroups(value) is not NameExpression name ||
+                    !_names.TryGetValue(name, out var binding) || !binding.IsLocal || IsCaptured(binding.Local) ||
+                    evaluation != null && WritesLocal(evaluation, binding.Local)) return;
+                var slot = binding.Local.Value;
+                var shape = _localShapes?[slot] ?? default;
+                if (shape.NonNull) return;
+                shape.NonNull = true;
+                SetShape(slot, shape);
             }
 
             private void SetShape(int slot, LocalShape shape)
             {
                 if (_localShapes == null)
                 {
-                    if (shape.Structural == null && shape.Native == null && shape.Clr == null) return;
+                    if (shape.Structural == null && shape.Native == null && shape.Clr == null && !shape.NonNull) return;
                     _localShapes = RentShapes();
                     Array.Clear(_localShapes);
                 }
@@ -1943,6 +1937,12 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (shapes != null) (_freeShapes ??= new()).Push(shapes);
             }
 
+            private void RestoreShapes(LocalShape[] before)
+            {
+                ReleaseShapes(_localShapes);
+                _localShapes = before;
+            }
+
             private void JoinShapes(LocalShape[] other)
             {
                 if (other == null)
@@ -1959,6 +1959,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         if (shape.Structural != other[i].Structural) shape.Structural = null;
                         if (shape.Native != other[i].Native) shape.Native = null;
                         if (shape.Clr != other[i].Clr) shape.Clr = null;
+                        shape.NonNull &= other[i].NonNull;
                     }
                 }
                 ReleaseShapes(other);
@@ -2155,7 +2156,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 else if (binding.IsUnshadowedGlobal)
                     _clrCatalog.TryGetType(name.Identifier?.Value, 0, out shape.Clr);
                 RecordShape(name, shape);
-                return RecordValue(name, type, known, range.Min, range.Max);
+                return RecordValue(name, type, known, range.Min, range.Max, shape.NonNull);
             }
 
             private FlowValueType GetUpvalueType(UpvalueSlotId slot)
@@ -2443,14 +2444,18 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private FunctionDeclaration GetDirectCallDeclaration(FunctionCallExpression call)
             {
-                if (call?.Target is not NameExpression target ||
-                    !_names.TryGetValue(target, out var binding) ||
-                    !binding.DirectFunction.IsValid)
+                if (call?.Target is not NameExpression target)
+                    return TypeReferenceFacts.GetImportedFunction(_module, _names, call?.Target)?.Declaration;
+                if (!_names.TryGetValue(target, out var binding)) return null;
+                if (binding.DirectFunction.IsValid)
                 {
-                    return null;
+                    var index = _module.GetFunctionIndex(binding.DirectFunction);
+                    return index >= 0 ? _module.Functions[index].Declaration : null;
                 }
-                var index = _module.GetFunctionIndex(binding.DirectFunction);
-                return index >= 0 ? _module.Functions[index].Declaration : null;
+                if (binding.ModuleSymbol.IsValid &&
+                    _module.TryGetFunction(_module.Symbols[binding.ModuleSymbol].Declaration, out var function) &&
+                    !function.IsReassigned) return function.Declaration;
+                return null;
             }
 
             private bool HasOnlyNumberDefinitions(int slot)
@@ -2486,9 +2491,10 @@ namespace AuroraScript.Compiler.Backend.Code
 
                 InvalidateLoopWrites(loop);
                 var before = SnapshotIntegerRanges();
+                var beforeFor = CopyShapes(_localShapes);
                 var stringBounds = StringBoundCount;
                 AnalyzeExpression(loop.Condition);
-                RefineIntegerCondition(loop.Condition);
+                RefineCondition(loop.Condition);
 
                 var outer = _activeInduction;
                 var safe = TryGetSafeInt32Induction(loop, counter, out var incrementorMax);
@@ -2502,13 +2508,14 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (safe && _guardedIntegerRanges?.TryGetValue(counter.Value, out var range) == true)
                     _guardedIntegerRanges[counter.Value] = (Math.Max(min, range.Min), range.Max);
                 AnalyzeStatement(loop.Body);
-                // A continue can skip the body's final writes.
+                // A continue can skip both writes and successful dereferences.
                 InvalidateLoopWrites(loop.Body);
+                if (loop.Incrementor != null) RestoreShapes(CopyShapes(beforeFor));
                 if (safe && min <= incrementorMax)
                     WritableRanges.TryAdd(counter.Value, (min, incrementorMax));
                 AnalyzeExpression(loop.Incrementor);
                 _activeInduction = outer;
-                InvalidateWrittenShapes(loop);
+                RestoreShapes(beforeFor);
                 RestoreIntegerRanges(before);
                 RestoreStringBounds(stringBounds);
             }
@@ -2629,7 +2636,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
             }
 
-            private bool FunctionWritesLocal(LocalSlotId slot) => _binding.LocalDefinitions.WrittenLocals[slot.Value];
+            private bool FunctionWritesLocal(LocalSlotId slot) => _binding.LocalDefinitions.WrittenLocals[slot.Value] != LocalWriteKind.None;
 
             private bool WritesLocal(AstNode node, LocalSlotId slot) => _binding.LocalDefinitions.Writes(node).Contains(slot.Value);
 

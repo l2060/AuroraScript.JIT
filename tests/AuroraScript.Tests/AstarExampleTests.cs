@@ -62,7 +62,7 @@ public sealed class AstarExampleTests
             """
 
             export func verifyPathApi() {
-                const AStar finder = createAStar({ width: 3, height: 2, data: null }, null);
+                const AStar finder = createAStar(new Map { width: 3, height: 2, data: null }, null);
                 const Array path = newPathBuffer(finder);
                 const single = findPathInto(finder, 2, 1, 2, 1, path, true, true);
                 const singleOk = single == 1 && path.length == 1 && path[0] == 5;
@@ -74,15 +74,15 @@ public sealed class AstarExampleTests
                 setWalkable(finder, 1, 0, true);
                 setCost(finder, 1, 0, 100);
                 const Array points = findPath(finder, 0, 0, 2, 0, false, true);
-                const Point middle = points[2];
+                const Point middle = points[2] as Point;
                 return [singleOk, cleared, detour.join(","), points.length, middle.x, middle.y];
             }
 
             export func verifyMapChecks() {
                 var rejected = 0;
-                try { createAStar({ width: 2, height: 2, data: new Int8Array(3) }, null); }
+                try { createAStar(new Map { width: 2, height: 2, data: new Int8Array(3) }, null); }
                 catch { rejected++; }
-                try { createAStar({ width: 2, height: 2, data: null }, new Float64Array(3)); }
+                try { createAStar(new Map { width: 2, height: 2, data: null }, new Float64Array(3)); }
                 catch { rejected++; }
                 return rejected;
             }
@@ -91,7 +91,7 @@ public sealed class AstarExampleTests
                 var openMap = new Int8Array(25);
                 openMap.fill(1);
                 var finder = createAStar(
-                    { width: 5, height: 5, data: openMap },
+                    new Map { width: 5, height: 5, data: openMap },
                     null);
                 var path = newPathBuffer(finder);
                 var diagonalCount = findPathInto(finder, 0, 0, 4, 4, path, true, true);
@@ -105,7 +105,7 @@ public sealed class AstarExampleTests
                 cornerMap[1] = 0;
                 cornerMap[2] = 0;
                 var cornerFinder = createAStar(
-                    { width: 2, height: 2, data: cornerMap },
+                    new Map { width: 2, height: 2, data: cornerMap },
                     null);
                 var cornerPath = newPathBuffer(cornerFinder);
                 var blockedCorner = findPathInto(cornerFinder, 0, 0, 1, 1, cornerPath, true, true);
@@ -117,7 +117,7 @@ public sealed class AstarExampleTests
                 weights.fill(1);
                 weights[1] = 100;
                 var weightedFinder = createAStar(
-                    { width: 3, height: 2, data: weightedMap },
+                    new Map { width: 3, height: 2, data: weightedMap },
                     weights);
                 var weightedPath = newPathBuffer(weightedFinder);
                 var weightedCount = findPathInto(weightedFinder, 0, 0, 2, 0, weightedPath, false, true);
@@ -170,6 +170,7 @@ public sealed class AstarExampleTests
         MethodDefinition? heuristic = null;
         MethodDefinitionHandle heuristicHandle = default;
         MethodDefinitionHandle heuristicDirectHandle = default;
+        MethodDefinitionHandle createHandle = default;
         MethodDefinitionHandle heapNativeHandle = default;
         MethodDefinitionHandle findPathHandle = default;
         MethodDefinitionHandle indexesHandle = default;
@@ -185,6 +186,10 @@ public sealed class AstarExampleTests
             else if (string.Equals(name, "astarHeuristic$direct6", StringComparison.Ordinal))
             {
                 heuristicDirectHandle = handle;
+            }
+            else if (name == "createAStar$native")
+            {
+                createHandle = handle;
             }
             else if (string.Equals(name, "astarHeapPush$native", StringComparison.Ordinal))
             {
@@ -211,6 +216,15 @@ public sealed class AstarExampleTests
         Assert.Equal(
             [0x08, 0x08, 0x08, 0x08, 0x02, 0x0d],
             heuristicSignature[5..]);
+        Assert.False(createHandle.IsNil);
+        var create = reader.GetMethodDefinition(createHandle);
+        var creation = peReader.GetMethodBody(create.RelativeVirtualAddress).GetILBytes().AsSpan();
+        foreach (var kind in new[] { "Int8", "Float64", "Int32" })
+            Assert.Equal(0, CountCalls(creation, GetMemberReferenceTokens(reader, "TypeCheckOps", "Check" + kind + "Array")));
+        // All four Int32 buffers are born in fields, never exposed as native locals.
+        Assert.Equal(0, CountCalls(creation, GetMemberReferenceTokens(reader, "PackedArrayBoundaryOps", "FromInt32Storage")));
+        Assert.Equal(0, CountCalls(creation, GetMemberReferenceTokens(reader, "PackedArrayBoundaryOps", "ToInt32Storage")));
+        Assert.Equal(4, CountCalls(creation, GetMemberReferenceTokens(reader, "ScriptInt32Array", ".ctor")));
         Assert.False(heuristicHandle.IsNil);
         Assert.False(heapNativeHandle.IsNil, "Persisted Astar heap push native method was not emitted.");
         var heapNative = reader.GetMethodDefinition(heapNativeHandle);
@@ -542,7 +556,7 @@ public sealed class AstarExampleTests
                 value = (ushort)(0xfe00 | il[offset++]);
             }
             var opcode = CilOpCodes[value];
-            if (opcode == OpCodes.Call &&
+            if ((opcode == OpCodes.Call || opcode == OpCodes.Newobj) &&
                 BinaryPrimitives.ReadInt32LittleEndian(il.Slice(offset, 4)) == metadataToken)
             {
                 count++;

@@ -111,7 +111,7 @@ func total(values) {
 }
 ```
 
-Initializers, assignments, compound assignments, increments and decrements must satisfy the contract. This also applies to writes through closures and module properties. A failed check leaves the destination unchanged. Reference contracts accept an explicit `null`. In `var rate = value as Number`, only the initializer is checked and later assignments remain dynamic. An annotation applies to a single binding. Destructuring retains its existing syntax.
+Initializers, assignments, compound assignments, increments and decrements must satisfy the contract. This also applies to writes through closures and module properties. A failed check leaves the destination unchanged. Reference contracts accept an explicit `null`. In `var rate = value as Number`, only the initializer is checked and later assignments remain dynamic. An annotation applies to a single binding. Destructuring uses a binding pattern and an initializer.
 
 Simple declarations bind one name. Destructuring requires an initializer:
 
@@ -263,19 +263,34 @@ The source-level primitive and collection forms are:
 | `regex` | `/pattern/flags`, `new Regex(pattern, flags)` | Literal flags are `g`, `i`, `m`, `u`, and `y`. |
 | `enum` | `enum Mode { Read, Write = 4 }` | Object whose members are 32-bit integer numbers. |
 
-A named structural type declares field contracts. An assertion, typed parameter
-or typed return validates those fields on the existing object.
+A script object type declares permanent field contracts. Construct it explicitly.
 
 ```as
-export type Point {
-    Number x;
-    Number y;
-}
+export type Point { Number x; Number y; }
+type Sample { String label; Number y; Number x; }
 
-func add(Point p) Number {
-    return p.x + p.y;
+func add(Point p) Number { return p.x + p.y; }
+
+func example() Number {
+    var x = 1;
+    var p = new Sample { x, y: 2, label: "origin" };
+    var alias = p;
+    return add(alias);
 }
 ```
+
+Supply each declared field exactly once, including nullable fields. Initializers
+evaluate in source order and allow extra fields and shorthand. Spread is rejected.
+An imported declaration uses `new models.Point { x: 1, y: 2 }`.
+
+A value can flow to another script object type when its declaration includes
+every required field with an identical contract, in any order. Mutable nested
+fields require the same declaration and callable fields require matching signatures.
+Extensions never grant compatibility. A weak binding may be rebound and lose its
+inferred type. Typed bindings, statically known parameters and returns require
+proof of compatibility or null. For dynamic data, `raw as Point` checks an
+existing instance and preserves its identity. It cannot turn a plain object into
+a Point. To import data use `new Point { x: raw.x, y: raw.y }`.
 
 A field can declare its callable signature inline. The following loop checks
 each array element against the structural type before entering the loop body.
@@ -302,36 +317,15 @@ A fully untyped signature such as `func notify(value);` keeps dynamic arity.
 Fields and methods share one namespace. Inline signatures cannot have bodies,
 default values or rest parameters.
 
-On a typed receiver, `item.method`, `item['method']` and `item[key]` when
-`key` is `"method"` preserve the same checks, even after storing the function
-in a variable. Deleting a declared field through that receiver fails. Extra
-fields remain dynamic. A weak alias can still mutate the underlying object,
-so typed accesses check the field they use.
+Declared fields reject deletion and incompatible writes, including writes through
+weak aliases, computed keys and host property APIs. A failed write preserves the
+old value. Extra fields remain dynamic and can be deleted. A dynamic call or typed
+loop binding checks the instance against its domain's declarations. Reading a field
+does not traverse the object graph or trigger unrelated getters. Create a fresh
+domain when changing field layouts during hot reload.
 
-A declared type is a contract. Known incompatible assignments, arguments and
-returns are compilation errors; dynamic values are checked when they enter the
-contract. Capturing a binding or using a native entry does not weaken it.
-`as` asserts the current value. It does not permanently type an inferred local:
-`var n = 1 as int32; n = 1.5;` is valid.
-
-Structural contracts validate declared fields, including nested shapes, at the
-boundary. Missing fields read as `null`, so a missing value-type field fails.
-A reference field may be null. Validation follows field declaration order,
-descending into a child before reading the next field. Each boundary checks
-a given object and declaration together once. For example, when two fields
-refer to the same child under the same type, both fields are read but the
-child's getters run once. A different type or a new boundary checks it again.
-
-Validation uses an explicit work stack for nested objects. Cycles terminate
-without consuming additional call frames. To bound a getter that keeps
-creating fresh objects, a check allows 65,536 dynamic field lookups. These
-include accessors, missing fields and host lookups. Direct reads of ordinary
-own data fields do not count. Exceeding the limit raises a script error.
-
-Checks do not freeze, copy, or attach permanent write rules to the object.
-After `var p = value as Point;`, both `p.x` and `p["x"]` read the current
-value once and check it against the field declaration. They leave unrelated
-fields alone. An alias or a getter on another property can change `x` at any time.
+An assertion checks the current value. It does not permanently type a weak binding.
+For example, `var n = 1 as int32; n = 1.5;` is valid.
 
 A local callback copied to another local with the same signature declaration
 keeps its checked target. Passing it to dynamic code still exposes a callable
@@ -422,7 +416,7 @@ func left(Rect rect) Number {
 }
 ```
 
-Shapes may reference themselves or other shapes cyclically. Runtime validation tracks visited object/type pairs to terminate on cycles:
+Shapes may reference themselves or other shapes cyclically. Start with a nullable link, then assign the other instance.
 
 ```as
 export type Node {
@@ -448,7 +442,8 @@ export type Right {
 }
 ```
 
-Nested shapes are validated at boundaries. Acyclic validation does not allocate a visited set; recursive shapes allocate one only for non-null values.
+For example, `var node = new Node { value: 1, next: null }; node.next = node;`
+creates a cycle. Each assignment checks just the incoming value.
 
 Only `export type` declarations are visible through the alias. Qualified
 shape references remain compile-time metadata and do not add runtime module
@@ -502,7 +497,7 @@ This path exists for three practical reasons:
 2. Packed arrays use contiguous primitive storage instead of one dynamic slot per element.
 3. Explicit `native func` calls can avoid generic property lookup and dynamic dispatch.
 
-It is therefore an optimization and a semantic boundary, not a second statically typed source language. Dynamic scripts remain valid, and unsupported local flow safely falls back to the dynamic path. To help inference, keep hot locals single-kind, cache `length`, keep packed arrays in locals, and avoid unknown callbacks in the inner loop. Function-call ABI optimization is explicit: use `native func` when a callable native ABI is required.
+It is therefore an optimization and a semantic boundary, not a second statically typed source language. Dynamic scripts remain valid, and unsupported local flow safely falls back to the dynamic path. To help inference, keep hot locals single-kind, cache an invariant `length`, keep packed arrays in locals, and avoid unknown callbacks in the inner loop. Function-call ABI optimization is explicit: use `native func` when a callable native ABI is required.
 
 ### 9. Handle host globals and compile blocks
 
@@ -522,12 +517,35 @@ against the actual exports. Registration determines whether `new` and direct
 member access are available. A declaration alone cannot grant either.
 Declarations for unregistered dynamic host objects serve as editor metadata.
 
+A host type can declare several overloads of the same method. Static and
+instance members have separate scopes. Overloads differ in parameter count,
+ordered parameter types or the rest marker. Return types, names of parameters
+and default values cannot distinguish overloads. Fields cannot share a name
+with methods in the same scope. At most one constructor is allowed.
+
+```as
+@global();
+declare type Reader {
+    static func read(Number id) String;
+    static func read(String path, Boolean cached = true) String;
+    func append(String text) void;
+    func append(Number ...values) void;
+}
+```
+
+Methods and constructors can describe trailing optional parameters with
+compatible literal defaults, followed by an optional rest parameter. Host
+defaults supply omitted arguments. The linker verifies any explicit defaults.
+The editor shows all signatures and navigates to the matching declaration
+when the argument types identify one overload. A weak call can require the
+host's dynamic adapter. Script object fields and callable types keep their
+single signatures.
+
 For a registered `Vec2` with an exported constructor, write
 `var Vec2 v = new Vec2(1, 2);`. An ordinary object literal creates a script
 object even in a typed assignment. `var Vec2 v = { x: 1, y: 2 };` fails the
 native type check. Passing the literal to a typed parameter or applying
-`as Vec2` also cannot construct a host instance. Script structural types
-continue to accept compatible object literals.
+`as Vec2` also cannot construct a host instance. Script object types use explicit initializers such as `new Point { x: 1, y: 2 }`.
 
 A global callable type such as `declare type Handler(Number n) Number;`
 defines a signature shared by modules. A global function such as
@@ -626,6 +644,8 @@ declare type Stats {
 ```
 
 `declare` is compile-time only and is only valid inside `@global()` files. A global declaration file must start with `@global();` after only comments or blank lines, cannot also use `@module`, cannot be imported or included, and is not compiled as a module. The compiler scans resolver-visible project `.as` files and loads these optional declarations before module analysis when they exist. Host-provided globals still work at runtime without an `@global()` file; the file exists to improve editor assistance and static diagnostics.
+
+A script directory can contain multiple `@global()` files. The compiler identifies them by the header, independently of the file name. For example, `global.as` can declare host variables and callbacks, and `native.global.as` can contain generated NativeType declarations. Both files contribute to the same global namespace. A type must be declared in a single file.
 
 Global declarations create compiler symbols for binding, duplicate checks, and `const` assignment checks, but do not emit module initialization code or create runtime module properties. `declare var/const` must use one simple name and cannot have an initializer or destructuring pattern. Reads and writes of declared external variables resolve through the script domain `global` unless a local variable shadows the name. Duplicate global names across `@global()` files are rejected; functions do not support overloads. For native instance members, the registered exports supply the compiler's type information.
 
@@ -743,7 +763,7 @@ typeof new HashMap();          // "HashMap"
 typeof new Path("mem://app");  // "Path"
 ```
 
-`value as Number` (and other builtin native type names) is a runtime assertion and is not a substitute for `typeof`. `value as Point` validates its structural contract; later typed reads validate the field they access. Host code should call `ScriptDatum.TypeOf` / `GetTypeName` for the same names; `ValueKind` is only the datum storage tag.
+`value as Number` (and other builtin native type names) is a runtime assertion and is not a substitute for `typeof`. `value as Point` checks for a compatible script instance or null. Host code should call `ScriptDatum.TypeOf` / `GetTypeName` for the same names; `ValueKind` is only the datum storage tag.
 
 ## Templates
 
@@ -774,8 +794,12 @@ Object values:
 - string buffer (`typeof` → `"StringBuffer"`)
 - path (`typeof` → `"Path"`)
 - packed arrays (`typeof` → `"Int8Array"`, `"UInt8Array"`, `"Int16Array"`, `"UInt16Array"`, `"Int32Array"`, `"UInt32Array"`, `"Int64Array"`, `"UInt64Array"`, `"Float32Array"`, `"Float64Array"`, `"BooleanArray"`)
-- infrastructure and script NativeTypes (`typeof` → `"type"`): `Math`, `JSON`, `TDoc`, `console`, `Conv8`, `HotPatch`, and types selected with `WithNativeTypes` / `AddNativeType` / `AddNativeTypes`
+- infrastructure and script NativeTypes (`typeof` → `"type"`): `Math`, `JSON`, `XML`, `XmlDocument`, `XmlElement`, `TDoc`, `console`, `Conv8`, `HotPatch`, and types selected with `WithNativeTypes` / `AddNativeType` / `AddNativeTypes`
 - CLR interop objects exposed by the host
+
+## XML documents
+
+`XML.parse(text)` and `XML.create(localName, namespaceUri)` return `XmlDocument`. Use `doc.root` for the root element. A missing `child` or `next` returns `null`. Names and attribute values are strings. See [the XML API](xml.md) for editing, namespaces, serialization and host limits.
 
 ## Runtime Constructors
 
@@ -786,7 +810,7 @@ Only Number, Boolean and String also support direct conversion calls. Aliases an
 spread calls follow the same rule; explicit static methods such as Date.parse
 remain ordinary calls.
 
-- `new Array(capacity?: number): array`
+- `new Array(length?: number): array` creates null slots. `Array.withCapacity(n)` reserves storage with length zero.
 - `new String(value?: any): string` — same factory as `String(value)`; always a primitive string
 - `new Boolean(value?: any): boolean`
 - `new Object(prototype?: object): object`

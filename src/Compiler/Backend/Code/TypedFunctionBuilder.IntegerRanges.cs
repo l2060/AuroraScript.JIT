@@ -474,12 +474,12 @@ namespace AuroraScript.Compiler.Backend.Code
                 ReleaseIntegerRanges(other);
             }
 
-            private void RefineIntegerCondition(Expression condition, bool truth = true, bool pure = false)
+            private void RefineCondition(Expression condition, bool truth = true, bool pure = false)
             {
                 condition = UnwrapGroups(condition);
                 if (condition is UnaryExpression unary && unary.Operator == Operator.LogicalNot)
                 {
-                    RefineIntegerCondition(unary.Expression, !truth, pure);
+                    RefineCondition(unary.Expression, !truth, pure);
                     return;
                 }
                 if (condition is GetElementExpression element && IsRangeCondition(element) &&
@@ -492,11 +492,16 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (binary.Operator == (truth ? Operator.LogicalAnd : Operator.LogicalOr))
                 {
                     if (!pure && !IsRangeCondition(binary)) return;
-                    RefineIntegerCondition(binary.Left, truth, pure: true);
-                    RefineIntegerCondition(binary.Right, truth, pure: true);
+                    RefineCondition(binary.Left, truth, pure: true);
+                    RefineCondition(binary.Right, truth, pure: true);
                     return;
                 }
                 if (!FlowValueTypeFacts.IsComparison(binary.Operator)) return;
+                if (binary.Operator == (truth ? Operator.NotEqual : Operator.Equal))
+                {
+                    if (UnwrapGroups(binary.Right) is LiteralExpression { Token: NullToken }) MarkNonNull(binary.Left);
+                    if (UnwrapGroups(binary.Left) is LiteralExpression { Token: NullToken }) MarkNonNull(binary.Right);
+                }
                 RefineStringIndexBound(binary, truth);
                 // Only numeric operands have recorded ranges. Both must still
                 // describe the same values at the branch.

@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Backend.Code;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -77,24 +78,14 @@ public static class HoverMarkup
         "module",
         "import",
         "from",
+        "as",
+        "context",
         "return",
         "this",
         "true",
         "false",
         "null",
         "undefined"
-    };
-
-    private static readonly HashSet<string> TypeNames = new(StringComparer.Ordinal)
-    {
-        "void",
-        "Object",
-        "Number",
-        "String",
-        "Boolean",
-        "Null",
-        "Array",
-        "Function"
     };
 
     public static IReadOnlyList<HoverLine> Parse(string markdown)
@@ -172,7 +163,7 @@ public static class HoverMarkup
     private static IReadOnlyList<HoverRun> ClassifyCode(string line)
     {
         var runs = new List<HoverRun>();
-        var previousWord = string.Empty;
+        var previous = string.Empty;
         var i = 0;
         while (i < line.Length)
         {
@@ -236,8 +227,8 @@ public static class HoverMarkup
                 }
 
                 var word = line.Substring(start, i - start);
-                runs.Add(new HoverRun(ClassifyWord(word, previousWord, PeekSignificant(line, i)), word));
-                previousWord = word;
+                runs.Add(new HoverRun(ClassifyWord(word, previous, PeekSignificant(line, i)), word));
+                previous = word;
                 continue;
             }
 
@@ -248,28 +239,27 @@ public static class HoverMarkup
                 continue;
             }
 
-            runs.Add(new HoverRun(IsOperator(current) ? HoverRunKind.Operator : HoverRunKind.Punctuation, current.ToString()));
+            previous = current.ToString();
+            runs.Add(new HoverRun(IsOperator(current) ? HoverRunKind.Operator : HoverRunKind.Punctuation, previous));
             i++;
         }
 
         return runs;
     }
 
-    private static HoverRunKind ClassifyWord(string word, string previousWord, char next)
+    private static HoverRunKind ClassifyWord(string word, string previous, char next)
     {
         if (Keywords.Contains(word))
         {
             return HoverRunKind.Keyword;
         }
 
-        if (string.Equals(previousWord, "func", StringComparison.Ordinal))
+        if (previous == "func")
         {
             return HoverRunKind.Function;
         }
 
-        if (string.Equals(previousWord, "type", StringComparison.Ordinal) ||
-            string.Equals(previousWord, "class", StringComparison.Ordinal) ||
-            string.Equals(previousWord, "new", StringComparison.Ordinal))
+        if (previous is "type" or "class" or "new" or "as")
         {
             return HoverRunKind.Type;
         }
@@ -279,7 +269,10 @@ public static class HoverMarkup
             return HoverRunKind.Function;
         }
 
-        if (TypeNames.Contains(word) || char.IsUpper(word[0]))
+        // User types can start with a lowercase letter. In signatures the type
+        // precedes the field/parameter name or follows the closing parenthesis.
+        if (word == "void" || FlowValueTypeFacts.IsCheckedTypeName(word) || char.IsUpper(word[0]) ||
+            previous == ")" || (IsIdentifierStart(next) && previous is "" or "(" or "," or "." or "var" or "const" or "static"))
         {
             return HoverRunKind.Type;
         }

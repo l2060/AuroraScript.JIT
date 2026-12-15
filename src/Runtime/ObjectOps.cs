@@ -76,15 +76,14 @@ namespace AuroraScript.Runtime
         // Compare and access the same key even when converting it invokes user code.
         // Numeric indices must retain their native indexer semantics.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum NormalizeFieldIndex(ScriptDatum index, out string name)
+        public static ScriptDatum NormalizeFieldIndex(ScriptDatum index)
         {
             if (index.Kind is ValueKind.Int64 or ValueKind.UInt64 ||
                 index.Kind == ValueKind.Number && double.IsFinite(index.Number))
             {
-                name = null;
                 return index;
             }
-            name = ScriptDatum.ToString(index);
+            var name = ScriptDatum.ToString(index);
             return index.Kind is ValueKind.String or ValueKind.Boolean ? index : ScriptDatum.FromString(name);
         }
 

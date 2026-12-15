@@ -1,5 +1,6 @@
 ﻿using AuroraScript.Core;
 using AuroraScript.Hosting;
+using AuroraScript.Runtime.Builtin;
 using AuroraScript.Runtime.Interop;
 using AuroraScript.Runtime.Serialization;
 using AuroraScript.Runtime.Types;
@@ -61,6 +62,8 @@ namespace AuroraScript
     /// </summary>
     public record EngineOptions
     {
+        internal Compiler.Backend.Emission.IEmissionObserver EmissionObserver { get; init; }
+
         private RuntimeOptions _runtime = RuntimeOptions.Default;
         private CompilerOptions _compiler = CompilerOptions.Default;
         private OptimizationOptions _optimization = OptimizationOptions.Default;
@@ -226,6 +229,20 @@ namespace AuroraScript
         /// </summary>
         public ScriptJsonSerializer JsonSerializer { get; init; } = ScriptJsonSerializer.Default;
 
+        private XmlDocumentLimits _xmlLimits = XmlDocumentLimits.Default;
+
+        /// <summary>Resource limits applied to XML documents.</summary>
+        public XmlDocumentLimits XmlLimits
+        {
+            get => _xmlLimits;
+            init
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                value.Validate();
+                _xmlLimits = value;
+            }
+        }
+
         /// <summary>
         /// Gets the standard date and time format string used within the engine.
         /// </summary>
@@ -263,6 +280,7 @@ namespace AuroraScript
 
             HotReload = options.EnableHotReload;
             _jsonSerializer = options.JsonSerializer;
+            XmlLimits = options.XmlLimits;
             _dateTimeFormat = options.DateTimeFormat;
             _consoleStdOut = options.ConsoleStdOut;
             _consoleErrorOut = options.ConsoleErrorOut;
@@ -273,6 +291,9 @@ namespace AuroraScript
         /// Gets or sets whether runtime hot reload and dynamic patching are enabled.
         /// </summary>
         public bool HotReload { get; set; }
+
+        /// <summary>Resource limits applied to XML documents.</summary>
+        public XmlDocumentLimits XmlLimits { get; set; }
 
         /// <summary>
         /// Gets or sets the JSON serializer used for script data serialization.
@@ -389,6 +410,7 @@ namespace AuroraScript
             {
                 EnableHotReload = HotReload,
                 JsonSerializer = JsonSerializer,
+                XmlLimits = XmlLimits,
                 DateTimeFormat = DateTimeFormat,
                 ConsoleStdOut = ConsoleStdOut,
                 ConsoleErrorOut = ConsoleErrorOut,
@@ -458,7 +480,7 @@ namespace AuroraScript
         /// Call this when exporting editor declarations, outside script execution.
         /// </summary>
         public string GenerateNativeDeclarations() =>
-            new Compiler.Backend.HostExportCatalog(NativeTypes).GenerateDeclarations(NativeRegistrations);
+            new Compiler.Backend.HostExportCatalog(_nativeTypes).DescribeNativeApi(_nativeTypes).Declarations();
 
         internal static NativeTypeSnapshot CreateNativeTypeSnapshot(IReadOnlyList<Type> value)
         {

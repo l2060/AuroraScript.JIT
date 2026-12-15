@@ -14,11 +14,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<Expression> _guardedRoots = new(ReferenceEqualityComparer.Instance);
 
-        private bool TryEmitSavedOperand(Expression expression, out StackValueKind kind)
+        private bool TryEmitSavedOperand(Expression expression, out StackValueKind kind, StackValueKind preferred = StackValueKind.Any)
         {
             kind = default;
             if (expression == null || !_savedOperands.TryGetValue(expression, out var saved)) return false;
-            if (saved.Kind == StackValueKind.Datum)
+            if (saved.Kind == StackValueKind.Datum && preferred != StackValueKind.Datum)
             {
                 var type = _code.GetExpressionType(expression);
                 if (FlowValueTypeFacts.IsNumeric(type) || type == FlowValueType.Boolean)
@@ -113,7 +113,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 foreach (var operand in operands)
                 {
                     _savedOperands.TryGetValue(operand, out var previous);
-                    var operandKind = EmitExpression(operand, materializeVoid: true);
+                    var operandKind = EmitExpression(operand);
                     // Preserve proven scalar storage across both branches. Only
                     // operands needing a runtime guard require a datum tag.
                     if (guards.ContainsKey(operand) || operandKind is not (StackValueKind.Int32 or StackValueKind.UInt32 or
@@ -145,12 +145,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                 else if (expression is UnaryExpression unary && guards.ContainsKey(unary.Expression))
                     guards[expression] = prediction.GetExpressionType(expression, original.GetExpressionType(expression));
                 _code = guardedCode;
-                var fastKind = EmitExpression(expression, materializeVoid: true);
+                var fastKind = EmitExpression(expression, StackValueKind.Datum);
                 ConvertToDatum(fastKind);
                 _il.Emit(OpCodes.Br, done);
                 _il.MarkLabel(fallback);
                 _code = original;
-                var slowKind = EmitExpression(expression, materializeVoid: true);
+                var slowKind = EmitExpression(expression, StackValueKind.Datum);
                 ConvertToDatum(slowKind);
                 _il.MarkLabel(done);
                 kind = StackValueKind.Datum;

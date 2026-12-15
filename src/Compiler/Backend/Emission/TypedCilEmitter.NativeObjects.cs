@@ -24,7 +24,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitNativeIndexRead(Expression receiver, Expression index, HostNativeObjectDescriptor owner)
         {
-            if (owner.ClrType == typeof(ScriptArray))
+            if (owner.ClrType == typeof(ScriptArray) || _code.Expressions.IsNonNull(receiver))
             {
                 EmitNativeReceiver(receiver, owner);
                 EmitInt32Value(index);
@@ -72,7 +72,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var value = DeclareLocal(typeof(Runtime.ScriptDatum));
             EmitDatum(expression.Value);
             _il.Emit(OpCodes.Stloc, value);
-            EmitNativeIndexStore(owner, receiver, index, value);
+            EmitNativeIndexStore(owner, receiver, index, value, _code.Expressions.IsNonNull(expression.Object));
             _il.Emit(OpCodes.Ldloc, value);
             return StackValueKind.Datum;
         }
@@ -136,10 +136,11 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private void EmitNativeIndexStore(HostNativeObjectDescriptor owner,
-            LocalBuilder receiver, LocalBuilder index, LocalBuilder value)
+            LocalBuilder receiver, LocalBuilder index, LocalBuilder value, bool nonNull)
         {
-            EmitNativeIndexCheck(receiver, index, write: true);
+            if (!nonNull) EmitNativeIndexCheck(receiver, index, write: true);
             _il.Emit(OpCodes.Ldloc, receiver);
+            if (nonNull && receiver.LocalType != typeof(ScriptArray)) EmitWritableCheck();
             _il.Emit(OpCodes.Ldloc, index);
             _il.Emit(OpCodes.Ldloc, value);
             _il.Emit(OpCodes.Callvirt, owner.IndexSetter);
@@ -149,7 +150,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             GetElementExpression element, Operator op, HostNativeObjectDescriptor owner)
         {
             EmitNativeIndexTarget(element.Object, element.Index, owner, out var receiver, out var index);
-            EmitNativeIndexCheck(receiver, index, write: false);
+            if (!_code.Expressions.IsNonNull(element.Object)) EmitNativeIndexCheck(receiver, index, write: false);
             _il.Emit(OpCodes.Ldloc, receiver);
             _il.Emit(OpCodes.Ldloc, index);
             _il.Emit(OpCodes.Callvirt, owner.IndexGetter);
@@ -157,7 +158,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Call, GetDynamicBinary(op));
             var value = DeclareLocal(typeof(Runtime.ScriptDatum));
             _il.Emit(OpCodes.Stloc, value);
-            EmitNativeIndexStore(owner, receiver, index, value);
+            EmitNativeIndexStore(owner, receiver, index, value, nonNull: true);
             _il.Emit(OpCodes.Ldloc, value);
             return StackValueKind.Datum;
         }
@@ -248,7 +249,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (expression is NameExpression name && !_savedOperands.ContainsKey(expression))
             {
                 var binding = _code.GetName(name);
-                if (binding.IsLocal &&
+                if (binding.IsLocal && GetLocalStackKind(binding.Local) == StackValueKind.Object &&
                     ReferenceEquals(
                         _code.GetLocalNativeObjectType(binding.Local),
                         descriptor))
@@ -265,7 +266,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             Expression expression,
             HostNativeObjectDescriptor descriptor)
         {
-            var kind = EmitExpression(expression);
+            var kind = EmitExpression(expression, StackValueKind.Object);
             if (kind == StackValueKind.Object &&
                 ReferenceEquals(_code.GetNativeObjectType(expression), descriptor))
             {
@@ -276,8 +277,19 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         // Keep the typed receiver on the stack for ldfld/stfld/callvirt.
-        private void CheckNativeMember(string name, bool write = false)
+        private void EmitWritableCheck()
         {
+            _il.Emit(OpCodes.Dup);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.EnsureWritable);
+        }
+
+        private void CheckNativeMember(Expression receiver, string name, bool write = false)
+        {
+            if (_code.Expressions.IsNonNull(receiver))
+            {
+                if (write) EmitWritableCheck();
+                return;
+            }
             _il.Emit(OpCodes.Dup);
             _il.Emit(OpCodes.Ldstr, name);
             _il.Emit(OpCodes.Call, write ? TypedRuntimeMetadata.CheckNativeWrite : TypedRuntimeMetadata.CheckNativeReceiver);
@@ -289,7 +301,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             HostNativeFieldDescriptor field)
         {
             EmitNativeReceiver(receiver, owner);
-            CheckNativeMember(field.MemberName);
+            CheckNativeMember(receiver, field.MemberName);
             _il.Emit(OpCodes.Ldfld, field.Field);
             return GetNativeStackKind(field.Kind);
         }
@@ -300,7 +312,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             HostNativeMethodDescriptor getter)
         {
             EmitNativeReceiver(receiver, owner);
-            CheckNativeMember(getter.MemberName);
+            CheckNativeMember(receiver, getter.MemberName);
             if (getter.TakesContext)
             {
                 _il.Emit(OpCodes.Ldarg_0);
@@ -330,7 +342,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, value);
 
             _il.Emit(OpCodes.Ldloc, receiver);
-            CheckNativeMember(setter.MemberName, write: true);
+            CheckNativeMember(expression.Object, setter.MemberName, write: true);
             if (setter.TakesContext)
             {
                 _il.Emit(OpCodes.Ldarg_0);
@@ -375,7 +387,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, valueLocal);
 
             _il.Emit(OpCodes.Ldloc, receiverLocal);
-            CheckNativeMember(field.MemberName, write: true);
+            CheckNativeMember(expression.Object, field.MemberName, write: true);
             _il.Emit(OpCodes.Ldloc, valueLocal);
             _il.Emit(OpCodes.Stfld, field.Field);
             _il.Emit(OpCodes.Ldloc, valueLocal);
@@ -409,7 +421,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             var result = DeclareLocal(field.Field.FieldType);
             _il.Emit(OpCodes.Ldloc, receiver);
-            CheckNativeMember(field.MemberName);
+            CheckNativeMember(property.Object, field.MemberName);
             _il.Emit(OpCodes.Ldfld, field.Field);
             if (field.Kind == AuroraExportValueKind.Number)
             {
@@ -433,7 +445,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, result);
 
             _il.Emit(OpCodes.Ldloc, receiver);
-            CheckNativeMember(field.MemberName, write: true);
+            EmitWritableCheck();
             _il.Emit(OpCodes.Ldloc, result);
             _il.Emit(OpCodes.Stfld, field.Field);
             _il.Emit(OpCodes.Ldloc, result);
@@ -459,7 +471,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             var previous = DeclareLocal(field.Field.FieldType);
             _il.Emit(OpCodes.Ldloc, receiver);
-            CheckNativeMember(field.MemberName);
+            CheckNativeMember(property.Object, field.MemberName);
             _il.Emit(OpCodes.Ldfld, field.Field);
             _il.Emit(OpCodes.Stloc, previous);
 
@@ -477,7 +489,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, current);
 
             _il.Emit(OpCodes.Ldloc, receiver);
-            CheckNativeMember(field.MemberName, write: true);
+            EmitWritableCheck();
             _il.Emit(OpCodes.Ldloc, current);
             _il.Emit(OpCodes.Stfld, field.Field);
 
@@ -497,16 +509,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitNativeReceiver(receiver, owner);
             // Arguments can have side effects even if the receiver is null.
             LocalBuilder saved = null;
-            if (receiver is not NewExpression)
+            if (call.Arguments.Count == 0)
+                CheckNativeMember(receiver, method.MemberName);
+            else if (!_code.Expressions.IsNonNull(receiver))
             {
-                if (call.Arguments.Count == 0)
-                    CheckNativeMember(method.MemberName);
-                else
-                {
-                    saved = DeclareLocal(owner.ClrType);
-                    _il.Emit(OpCodes.Dup);
-                    _il.Emit(OpCodes.Stloc, saved);
-                }
+                saved = DeclareLocal(owner.ClrType);
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Stloc, saved);
             }
             if (method.TakesContext)
             {

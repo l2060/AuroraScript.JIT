@@ -128,7 +128,7 @@ export native func createAStar(Map map, Float64Array costs) AStar {
 		}
 	}
 
-	return {
+	return new AStar {
 		width: width,
 		height: height,
 		size: size,
@@ -401,7 +401,7 @@ export func findPath(AStar astar, int32 startX, int32 startY, int32 goalX, int32
 		const int32 index = indexes[i];
 		const x = index % width;
 		const y = (int32)(index / width);
-		const Point point = { x: x, y: y };
+		const Point point = new Point { x: x, y: y };
 		result.push(point);
 	}
 
@@ -449,11 +449,12 @@ export func makeMap(int32 w, int32 h, Number rate, int32 rngSeed) Map {
 		}
 	}
 
-	return { width: w, height: h, data: data };
+	return new Map { width: w, height: h, data: data };
 }
 
 func loadExample() AStar {
-	const Map map = TDoc.parse(fs.readText('map.tdoc'));
+	const input = TDoc.parse(fs.readText('map.tdoc'));
+	const map = new Map { width: input.width, height: input.height, data: input.data };
 	console.log("map loaded", map.width, map.height, "cells", map.data.length);
 	console.time("create astar");
 	const finder = createAStar(map, null);

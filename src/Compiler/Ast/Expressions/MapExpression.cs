@@ -11,6 +11,9 @@ namespace AuroraScript.Compiler.Ast.Expressions
         {
         }
 
+        // Only new T { ... } introduces a script type identity.
+        internal TypeReference ConstructedType { get; set; }
+
         public IReadOnlyList<Expression> Entries => _entries ?? (IReadOnlyList<Expression>)Array.Empty<Expression>();
 
         public void AddEntry(Expression expression)

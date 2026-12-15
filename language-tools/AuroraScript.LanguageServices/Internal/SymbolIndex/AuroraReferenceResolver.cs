@@ -179,7 +179,7 @@ internal static class AuroraReferenceResolver
     private static bool TryResolveImportedMember(
         AuroraWorkspaceIndex index,
         AuroraModuleIndex module,
-        GetPropertyExpression propertyAccess,
+        PropertyAccessExpression propertyAccess,
         out AuroraSymbolInfo symbol)
     {
         symbol = null!;
@@ -363,7 +363,7 @@ internal static class AuroraReferenceResolver
                     Visit(getElement.Index);
                     return;
                 case SetPropertyExpression setProperty:
-                    VisitSetProperty(setProperty);
+                    VisitProperty(setProperty);
                     Visit(setProperty.Value);
                     return;
                 case SetElementExpression setElement:
@@ -452,26 +452,7 @@ internal static class AuroraReferenceResolver
             }
         }
 
-        private void VisitProperty(GetPropertyExpression property)
-        {
-            if (property.Object is NameExpression alias &&
-                property.Property is NameExpression member &&
-                member.Identifier.Value == _target.Symbol.Name &&
-                _module.ImportsByAlias.TryGetValue(alias.Identifier.Value, out var import))
-            {
-                var importedModule = _index.TryGetModule(import.TargetPath);
-                if (importedModule != null &&
-                    importedModule.Exports.TryGetValue(member.Identifier.Value, out var importedSymbol) &&
-                    SameSymbol(importedSymbol, _target.Symbol))
-                {
-                    _references.Add(new ReferenceLocation(_module.Path, TextRange.FromSourceSpan(member.Identifier.Range)));
-                }
-            }
-
-            Visit(property.Object);
-        }
-
-        private void VisitSetProperty(SetPropertyExpression property)
+        private void VisitProperty(PropertyAccessExpression property)
         {
             if (property.Object is NameExpression alias &&
                 property.Property is NameExpression member &&

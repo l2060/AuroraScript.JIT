@@ -107,18 +107,9 @@ public sealed class TypeCheckTests
 
         foreach (var type in Enum.GetValues<CheckedType>())
         {
-            // Scalar integer assertions validate and return the CLR value in
-            // one step instead of handing the datum back.
-            Assert.Contains(
-                type switch
-                {
-                    CheckedType.Int32 => nameof(TypeCheckOps.CheckInt32Value),
-                    CheckedType.UInt32 => nameof(TypeCheckOps.CheckUInt32Value),
-                    CheckedType.Int64 => nameof(TypeCheckOps.CheckInt64Value),
-                    CheckedType.UInt64 => nameof(TypeCheckOps.CheckUInt64Value),
-                    _ => "Check" + type
-                },
-                calls);
+            // An array literal stores datums. The checker must keep that
+            // representation, including the canonical signed/unsigned tags.
+            Assert.Contains("Check" + type, calls);
         }
         Assert.DoesNotContain(nameof(TypeCheckOps.Check), calls);
     }
@@ -262,7 +253,8 @@ public sealed class TypeCheckTests
                 Number x;
                 Number y;
             }
-            var topLevel = { x: 2, y: 3 } as Point;
+            var topLevel = new Point { x: 2, y: 3 };
+            export func make(x,y) { return new Point {x,y}; }
             export func add(Point p) Number {
                 return p.x + p.y;
             }
@@ -279,10 +271,10 @@ public sealed class TypeCheckTests
                 return p.x + p.y;
             }
             export func fromLiteral() Number {
-                return sumPoint({ x: 2, y: 3 });
+                return sumPoint(new Point { x: 2, y: 3 });
             }
             export func assignLiteral(Point p) Number {
-                p = { x: 4, y: 5 };
+                p = new Point { x: 4, y: 5 };
                 return p.x + p.y;
             }
             export func bothBranches(flag, Point a, Point b) Number {
@@ -298,29 +290,29 @@ public sealed class TypeCheckTests
                 return p.x + p.y;
             }
             export func origin() Point {
-                return { x: 1, y: 2 };
+                return new Point { x: 1, y: 2 };
             }
             export func originSum() Number {
                 var p = origin();
                 return p.x + p.y;
             }
             export func valid() Point {
-                return { x: 1, y: 2 };
+                return new Point { x: 1, y: 2 };
             }
             export func topLevelValue() {
                 return topLevel;
             }
             export func acceptWrongShape() {
-                return add({ x: "wrong" });
+                var raw = { x: "wrong" }; return add(raw as Point);
             }
             export func acceptMissingFields() {
-                return add({});
+                var raw = {}; return add(raw as Point);
             }
             export func nonObject(value = 1) {
                 return value as Point;
             }
             export func dynamic(value) Point {
-                return value;
+                return value as Point;
             }
             """,
             mode);
@@ -336,22 +328,22 @@ public sealed class TypeCheckTests
                 domain,
                 "add",
                 arguments: [
-                    ScriptDatum.FromObject(CreatePoint(2, 3))]));
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(2), ScriptDatum.FromNumber(3)])]));
         ScriptAssert.Equal(
             9,
             TestWorkspace.Execute(domain, "grant", arguments: [
-                ScriptDatum.FromObject(CreatePoint(4, 5))]));
+                TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(4), ScriptDatum.FromNumber(5)])]));
         ScriptAssert.Equal(
             11,
             TestWorkspace.Execute(domain, "assignGrant", arguments: [
-                ScriptDatum.FromObject(CreatePoint(6, 5))]));
+                TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(6), ScriptDatum.FromNumber(5)])]));
         ScriptAssert.Equal(5, TestWorkspace.Execute(domain, "fromLiteral"));
         ScriptAssert.Equal(
             9,
             TestWorkspace.Execute(
                 domain,
                 "assignLiteral",
-                arguments: [ScriptDatum.FromObject(CreatePoint(0, 0))]));
+                arguments: [TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(0), ScriptDatum.FromNumber(0)])]));
         ScriptAssert.Equal(
             10,
             TestWorkspace.Execute(
@@ -359,8 +351,8 @@ public sealed class TypeCheckTests
                 "bothBranches",
                 arguments: [
                     ScriptDatum.True,
-                    ScriptDatum.FromObject(CreatePoint(4, 6)),
-                    ScriptDatum.FromObject(CreatePoint(1, 2))]));
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(4), ScriptDatum.FromNumber(6)]),
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(1), ScriptDatum.FromNumber(2)])]));
         ScriptAssert.Equal(
             3,
             TestWorkspace.Execute(
@@ -368,8 +360,8 @@ public sealed class TypeCheckTests
                 "bothBranches",
                 arguments: [
                     ScriptDatum.False,
-                    ScriptDatum.FromObject(CreatePoint(4, 6)),
-                    ScriptDatum.FromObject(CreatePoint(1, 2))]));
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(4), ScriptDatum.FromNumber(6)]),
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(1), ScriptDatum.FromNumber(2)])]));
         ScriptAssert.Equal(
             5,
             TestWorkspace.Execute(
@@ -377,22 +369,14 @@ public sealed class TypeCheckTests
                 "mixedBranches",
                 arguments: [
                     ScriptDatum.True,
-                    ScriptDatum.FromObject(CreatePoint(2, 3)),
-                    ScriptDatum.FromObject(CreatePoint(8, 1))]));
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(2), ScriptDatum.FromNumber(3)]),
+                    TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(8), ScriptDatum.FromNumber(1)])]));
         ScriptAssert.Equal(3, TestWorkspace.Execute(domain, "originSum"));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "nonObject"));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "dynamic", arguments: [ScriptDatum.FromNumber(1)]));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "acceptWrongShape"));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "acceptMissingFields"));
     }
-    private static ScriptObject CreatePoint(double x, double y)
-    {
-        var point = new ScriptObject();
-        point.Define("x", ScriptDatum.FromNumber(x));
-        point.Define("y", ScriptDatum.FromNumber(y));
-        return point;
-    }
-
     [Theory]
     [InlineData(CompilationMode.Dynamic)]
 #if NET9_0_OR_GREATER
@@ -426,8 +410,9 @@ public sealed class TypeCheckTests
                 var p = value as models.Point;
                 return add(p);
             }
+            export func make(x,y) { return new models.Point {x,y}; }
             export func create() models.Point {
-                return { x: 4, y: 5 };
+                return new models.Point { x: 4, y: 5 };
             }
             """);
 
@@ -444,7 +429,7 @@ public sealed class TypeCheckTests
             TestWorkspace.Execute(
                 domain,
                 "run",
-                arguments: [ScriptDatum.FromObject(CreatePoint(3, 4))]));
+                arguments: [TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(3), ScriptDatum.FromNumber(4)])]));
         Assert.Equal(ValueKind.Object, TestWorkspace.Execute(domain, "create").Kind);
     }
 
@@ -536,6 +521,7 @@ public sealed class TypeCheckTests
             """
             @module(TEST);
             import models from './models';
+            export func make(x,y) { return new models.Point {x,y}; }
             export func run(models.Point p) Number {
                 return models.add(p) + models.originX;
             }
@@ -549,7 +535,7 @@ public sealed class TypeCheckTests
             TestWorkspace.Execute(
                 domain,
                 "run",
-                arguments: [ScriptDatum.FromObject(CreatePoint(2, 3))]));
+                arguments: [TestWorkspace.Execute(domain, "make", arguments: [ScriptDatum.FromNumber(2), ScriptDatum.FromNumber(3)])]));
     }
 
 #if NET9_0_OR_GREATER
@@ -568,7 +554,7 @@ public sealed class TypeCheckTests
                 return p.x + p.y;
             }
             export func run() Number {
-                return sumPoint({ x: 2, y: 3 });
+                return sumPoint(new Point { x: 2, y: 3 });
             }
             """,
             CompilationMode.Persistence);
@@ -612,12 +598,13 @@ public sealed class TypeCheckTests
                 Number width;
                 Number height;
             }
+            export func make() { return new Rect {origin:new Point {x:3,y:9},width:5,height:2}; }
             export func area(Rect rect) Number {
                 return rect.origin.x * rect.width;
             }
             export func fromLiteral() Number {
-                return area({
-                    origin: { x: 2, y: 0 },
+                return area(new Rect {
+                    origin: new Point { x: 2, y: 0 },
                     width: 4,
                     height: 1
                 });
@@ -625,10 +612,7 @@ public sealed class TypeCheckTests
             """,
             mode);
 
-        var rect = new ScriptObject();
-        rect.Define("origin", ScriptDatum.FromObject(CreatePoint(3, 9)));
-        rect.Define("width", ScriptDatum.FromNumber(5));
-        rect.Define("height", ScriptDatum.FromNumber(2));
+        var rect = TestWorkspace.Execute(domain, "make").Object;
         ScriptAssert.Equal(
             15,
             TestWorkspace.Execute(
@@ -665,6 +649,7 @@ public sealed class TypeCheckTests
                 models.Point origin;
                 Number width;
             }
+            export func make() { return new Rect {origin:new models.Point {x:1,y:2},width:6}; }
             export func left(Rect rect) Number {
                 return rect.origin.x + rect.width;
             }
@@ -677,9 +662,7 @@ public sealed class TypeCheckTests
                 : null);
         await engine.BuildAsync(["main.as"]);
         var domain = engine.CreateDomain();
-        var rect = new ScriptObject();
-        rect.Define("origin", ScriptDatum.FromObject(CreatePoint(1, 2)));
-        rect.Define("width", ScriptDatum.FromNumber(6));
+        var rect = TestWorkspace.Execute(domain, "make").Object;
         ScriptAssert.Equal(
             7,
             TestWorkspace.Execute(
@@ -704,6 +687,7 @@ public sealed class TypeCheckTests
                 Number value;
                 Node next;
             }
+            export func make() { return new Node {value:1,next:new Node {value:2,next:null}}; }
             export func head(Node node) Number {
                 return node.value;
             }
@@ -717,13 +701,7 @@ public sealed class TypeCheckTests
             """,
             mode);
 
-        var tail = new ScriptObject();
-        tail.Define("value", ScriptDatum.FromNumber(2));
-        tail.Define("next", ScriptDatum.Null);
-        var head = new ScriptObject();
-        head.Define("value", ScriptDatum.FromNumber(1));
-        head.Define("next", ScriptDatum.FromObject(tail));
-
+        var head = TestWorkspace.Execute(domain, "make").Object;
         ScriptAssert.Equal(
             1,
             TestWorkspace.Execute(
@@ -766,19 +744,14 @@ public sealed class TypeCheckTests
                 Number value;
                 Left other;
             }
+            export func make() { return new Left {value:1,other:new Right {value:20,other:null}}; }
             export func leftScore(Left value) Number {
                 return value.value + value.other.value;
             }
             """,
             mode);
 
-        var right = new ScriptObject();
-        right.Define("value", ScriptDatum.FromNumber(20));
-        right.Define("other", ScriptDatum.Null);
-        var left = new ScriptObject();
-        left.Define("value", ScriptDatum.FromNumber(1));
-        left.Define("other", ScriptDatum.FromObject(right));
-
+        var left = TestWorkspace.Execute(domain, "make").Object;
         ScriptAssert.Equal(
             21,
             TestWorkspace.Execute(

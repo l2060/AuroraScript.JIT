@@ -10,84 +10,67 @@ namespace AuroraScript.Runtime
     /// </summary>
     public static class PackedArrayBoundaryOps
     {
-        private static readonly ConditionalWeakTable<Array, ScriptPackedArray> s_wrappers = new();
+        // CLR signed and unsigned views may share an array identity. Keep
+        // one wrapper per element contract without retaining dead storage.
+        private static class Cache<T>
+        {
+            internal static readonly ConditionalWeakTable<T[], ScriptPackedArray> Wrappers = new();
+        }
 
         /// <summary>Converts a nullable datum to signed 32-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int[] ToInt32Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToInt32Storage((ScriptInt32Array)value.Object);
+            ToInt32Storage(ToInt32Array(value));
 
         /// <summary>Converts a nullable datum to signed 8-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static sbyte[] ToInt8Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToInt8Storage((ScriptInt8Array)value.Object);
+            ToInt8Storage(ToInt8Array(value));
 
         /// <summary>Converts a nullable datum to single-precision storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float[] ToFloat32Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToFloat32Storage((ScriptFloat32Array)value.Object);
+            ToFloat32Storage(ToFloat32Array(value));
 
         /// <summary>Converts a nullable datum to double-precision storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double[] ToFloat64Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToFloat64Storage((ScriptFloat64Array)value.Object);
+            ToFloat64Storage(ToFloat64Array(value));
 
         /// <summary>Converts a nullable datum to Boolean storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool[] ToBooleanStorage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToBooleanStorage((ScriptBooleanArray)value.Object);
+            ToBooleanStorage(ToBooleanArray(value));
 
         /// <summary>Converts a nullable datum to unsigned 8-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static byte[] ToUInt8Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToUInt8Storage((ScriptUInt8Array)value.Object);
+            ToUInt8Storage(ToUInt8Array(value));
 
         /// <summary>Converts a nullable datum to signed 16-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static short[] ToInt16Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToInt16Storage((ScriptInt16Array)value.Object);
+            ToInt16Storage(ToInt16Array(value));
 
         /// <summary>Converts a nullable datum to unsigned 16-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ushort[] ToUInt16Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToUInt16Storage((ScriptUInt16Array)value.Object);
+            ToUInt16Storage(ToUInt16Array(value));
 
         /// <summary>Converts a nullable datum to unsigned 32-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static uint[] ToUInt32Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToUInt32Storage((ScriptUInt32Array)value.Object);
+            ToUInt32Storage(ToUInt32Array(value));
 
         /// <summary>Converts a nullable datum to signed 64-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long[] ToInt64Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToInt64Storage((ScriptInt64Array)value.Object);
+            ToInt64Storage(ToInt64Array(value));
 
         /// <summary>Converts a nullable datum to unsigned 64-bit storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ulong[] ToUInt64Storage(ScriptDatum value) =>
-            value.Kind == ValueKind.Null
-                ? null
-                : ToUInt64Storage((ScriptUInt64Array)value.Object);
+            ToUInt64Storage(ToUInt64Array(value));
 
         /// <summary>Converts a nullable datum to an Int32Array wrapper.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -384,47 +367,20 @@ namespace AuroraScript.Runtime
             ScriptPackedArray wrapper,
             TStorage[] storage)
         {
-            if (storage != null &&
-                !s_wrappers.TryGetValue(storage, out _))
-            {
-                RememberSlow(wrapper, storage);
-            }
+            if (storage != null && !Cache<TStorage>.Wrappers.TryGetValue(storage, out _))
+                Cache<TStorage>.Wrappers.TryAdd(storage, wrapper);
             return storage;
         }
 
-        // Keep captures out of the null/cache-hit paths, including their IL prologues.
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void RememberSlow(ScriptPackedArray wrapper, Array storage)
-        {
-            s_wrappers.GetValue(storage, _ => wrapper);
-        }
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static ScriptDatum Box<TStorage, TWrapper>(
-            TStorage[] storage,
-            Func<TStorage[], TWrapper> factory)
-            where TWrapper : ScriptPackedArray
+        private static ScriptDatum Box<TStorage>(TStorage[] storage,
+            ConditionalWeakTable<TStorage[], ScriptPackedArray>.CreateValueCallback factory)
         {
-            if (storage == null)
-            {
-                return ScriptDatum.Null;
-            }
-            if (s_wrappers.TryGetValue(storage, out var existing))
-            {
-                return ScriptDatum.FromObject(existing);
-            }
-            return BoxSlow(storage, factory);
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static ScriptDatum BoxSlow<TStorage, TWrapper>(
-            TStorage[] storage,
-            Func<TStorage[], TWrapper> factory)
-            where TWrapper : ScriptPackedArray
-        {
-            var created = factory(storage);
-            var wrapper = s_wrappers.GetValue(storage, _ => created);
-            return ScriptDatum.FromObject(wrapper);
+            if (storage == null) return ScriptDatum.Null;
+            var wrappers = Cache<TStorage>.Wrappers;
+            if (!wrappers.TryGetValue(storage, out var wrapper))
+                wrapper = wrappers.GetValue(storage, factory);
+            return ScriptDatum.FromPackedArray(wrapper);
         }
     }
 }

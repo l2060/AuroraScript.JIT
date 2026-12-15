@@ -15,7 +15,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void EmitCallTarget(Expression target, FunctionTypeDeclaration contract)
         {
             EmitCallTargetValue(target, contract);
-            // Only structural checks can run user getters. Keep scalar calls free of view lookup.
+            // Skip the matching view when this call already checks script object arguments.
             if (contract == null) return;
             var plan = _session.GetCallable(contract);
             if (!plan.HasStructuralChecks) return;
@@ -35,13 +35,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         ConvertToDatum(EmitName(name, materializeCallable: false));
                         return;
                     case CheckExpression assertion:
-                        ConvertToDatum(EmitBoundary(assertion.Value, assertion.AssertedType, materializeCallable: false));
-                        return;
-                    case GetElementExpression element:
-                        ConvertToDatum(EmitGetElement(element, materializeCallable: false));
-                        return;
-                    case GetPropertyExpression field:
-                        ConvertToDatum(EmitGetProperty(field, materializeCallable: false));
+                        ConvertToDatum(EmitBoundary(assertion.Value, assertion.AssertedType, StackValueKind.Datum, materializeCallable: false, assertion: true));
                         return;
                 }
             }

@@ -53,6 +53,8 @@ namespace AuroraScript.Runtime
         {
             TypeCheckOps.CheckCallableSignature(value, count, types);
             if (value.Kind == ValueKind.Null) return value;
+            if (context == null)
+                throw new AuroraRuntimeException("Assigning a checked callback requires a script context.");
             var contracts = LazyInitializer.EnsureInitialized(ref context.Domain.CallableContracts);
             return contracts.GetValue(entry, static method => new CallableViews(method)).Bind(value, context, count, types);
         }

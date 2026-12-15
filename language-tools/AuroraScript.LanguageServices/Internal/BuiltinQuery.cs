@@ -305,7 +305,7 @@ internal static class BuiltinQuery
     private static bool TryResolveMember(
         BuiltinApiCatalog builtins,
         ModuleDeclaration? declaration,
-        GetPropertyExpression propertyAccess,
+        PropertyAccessExpression propertyAccess,
         out BuiltinApiMember member,
         out bool instanceMember,
         ExpressionTypeResolver? expressionTypes = null)

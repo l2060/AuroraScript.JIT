@@ -222,6 +222,44 @@ public sealed class AuroraLanguageServerTests
     }
 
     [Fact]
+    public async Task VisualStudioShapeHoverClassifiesFieldsAndInlineMethods()
+    {
+        var server = AuroraLanguageServerFactory.CreateDefault(visualStudio: true);
+        const string source = """
+            @module(TEST);
+            type point { int32 x; }
+            export type AStar {
+                int32 width;
+                Float64Array costs;
+                point start;
+                func visit(uint32 index) int64;
+                func clear() void;
+            }
+            func use(AStar astar) { return astar.width; }
+            """;
+        await DidOpen(server, source);
+        var response = await Request(server, 2, "textDocument/hover", new JsonObject
+        {
+            ["textDocument"] = TextDocument(),
+            ["position"] = Position(source, "AStar astar")
+        });
+        var result = response.Response!.Result!;
+        var markdown = result["contents"]!["value"]!.GetValue<string>();
+        Assert.Contains("func visit(uint32 index) int64;", markdown);
+        Assert.Contains("func clear() void;", markdown);
+        var classifications = new Dictionary<string, string>();
+        foreach (var line in result["_vs_rawContent"]!["Elements"]!.AsArray())
+        foreach (var run in line!["Runs"]!.AsArray())
+            classifications[run!["Text"]!.GetValue<string>()] = run["ClassificationTypeName"]!.GetValue<string>();
+
+        foreach (var name in new[] { "AStar", "int32", "Float64Array", "point", "uint32", "int64", "void" })
+            Assert.Equal("AuroraScript.Type", classifications[name]);
+        Assert.Equal("AuroraScript.FunctionCall", classifications["visit"]);
+        Assert.Equal("identifier", classifications["width"]);
+        Assert.Equal("identifier", classifications["index"]);
+    }
+
+    [Fact]
     public async Task HoverReturnsBuiltinOwnerAndMemberDeclarationMarkdown()
     {
         var server = CreateServer();
@@ -337,6 +375,42 @@ public sealed class AuroraLanguageServerTests
     }
 
     [Fact]
+    public async Task NativeOverloadsReachSignatureHelpAndDefinition()
+    {
+        var server = CreateServer();
+        const string globals = """
+            @global();
+            declare type Probe {
+                static func pick(Number n) Number;
+                static func pick(String s, Boolean exact = true) String;
+            }
+            """;
+        const string main = """@module(TEST); export func run() { return Probe.pick("name"); }""";
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var globalUri = new Uri(Path.Combine(root, "native.global.as")).AbsoluteUri;
+        var mainUri = new Uri(Path.Combine(root, "main.as")).AbsoluteUri;
+        await DidOpen(server, globalUri, globals);
+        await DidOpen(server, mainUri, main);
+        var result = await Request(server, 4, "textDocument/signatureHelp", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+            ["position"] = Position(main, "name")
+        });
+        var help = result.Response!.Result!.AsObject();
+        Assert.Equal(1, help["activeSignature"]!.GetValue<int>());
+        Assert.Equal(2, help["signatures"]!.AsArray().Count);
+        Assert.Contains("exact = true", help["signatures"]![1]!["label"]!.GetValue<string>());
+        var definition = await Request(server, 5, "textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+            ["position"] = Position(main, "pick")
+        });
+        var target = definition.Response!.Result!.AsObject();
+        Assert.Equal(globalUri, target["uri"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(Position(globals, "pick(String"), target["range"]!["start"]));
+    }
+
+    [Fact]
     public async Task SignatureHelpReturnsActiveParameter()
     {
         var server = CreateServer();
@@ -361,6 +435,87 @@ public sealed class AuroraLanguageServerTests
         Assert.NotNull(signatureNode);
         var signature = signatureNode!.AsObject();
         Assert.Equal("static func pow(Number x, Number y) Number", signature["label"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("costs[index]", "costs;", "Float64Array costs")]
+    [InlineData("index] = cost", "index = x", "const int32 index")]
+    [InlineData("cost; // element", "cost) Boolean", "Number cost")]
+    [InlineData("uniformCost =", "uniformCost;", "Boolean uniformCost")]
+    [InlineData("minCost)", "minCost;", "Number minCost")]
+    [InlineData("minCost =", "minCost;", "Number minCost")]
+    [InlineData("cost; // field", "cost) Boolean", "Number cost")]
+    [InlineData("astar.minCost =", "astar, int32", "AStar astar")]
+    public async Task ResolvesBothSidesOfMemberAndElementAssignments(string use, string declaration, string signature)
+    {
+        const string source = """
+            @module(TEST);
+            type AStar { Float64Array costs; Boolean uniformCost; Number minCost; }
+            export func setCost(AStar astar, int32 x, Number cost) Boolean {
+                const int32 index = x;
+                if (index < 0 || cost <= 0) { return false; }
+                astar.costs[index] = cost; // element
+                astar.uniformCost = false;
+                if (cost < astar.minCost) {
+                    astar.minCost = cost; // field
+                }
+                return true;
+            }
+            """;
+        await AssertDefinitionAndHover(source, use, declaration, signature);
+    }
+
+    [Theory]
+    [InlineData("canWalk) {", "canWalk) Boolean", "Boolean canWalk")]
+    [InlineData("index] = 1", "index = toIndex", "const int32 index")]
+    [InlineData("index] = 0", "index = toIndex", "const int32 index")]
+    [InlineData("walkable[index]", "walkable;", "Int32Array walkable")]
+    [InlineData("astar.walkable", "astar, int32 x, int32 y, Boolean", "AStar astar")]
+    [InlineData("width: width", "width;", "int32 width")]
+    [InlineData("width, walkable:", "width) AStar", "int32 width")]
+    public async Task ResolvesAndDocumentsTypedInitializersAndBranches(string use, string declaration, string signature)
+    {
+        const string source = """
+            @module(TEST);
+            type AStar { int32 width; Int32Array walkable; }
+            func create(int32 width) AStar {
+                return new AStar { width: width, walkable: new Int32Array(width) };
+            }
+            func toIndex(AStar astar, int32 x, int32 y) int32 { return y * astar.width + x; }
+            export func setWalkable(AStar astar, int32 x, int32 y, Boolean canWalk) Boolean {
+                const int32 index = toIndex(astar, x, y);
+                if (index < 0) { return false; }
+                if (canWalk) {
+                    astar.walkable[index] = 1;
+                } else {
+                    astar.walkable[index] = 0;
+                }
+                return true;
+            }
+            """;
+        await AssertDefinitionAndHover(source, use, declaration, signature);
+    }
+
+    private static async Task AssertDefinitionAndHover(string source, string use, string declaration, string signature)
+    {
+        var server = CreateServer();
+        await DidOpen(server, source);
+        var definition = await Request(server, 2, "textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = TextDocument(),
+            ["position"] = PositionOfLast(source, use)
+        });
+        var location = Assert.IsType<JsonObject>(definition.Response!.Result);
+        Assert.True(JsonNode.DeepEquals(Position(source, declaration), location["range"]!["start"]));
+
+        var hover = await Request(server, 3, "textDocument/hover", new JsonObject
+        {
+            ["textDocument"] = TextDocument(),
+            ["position"] = PositionOfLast(source, use)
+        });
+        var result = Assert.IsType<JsonObject>(hover.Response!.Result);
+        Assert.True(JsonNode.DeepEquals(PositionOfLast(source, use), result["range"]!["start"]));
+        Assert.Contains(signature, result["contents"]!["value"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Theory]

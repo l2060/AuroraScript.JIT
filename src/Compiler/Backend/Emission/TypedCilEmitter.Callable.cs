@@ -12,9 +12,10 @@ namespace AuroraScript.Compiler.Backend.Emission
     {
         private bool TryEmitCallableCall(
             FunctionCallExpression call,
-            bool materializeVoid,
+            StackValueKind preferred,
             out StackValueKind returnKind)
         {
+            var materializeVoid = preferred != StackValueKind.Void;
             returnKind = StackValueKind.Datum;
             var target = call.Target;
             while (target is GroupExpression { Expressions.Count: 1 } group) target = group.Expression;
@@ -38,7 +39,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 // Reuse the ordinary entry for wide calls, spread and arguments
                 // that cannot safely round trip before the native target probe.
                 EmitCall(call, contract: callable);
-                returnKind = EmitCallableResult(_il, callable, plan.ReturnType, materializeVoid);
+                if (preferred == StackValueKind.Datum && callable.ReturnType != null && !TypeReferenceFacts.IsVoid(callable.ReturnType))
+                    EmitDatumBoundary(callable.ReturnType, scope);
+                else
+                    returnKind = EmitCallableResult(_il, callable, plan.ReturnType, materializeVoid);
             }
             return true;
         }
@@ -153,7 +157,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         public bool ReturnsVoid => TypeReferenceFacts.IsVoid(Callable.ReturnType);
 
         private string _types;
-        public string Types => _types ??= ClosureMaterializer.SignatureTypes(Callable.Signature, out _);
+        public string Types => _types ??= TypeReferenceFacts.SignatureTypes(Callable.Signature, out _);
         public (FieldInfo Field, int DelegateId) View { get; set; }
         public DirectParameterType[] ParameterTypes { get; private set; }
         public DirectParameterType ReturnType { get; private set; }

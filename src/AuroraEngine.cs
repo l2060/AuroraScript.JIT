@@ -137,6 +137,9 @@ namespace AuroraScript
             // Built-in infrastructure
             ConsoleSupport.Register(Global);
             JsonSupport.Register(Global);
+            XmlSupport.Register(Global);
+            ScriptXmlDocument.Register(Global);
+            ScriptXmlElement.Register(Global);
             TDocSupport.Register(Global);
             MathSupport.Register(Global);
             Conv8Support.Register(Global);

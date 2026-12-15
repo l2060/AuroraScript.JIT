@@ -134,6 +134,9 @@ namespace AuroraScript.Hosting
         DatumParams,
 
         /// <summary>A variadic CLR array of numbers.</summary>
-        NumberParams
+        NumberParams,
+
+        /// <summary>All script arguments borrowed as a read-only span for the duration of the call.</summary>
+        DatumSpan
     }
 }

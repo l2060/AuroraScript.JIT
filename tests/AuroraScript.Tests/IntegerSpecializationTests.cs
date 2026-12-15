@@ -114,12 +114,12 @@ public sealed class IntegerSpecializationTests
 
             export func run(value) {
                 var checked = value as int32;
-                var counter = { value: checked } as Counter;
+                var counter = new Counter { value: checked };
                 return [relay(counter.value), typeof checked];
             }
 
             export func readField(value) int32 {
-                var counter = { value: value } as Counter;
+                var counter = new Counter { value: value };
                 return counter.value;
             }
             """,
@@ -210,12 +210,12 @@ public sealed class IntegerSpecializationTests
 
             export func check(value) {
                 var checked = value as uint32;
-                var word = { value: checked } as Word;
+                var word = new Word { value: checked };
                 return [identity(word.value), typeof checked];
             }
 
             export func readField(value) uint32 {
-                var word = { value: value } as Word;
+                var word = new Word { value: value };
                 return word.value;
             }
 

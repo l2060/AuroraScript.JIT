@@ -66,12 +66,24 @@ internal sealed class AuroraWorkspaceIndex
         string rootPath,
         AuroraWorkspaceIndexCache? cache)
     {
-        var index = new AuroraWorkspaceIndex(parseService, snapshot, cache);
-        index.EnsureModule(rootPath);
+        var index = ForDocument(parseService, snapshot, rootPath, cache);
         foreach (var path in index._snapshot.Documents.Keys)
         {
             index.EnsureModule(path);
         }
+        return index;
+    }
+
+    // Hover, signature help and definition only need the transitive imports
+    // of the current document. References and rename also need reverse dependents.
+    public static AuroraWorkspaceIndex ForDocument(
+        AuroraParseService parseService,
+        AuroraWorkspaceSnapshot snapshot,
+        string rootPath,
+        AuroraWorkspaceIndexCache? cache)
+    {
+        var index = new AuroraWorkspaceIndex(parseService, snapshot, cache);
+        index.EnsureModule(rootPath);
         return index;
     }
 

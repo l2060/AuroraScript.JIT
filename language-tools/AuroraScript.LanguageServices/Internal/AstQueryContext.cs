@@ -15,7 +15,7 @@ internal sealed class AstQueryContext
     public Token? TypeQualifier { get; init; }
 
     public NameExpression? Name { get; init; }
-    public GetPropertyExpression? PropertyAccess { get; init; }
+    public PropertyAccessExpression? PropertyAccess { get; init; }
     public FunctionCallExpression? Call { get; init; }
     public NewExpression? NewExpression { get; init; }
     public bool IsOnPropertyOwner { get; init; }

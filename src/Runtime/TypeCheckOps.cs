@@ -165,6 +165,18 @@ namespace AuroraScript.Runtime
                 ? value
                 : Mismatch(CheckedType.Number, value);
 
+        /// <summary>Checks the Number contract and returns its native value.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double CheckNumberValue(ScriptDatum value) => CheckNumber(value).Number;
+
+        /// <summary>Checks the Boolean contract and returns its native value.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CheckBooleanValue(ScriptDatum value) => CheckBoolean(value).Boolean;
+
+        /// <summary>Checks the String contract and returns its native value.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static string CheckStringValue(ScriptDatum value) => GetStringValue(CheckString(value));
+
         /// <summary>
         /// Validates a Number whose value is an exact signed 32-bit integer.
         /// </summary>
@@ -486,10 +498,21 @@ namespace AuroraScript.Runtime
 
         /// <summary>Validates an exact Array value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum CheckArray(ScriptDatum value) =>
-            value.Kind == ValueKind.Null || value.Kind == ValueKind.Array && value.Reference is ScriptArray
-                ? value
-                : Mismatch(CheckedType.Array, value);
+        public static ScriptDatum CheckArray(ScriptDatum value)
+        {
+            _ = CheckArrayValue(value);
+            return value;
+        }
+
+        /// <summary>Checks the Array contract and returns the nullable script array.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptArray CheckArrayValue(ScriptDatum value)
+        {
+            if (value.Kind == ValueKind.Null) return null;
+            if (value.Kind == ValueKind.Array && value.Reference is ScriptArray array) return array;
+            Mismatch(CheckedType.Array, value);
+            return null;
+        }
 
         /// <summary>Validates an exact Int32Array value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -672,37 +695,6 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static string RequireStringReceiver(string value) => value ??
             throw new AuroraRuntimeException("Cannot access a member of null.");
-
-        /// <summary>Rejects non-object receivers and skips nullable structures.</summary>
-        public static bool EnterStructure(ScriptDatum value, string type)
-        {
-            var kind = value.Kind;
-            if (kind == ValueKind.Null) return false;
-            if (kind != ValueKind.Object || value.Reference is not ScriptObject)
-                throw new AuroraRuntimeException($"Type check failed: expected {type}, actual {ScriptDatum.GetTypeName(value)}.");
-            return true;
-        }
-
-        internal const int MaxDynamicStructureReads = 65536;
-
-        /// <summary>Reads a structural field and counts lookups that may invoke user code.</summary>
-        public static ScriptDatum ReadStructuralField(ScriptDatum owner, ScriptContext context,
-            string name, ref int dynamicReads)
-        {
-            if (owner.Reference is ScriptObject obj && obj.GetType() == typeof(ScriptObject) &&
-                obj.TryGetOwnDataProperty(name, out var value)) return value;
-            // A getter can synthesize an endless chain of distinct objects.
-            // Ordinary own data slots do not spend this budget.
-            if (++dynamicReads > MaxDynamicStructureReads)
-                throw new AuroraRuntimeException("Structural type check exceeded the dynamic field read limit.");
-            return ObjectOps.GetProperty(owner, context, name);
-        }
-
-        /// <summary>Reads a mutable field once, preserving the normal accessor path.</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetStructuralField(ScriptDatum owner, ScriptContext context, string name) =>
-            owner.Reference is ScriptObject obj && obj.GetType() == typeof(ScriptObject) &&
-            obj.TryGetOwnDataProperty(name, out var value) ? value : ObjectOps.GetProperty(owner, context, name);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum Mismatch(

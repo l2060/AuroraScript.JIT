@@ -8,6 +8,71 @@ namespace AuroraScript.Tests;
 
 public sealed class DeclarationBoundaryTests
 {
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task NativeOverloadsRoundTripWithoutChangingDispatch(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var options = EngineOptions.Default.WithCompiler(c =>
+        {
+            c.SourceResolver = Core.ScriptSources.FileSystem(workspace.Root);
+            c.WithNativeTypes(typeof(Host.OverloadProbe));
+        }).WithCompiler(c => c.Mode = mode);
+        if (mode == CompilationMode.Persistence)
+            options = options.WithOutput(o => o.AssemblyFile = System.IO.Path.Combine(workspace.Root, "probe.dll"));
+        var globals = options.Compiler.GenerateNativeDeclarations();
+        Assert.Contains("constructor(int32 size = 2);", globals);
+        Assert.Contains("func echo(Number value) Number;", globals);
+        Assert.Contains("func echo(value);", globals);
+        Assert.Contains("Number sentinel = Number.NaN, Number high = Number.POSITIVE_INFINITY, Number low = Number.NEGATIVE_INFINITY", globals);
+        Assert.Contains("func echo(String value) String;", globals);
+        Assert.Contains("static func pick(Number value) Number;", globals);
+        Assert.Contains("static func pick(String value) String;", globals);
+        Assert.Contains("static func pick(...values);", globals);
+        Assert.Contains("Number factor = -1.5, Boolean positive = false, String label = null", globals);
+        Assert.Contains("String value = \"a\\\"\\\\b\"", globals);
+        workspace.WriteSource("main.as", """
+            @module(TEST);
+            export func run() {
+                const Probe probe = new Probe();
+                return [probe.echo(3), probe.echo("one"), Probe.pick(7), Probe.pick("two"),
+                    Probe.pick("many", 1), Probe.defaults(), Probe.quote()];
+            }
+            """);
+        foreach (var source in new[] { "@global();", globals })
+        {
+            workspace.WriteSource("global.as", source);
+            var engine = new AuroraEngine(options);
+            await engine.BuildAsync("main.as");
+            using var domain = engine.CreateDomain();
+            ScriptAssert.Equal(new object[] { 3, "one", 7, "two", "many", -1.5, "a\"\\b" },
+                TestWorkspace.Execute(domain, "run"));
+        }
+    }
+
+    [Theory]
+    [InlineData("func echo(String value) Number;")]
+    [InlineData("static func pick(Boolean value) String;")]
+    [InlineData("static func pick(String value) Number;")]
+    [InlineData("static func defaults(Number factor = 5, Boolean positive = false, String label = null) Number;")]
+    public async Task NativeOverloadValidationRejectsMismatchedSignatures(string member)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("global.as", "@global(); declare type Probe { " + member + " }");
+        workspace.WriteSource("main.as", "@module(TEST); export func run() { return 1; }");
+        var engine = new AuroraEngine(EngineOptions.Default.WithCompiler(c =>
+        {
+            c.SourceResolver = Core.ScriptSources.FileSystem(workspace.Root);
+            c.WithNativeTypes(typeof(Host.OverloadProbe));
+        }));
+        var error = await Assert.ThrowsAsync<AuroraCompilationException>(() => engine.BuildAsync("main.as"));
+        Assert.Contains("native export", error.Message);
+    }
+
     [Fact]
     public async Task GeneratedNativeDeclarationsRoundTripSelectedExports()
     {
@@ -27,9 +92,10 @@ public sealed class DeclarationBoundaryTests
         Assert.Contains("static func hasEngine() Boolean;", source);
         Assert.Contains("static func sameThis(Object other) Boolean;", source);
         Assert.Contains("static func restCount(...values) Number;", source);
+        Assert.Contains("static func spanCount(...values) Number;", source);
         Assert.Contains("static func int8Array(Int8Array value) Int8Array;", source);
         Assert.Contains("func clear() void;", source);
-        Assert.Contains("func numbers(Number first, Number ...values) Number;", source);
+        Assert.Contains("func numbers(Number first = 10, Number ...values) Number;", source);
         Assert.DoesNotContain("func custom(", source);
         Assert.DoesNotContain("WriteTypedDocument", source);
         Assert.DoesNotContain("declare type Array", source);
@@ -62,7 +128,7 @@ public sealed class DeclarationBoundaryTests
             @module(TEST);
             type P { int32 x; }
             export func run(bad, key) {
-                var raw = { x: 2147483647, extra: 2 };
+                var raw = new P { x: 2147483647, extra: 2 };
                 var P p = raw;
                 var hits = 0;
                 var failures = 0;
@@ -78,14 +144,12 @@ public sealed class DeclarationBoundaryTests
                 var current = ++p['x'];
                 p[next()] += 2;
                 p['extra'] *= 3;
-                raw.x = bad;
-                try { var a = p[next()]; } catch { failures++; }
-                try { var b = p['x']; } catch { failures++; }
-                return [failures, hits, before, old, current, p.extra];
+                try { raw.x = bad; } catch { failures++; }
+                return [failures, hits, before, old, current, p.extra, p[next()], p['x']];
             }
             """, mode);
         using var scope = domain;
-        ScriptAssert.Equal(new object[] { 7, 7, int.MaxValue, 1, 3, 6 },
+        ScriptAssert.Equal(new object[] { 6, 6, int.MaxValue, 1, 3, 6, 5, 5 },
             TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromString("bad"), ScriptDatum.FromString("x")]));
     }
 
@@ -104,7 +168,7 @@ public sealed class DeclarationBoundaryTests
             type C { F f; }
             type Box { C item; }
             export func run(key, bad) {
-                var Box b = { item: { f: x => x } };
+                var Box b = new Box { item: new C { f: x => x } };
                 var fails = 0;
                 var c = b['item'];
                 var g = c[key];
@@ -153,7 +217,7 @@ public sealed class DeclarationBoundaryTests
             export func run(key, bad) {
                 var hits = 0;
                 var failures = 0;
-                var Task item = { name: 'demo', method: () => { hits++; return 123; }, scale: n => n * 2 };
+                var Task item = new Task { name: 'demo', method: () => { hits++; return 123; }, scale: n => n * 2 };
                 item.method();
                 var alias = item.method;
                 var discarded = alias();
@@ -191,7 +255,7 @@ public sealed class DeclarationBoundaryTests
     [InlineData("var f = wrong as F;")]
     [InlineData("var F f = null; f = wrong;")]
     [InlineData("var F f = () => 1;")]
-    [InlineData("var C obj = { f: wrong };")]
+    [InlineData("var C obj = new C { f: wrong };")]
     [InlineData("c.f = wrong;")]
     [InlineData("c['f'] = wrong;")]
     [InlineData("return wrong;")]
@@ -228,7 +292,7 @@ public sealed class DeclarationBoundaryTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
-    public async Task MemberReadsAndTypedCallbacksOnlyRunRequiredGetters(CompilationMode mode)
+    public async Task TypedCallbacksRejectPlainObjectsWithoutInvokingGetters(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
@@ -239,7 +303,8 @@ public sealed class DeclarationBoundaryTests
             var P item = null;
             var F stored = target;
             func target(p) { return 1; }
-            export func run(obj) {
+            export func make() { return new P { x: 1, y: 1 }; }
+            export func run(P obj) {
                 item = obj;
                 var sum = item.x + item['x'];
                 var F f = target;
@@ -248,7 +313,7 @@ public sealed class DeclarationBoundaryTests
                 sum += f(obj);
                 var alias = f;
                 sum += alias(obj);
-                var Job job = { method: target };
+                var Job job = new Job { method: target };
                 job.method = target;
                 sum += job.method(obj);
                 sum += job['method'](obj);
@@ -266,8 +331,9 @@ public sealed class DeclarationBoundaryTests
                 hits++;
                 value = ScriptDatum.FromNumber(1);
             })));
-        ScriptAssert.Equal(9, TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(obj)]));
-        Assert.Equal(2 + 2 + 7 * 2, hits);
+        Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(obj)]));
+        Assert.Equal(0, hits);
+        ScriptAssert.Equal(9, TestWorkspace.Execute(domain, "run", arguments: [TestWorkspace.Execute(domain, "make")]));
     }
 
     [Theory]
@@ -283,6 +349,7 @@ public sealed class DeclarationBoundaryTests
             @module(WORK);
             type Result { Number n; }
             export type Task { func method() Result; }
+            export func make() Result { return new Result { n: 2 }; }
             """);
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
@@ -290,9 +357,9 @@ public sealed class DeclarationBoundaryTests
             type Result { String n; }
             type Other { func method() String; }
             export func run() {
-                var Other other = { method: () => 'ok' };
+                var Other other = new Other { method: () => 'ok' };
                 var count = 0;
-                for (var work.Task item in [{ method: () => ({ n: 2 }) }]) {
+                for (var work.Task item in [new work.Task { method: work.make }]) {
                     count += item.method().n;
                 }
                 return [count, other.method()];
@@ -395,13 +462,12 @@ public sealed class DeclarationBoundaryTests
                 try { var F f = pick(text); } catch { failures++; }
                 try { var F f = pick(output); } catch { failures++; }
                 var obj = { method: bad };
-                try { var Job j = obj; } catch { failures++; }
+                try { var Job j = new Job {method: obj.method}; } catch { failures++; }
                 obj.method = x => x;
-                var Job job = obj;
+                var Job job = new Job {method: obj.method};
                 try { job.method = bad; } catch { failures++; }
                 var before = job.method(5);
-                obj.method = bad;
-                try { job.method(1); } catch { failures++; }
+                try { job['method'] = bad; } catch { failures++; }
                 var n = hits;
                 var Loose loose = bad;
                 return [failures, n, before, loose(1, 2)];
@@ -474,41 +540,32 @@ public sealed class DeclarationBoundaryTests
     [InlineData(CompilationMode.Persistence)]
 #endif
 
-    public async Task DeepStructuresCheckTheLeafAndResumeEveryParent(CompilationMode mode)
+    public async Task DeepStructuresUseIdentityAndValidateLeafWrites(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             type Node { Number n; Node next; }
             type Branch { Branch next; Number n; }
-            export func run(value) {
-                var count = 0;
-                try { var Node head = value; count++; } catch {}
-                try { var Branch tree = value; count++; } catch {}
-                return count;
+            export func build() {
+                var leaf = new Node { n: 1, next: null };
+                var Node node = leaf;
+                for (var i = 0; i < 20000; i++) node = new Node { n: i, next: node };
+                leaf.next = node;
+                return [leaf, node];
+            }
+            export func check(raw) {
+                var head = raw as Node;
+                try { var tree = raw as Branch; } catch { return head.n; }
+                return -1;
             }
             """, mode);
         using var scope = domain;
-        var leaf = new ScriptObject();
-        leaf.Define("n", ScriptDatum.FromNumber(1));
-        var head = leaf;
-        for (var i = 0; i < 20000; i++)
-        {
-            var parent = new ScriptObject();
-            parent.Define("next", ScriptDatum.FromObject(head));
-            parent.Define("n", ScriptDatum.FromNumber(i));
-            head = parent;
-        }
-        ScriptDatum Run() => TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(head)]);
-        ScriptAssert.Equal(2, Run());
-        leaf.Define("n", ScriptDatum.FromString("bad leaf"));
-        ScriptAssert.Equal(0, Run());
-        leaf.Define("n", ScriptDatum.FromNumber(1));
-        leaf.Define("next", ScriptDatum.FromObject(head));
-        head.Define("n", ScriptDatum.FromString("bad root"));
-        ScriptAssert.Equal(0, Run());
-        head.Define("n", ScriptDatum.FromNumber(1));
-        ScriptAssert.Equal(2, Run());
+        var list = Assert.IsType<ScriptArray>(TestWorkspace.Execute(domain, "build").Object);
+        var leaf = list[0].Object;
+        Assert.Throws<AuroraRuntimeException>(() => leaf.Define("n", ScriptDatum.FromString("bad")));
+        ScriptAssert.Equal(1, TestWorkspace.Execute(domain, "check", arguments: [list[0]]));
+        ScriptAssert.Equal(19999, TestWorkspace.Execute(domain, "check", arguments: [list[1]]));
     }
 
     [Theory]
@@ -518,7 +575,7 @@ public sealed class DeclarationBoundaryTests
     [InlineData(CompilationMode.Persistence)]
 #endif
 
-    public async Task SharedStructureVisitsAreDepthFirstAndScopedToOneBoundary(CompilationMode mode)
+    public async Task SharedDynamicSubtreesAreNeverTraversed(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
@@ -526,7 +583,7 @@ public sealed class DeclarationBoundaryTests
             type Leaf { Number x; }
             type Pair { Leaf a; Number sep; Leaf b; }
             export func run(value) {
-                try { var Pair pair = value; return 1; } catch { return 0; }
+                try { var Pair pair = value as Pair; return 1; } catch { return 0; }
             }
             """, mode);
         using var scope = domain;
@@ -545,11 +602,11 @@ public sealed class DeclarationBoundaryTests
         Getter(pair, "sep", () => ScriptDatum.FromNumber(0));
         Getter(pair, "b", () => ScriptDatum.FromObject(leaf));
         ScriptDatum Run() => TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(pair)]);
-        ScriptAssert.Equal(1, Run());
-        Assert.Equal("axsepb", trace);
+        ScriptAssert.Equal(0, Run());
+        Assert.Empty(trace);
         x = ScriptDatum.FromString("changed");
         ScriptAssert.Equal(0, Run());
-        Assert.Equal("axsepbax", trace);
+        Assert.Empty(trace);
     }
 
     [Theory]
@@ -629,7 +686,7 @@ public sealed class DeclarationBoundaryTests
             @module(TEST);
             type Node { Node next; }
             export func run(value) {
-                try { var Node head = value; return 1; } catch { return 0; }
+                try { var Node head = value as Node; return 1; } catch { return 0; }
             }
             """, mode);
         using var scope = domain;
@@ -642,10 +699,9 @@ public sealed class DeclarationBoundaryTests
             return ScriptDatum.FromObject(node);
         }
         getter = ScriptDatum.FromBondingGetter((ScriptObject _, ref ScriptDatum result) =>
-            result = ++reads > TypeCheckOps.MaxDynamicStructureReads ? ScriptDatum.Null : Next());
+            { reads++; result = Next(); });
         ScriptAssert.Equal(0, TestWorkspace.Execute(domain, "run", arguments: [Next()]));
-        Assert.Equal(TypeCheckOps.MaxDynamicStructureReads, reads);
-        ScriptAssert.Equal(1, TestWorkspace.Execute(domain, "run", arguments: [Next()]));
+        Assert.Equal(0, reads);
     }
 
     [Theory]
@@ -655,7 +711,7 @@ public sealed class DeclarationBoundaryTests
     [InlineData(CompilationMode.Persistence)]
 #endif
 
-    public async Task ImportedStructuresShareChecksAndResumeAtTheCorrectField(CompilationMode mode)
+    public async Task ImportedTypesProtectNestedAndAliasedSlots(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         workspace.WriteSource("models.as", """
@@ -669,33 +725,26 @@ public sealed class DeclarationBoundaryTests
             import models from 'models';
             type Item { String id; }
             type Box { models.Row row; Item local; Number end; }
+            export func make() {
+                var a = new models.Item {id:7};
+                return new Box { row:new models.Row {a:a,b:a,title:'title'},local:null,end:1 };
+            }
             export func run(value) {
                 try {
-                    var Box box = value;
+                    var Box box = value as Box;
                     return models.read(box.row);
                 } catch { return 0; }
             }
             """, mode);
         using var scope = domain;
-        var item = new ScriptObject();
-        item.Define("id", ScriptDatum.FromNumber(7));
-        var row = new ScriptObject();
-        row.Define("a", ScriptDatum.FromObject(item));
-        row.Define("b", ScriptDatum.FromObject(item));
-        row.Define("title", ScriptDatum.FromString("title"));
-        var box = new ScriptObject();
-        box.Define("row", ScriptDatum.FromObject(row));
-        box.Define("local", ScriptDatum.FromObject(item));
-        box.Define("end", ScriptDatum.FromNumber(1));
-        ScriptDatum Run() => TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(box)]);
-        ScriptAssert.Equal(0, Run());
-        box.Define("local", ScriptDatum.Null);
-        ScriptAssert.Equal(7, Run());
-        box.Define("end", ScriptDatum.FromString("bad"));
-        ScriptAssert.Equal(0, Run());
-        box.Define("end", ScriptDatum.FromNumber(1));
-        row.Define("title", ScriptDatum.FromNumber(0));
-        ScriptAssert.Equal(0, Run());
+        var box = TestWorkspace.Execute(domain, "make").Object;
+        var row = box.GetPropertyDatum(null, "row").Object;
+        var item = row.GetPropertyDatum(null, "a");
+        Assert.Same(item.Object, row.GetPropertyDatum(null, "b").Object);
+        Assert.Throws<AuroraRuntimeException>(() => box.Define("local", item));
+        Assert.Throws<AuroraRuntimeException>(() => box.Define("end", ScriptDatum.FromString("bad")));
+        Assert.Throws<AuroraRuntimeException>(() => row.Define("title", ScriptDatum.FromNumber(0)));
+        ScriptAssert.Equal(7, TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(box)]));
     }
 
     [Theory]
@@ -705,7 +754,7 @@ public sealed class DeclarationBoundaryTests
     [InlineData(CompilationMode.Persistence)]
 #endif
 
-    public async Task DeepAcyclicContractsCheckEveryDeclarationOnTheSameObject(CompilationMode mode)
+    public async Task DeepAcyclicContractsRejectDynamicCyclesEvenWhenAllKeysExist(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var source = new System.Text.StringBuilder("@module(TEST);");
@@ -714,7 +763,7 @@ public sealed class DeclarationBoundaryTests
         source.Append("""
             type T512 { Number id; }
             export func run(value) {
-                try { var T0 root = value; return 1; } catch { return 0; }
+                try { var T0 root = value as T0; return 1; } catch { return 0; }
             }
             """);
         var (_, domain) = await workspace.CompileModuleAsync(source.ToString(), mode);
@@ -724,7 +773,7 @@ public sealed class DeclarationBoundaryTests
         ScriptDatum Run() => TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromObject(node)]);
         ScriptAssert.Equal(0, Run());
         node.Define("id", ScriptDatum.FromNumber(1));
-        ScriptAssert.Equal(1, Run());
+        ScriptAssert.Equal(0, Run());
     }
 
     [Theory]
@@ -770,12 +819,13 @@ public sealed class DeclarationBoundaryTests
     [InlineData(CompilationMode.Persistence)]
 #endif
 
-    public async Task UndeclaredGetterCanInvalidateAPreviouslyCheckedField(CompilationMode mode)
+    public async Task UndeclaredGetterCannotInvalidateADeclaredField(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             type Row { Number id; }
+            export func make() { return new Row {id:1}; }
             export func run(value) {
                 try {
                     var row = value as Row;
@@ -785,8 +835,7 @@ public sealed class DeclarationBoundaryTests
             }
             """, mode);
         using var scope = domain;
-        var row = new ScriptObject();
-        row.Define("id", ScriptDatum.FromNumber(7));
+        var row = TestWorkspace.Execute(domain, "make").Object;
         var hits = 0;
         row.Define("extra", ScriptDatum.FromBondingGetter((ScriptObject owner, ref ScriptDatum result) =>
         {
@@ -888,11 +937,11 @@ public sealed class DeclarationBoundaryTests
             type B { String n; A next; }
             export func run(value) {
                 var fails = 0;
-                try { var Node checked = value; } catch { fails++; }
-                var cycle = { n: 1 };
+                try { var Node checked = value as Node; } catch { fails++; }
+                var cycle = new Node {n:1,next:null};
                 cycle.next = cycle;
                 var Node ok = cycle;
-                try { var A mismatch = cycle; } catch { fails++; }
+                try { var A mismatch = cycle as A; } catch { fails++; }
                 return [fails, ok.n];
             }
             """, mode);
@@ -931,7 +980,7 @@ public sealed class DeclarationBoundaryTests
             export func run() {
                 var raw = pick(models.read);
                 var Imported accepted = raw;
-                try { var Local bad = raw; } catch { return accepted({ x: 3 }); }
+                try { var Local bad = raw; } catch { return accepted(new models.Point { x: 3 }); }
                 return 0;
             }
             """, mode);

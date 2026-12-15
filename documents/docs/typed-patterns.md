@@ -10,9 +10,9 @@ Start with the host call and the expected result. Decide which inputs can vary, 
 | Keep a numeric setting across calls | `var Number rate = 1.5;` | Initialization and each write are checked. Read `rate` directly. |
 | Reuse a mutable container | `const Array cases = [];` | The binding stays fixed. Contents remain dynamic. |
 | Check one expression | `const n = raw as Number;` | An assertion checks a value. It neither parses text nor constrains later writes to `raw`. |
-| Describe script data | `type Job { Number input; func complete() void; }` | Check at entry. Typed reads validate the current member because aliases and getters may change it. |
+| Describe script data | `type Job { Number input; func complete() void; }` | Use `new Job { input: 1, complete: () => {} }`. Declared fields keep their contracts through aliases. A plain literal cannot be asserted into a Job. |
 | Pass behavior | `type Transform(Number x) Number;` | A parameter or return annotation makes a signature strong. `type Callback(x);` is weak. |
-| Describe a host object | `@global(); declare type Stats { static func mean(Number a, Number b) Number; }` | Put this in a separate resolver-visible file. Register the actual host type separately. |
+| Describe a host object | `@global(); declare type Stats { static func mean(Number a, Number b) Number; }` | Use `native.global.as` alongside `global.as`. Register the actual host type separately. |
 
 For a host API, generate the declaration file with `options.Compiler.GenerateNativeDeclarations()` after selecting NativeTypes. Keep it under the script root and regenerate it when the host changes. Read `aurora_get_document(id=host-integration)` for the C# example. Use the exported methods as supplied. Replacing a read-only member such as `array.push` fails even through an alias. Pass a callback when behavior must vary.
 
@@ -32,7 +32,8 @@ Read the source with `aurora_get_example`. Both examples use `@module(TEST);`, e
 
 - `valid/typed-jobs.as` separates a checked collection of jobs from a numeric helper. Its result is `[16, 2]`. Try an incorrect callback result and a missing receiver.
 - `valid/packed-scale.as` writes two batches into one Float64Array. Its result is `[3, 3, 12]`. Try empty input and a short output buffer.
-- For a larger case, see `examples/tests/astar.as` in the repository. It keeps grid data in packed arrays, uses integer heap positions and reuses a path buffer. Running the full demo requires the filesystem package and map file.
+- Use `aurora_get_guidance(topic=scratch)` for a reusable work buffer whose logical length changes across calls.
+- Use `aurora_get_guidance(topic=astar)` for packed grid data, integer heap positions and a reusable path buffer. Pass its `sources` with the request to supply a three-by-three map in memory. The full application uses the filesystem package and a map file.
 
 ## Verify the design
 

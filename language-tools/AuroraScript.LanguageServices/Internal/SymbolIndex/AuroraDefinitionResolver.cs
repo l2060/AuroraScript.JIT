@@ -40,15 +40,15 @@ internal static class AuroraDefinitionResolver
             return null;
         }
 
+        if (AuroraShapeQuery.TryGetFieldDefinition(index, module, context, out var shapeFieldDefinition))
+        {
+            return shapeFieldDefinition;
+        }
+
         var localIndex = AuroraLocalSymbolIndex.Build(module);
         if (localIndex.TryGetDefinition(position, out var localDefinition))
         {
             return localDefinition;
-        }
-
-        if (AuroraShapeQuery.TryGetFieldDefinition(index, module, context, out var shapeFieldDefinition))
-        {
-            return shapeFieldDefinition;
         }
 
         if (context.PropertyAccess != null &&
@@ -107,13 +107,6 @@ internal static class AuroraDefinitionResolver
             }
         }
 
-        if (context.PropertyAccess != null &&
-            context.IsOnPropertyName &&
-            TryResolveAmbientMember(module, localIndex, context.PropertyAccess, globalDeclarations, position, out var ambientMemberDefinition))
-        {
-            return ambientMemberDefinition;
-        }
-
         if (context.PropertyAccess != null && context.IsOnPropertyName)
         {
             return null;
@@ -152,7 +145,7 @@ internal static class AuroraDefinitionResolver
         AuroraWorkspaceIndex index,
         AuroraModuleIndex module,
         AuroraLocalSymbolIndex localIndex,
-        GetPropertyExpression propertyAccess,
+        PropertyAccessExpression propertyAccess,
         GlobalDeclarationIndex globalDeclarations,
         out DefinitionLocation definition)
     {
@@ -180,71 +173,6 @@ internal static class AuroraDefinitionResolver
 
         definition = ToLocation(declaration);
         return true;
-    }
-
-    private static bool TryResolveAmbientMember(
-        AuroraModuleIndex module,
-        AuroraLocalSymbolIndex localIndex,
-        GetPropertyExpression propertyAccess,
-        GlobalDeclarationIndex globalDeclarations,
-        TextPosition position,
-        out DefinitionLocation definition)
-    {
-        definition = null!;
-        if (propertyAccess.Object is not NameExpression owner ||
-            propertyAccess.Property is not NameExpression property)
-        {
-            return false;
-        }
-
-        var ownerName = owner.Identifier.Value;
-        var memberName = property.Identifier.Value;
-        if (!AmbientDeclarationQuery.IsShadowed(module, localIndex, position, ownerName) &&
-            globalDeclarations.TryGet(ownerName, out var ownerDeclaration) &&
-            TryFindAmbientMember(ownerDeclaration, memberName, instanceMembers: false, out var member))
-        {
-            definition = new DefinitionLocation(ownerDeclaration.FilePath, TextRange.FromSourceSpan(member.Name.Range));
-            return true;
-        }
-
-        if (AmbientDeclarationQuery.TryGetConstructedClassName(module, ownerName, position, out var className) &&
-            globalDeclarations.TryGet(className, out var classDeclaration) &&
-            TryFindAmbientMember(classDeclaration, memberName, instanceMembers: true, out member))
-        {
-            definition = new DefinitionLocation(classDeclaration.FilePath, TextRange.FromSourceSpan(member.Name.Range));
-            return true;
-        }
-
-        return false;
-    }
-
-    private static bool TryFindAmbientMember(
-        GlobalDeclarationInfo owner,
-        string memberName,
-        bool instanceMembers,
-        out AmbientMemberDeclaration member)
-    {
-        member = null!;
-        for (var i = 0; i < owner.Members.Count; i++)
-        {
-            var candidate = owner.Members[i];
-            if (candidate.Kind == AmbientMemberKind.Constructor)
-            {
-                continue;
-            }
-
-            var ownerSpace = candidate.IsStatic;
-            if (ownerSpace == instanceMembers ||
-                !StringComparer.Ordinal.Equals(candidate.Name.Value, memberName))
-            {
-                continue;
-            }
-
-            member = candidate;
-            return true;
-        }
-
-        return false;
     }
 
     private static bool TryResolveImportDefinition(
@@ -442,7 +370,7 @@ internal static class AuroraDefinitionResolver
         AuroraWorkspaceIndex index,
         AuroraModuleIndex module,
         AuroraLocalSymbolIndex localIndex,
-        GetPropertyExpression propertyAccess,
+        PropertyAccessExpression propertyAccess,
         out DefinitionLocation definition)
     {
         definition = null!;
@@ -791,7 +719,7 @@ internal static class AuroraDefinitionResolver
     private static bool TryResolveImportedMember(
         AuroraWorkspaceIndex index,
         AuroraModuleIndex module,
-        GetPropertyExpression propertyAccess,
+        PropertyAccessExpression propertyAccess,
         out AuroraSymbolInfo symbol)
     {
         symbol = null!;

@@ -813,7 +813,7 @@ public sealed class CallableFunctionTypeTests
             native func plus(Number x) Number { return x + 1; }
             func use(F f) Number { var F copy = f; return copy(2); }
             func runJob(Job job) Number { return job.work(3) + job['work'](4); }
-            export func run() { return use(plus) + runJob({work: plus}); }
+            export func run() { return use(plus) + runJob(new Job {work: plus}); }
             """, CompilationMode.Persistence);
         using (domain)
             ScriptAssert.Equal(12, TestWorkspace.Execute(domain, "run"));
