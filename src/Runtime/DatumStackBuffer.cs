@@ -3,6 +3,17 @@ using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Runtime
 {
+    // Managed references require GC-tracked inline storage. Bound the stack
+    // footprint regardless of how many arguments the host supplies.
+    [InlineArray(Capacity)]
+    internal struct HostArgumentBuffer
+    {
+        internal const int Capacity = 32;
+        private ScriptDatum _element;
+
+        internal static Span<ScriptDatum> Create(ref HostArgumentBuffer buffer, int count) => count <= Capacity ? buffer[..count] : new ScriptDatum[count];
+    }
+
     /// <summary>
     /// A fixed-size stack-allocated buffer for passing arguments to bonded native functions.
     /// Each call frame gets its own buffer, ensuring reentrant safety with zero heap allocation.

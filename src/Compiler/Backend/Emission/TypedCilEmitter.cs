@@ -4,6 +4,7 @@ using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Analysis;
 using AuroraScript.Compiler.Backend.Binding;
+using AuroraScript.Compiler.Backend.Builders;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Compiler.Backend.Traversal;
@@ -76,7 +77,6 @@ namespace AuroraScript.Compiler.Backend.Emission
     /// </summary>
     internal sealed partial class TypedCilEmitter
     {
-        private static readonly Type[] s_spanParameters = [typeof(ScriptContext), typeof(Span<ScriptDatum>)];
         private static readonly Type[][] s_fastParameters =
         [
             [typeof(ScriptContext)],
@@ -172,7 +172,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         _module.Source.FullPath,
                         nativeName + "$typed",
                         typeof(ScriptDatum),
-                        s_spanParameters);
+                        AbstractCILBuilder.ScriptParameters);
                     EmitNativeDatumShell(shellIl, native.Entry, function);
                     function.CallConvention = FunctionCallConvention.Span;
                     function.Method = shell;
@@ -7126,7 +7126,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         private static Type[] GetParameterTypes(FunctionCallConvention convention)
         {
             return convention == FunctionCallConvention.Span
-                ? s_spanParameters
+                ? AbstractCILBuilder.ScriptParameters
                 : s_fastParameters[GetFastArity(convention)];
         }
 

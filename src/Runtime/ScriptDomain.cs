@@ -76,7 +76,7 @@ namespace AuroraScript.Runtime
         /// <exception cref="AuroraException">Thrown if the module or method is not found.</exception>
         public ScriptDatum Execute(string moduleName, string methodName)
         {
-            return Execute(moduleName, methodName, UserState, Array.Empty<ScriptDatum>());
+            return Execute(moduleName, methodName, UserState, ReadOnlySpan<ScriptDatum>.Empty);
         }
 
         /// <summary>
@@ -87,9 +87,9 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The arguments to pass to the method.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module or method is not found.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, params ScriptObject[] arguments)
+        public ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptObject> arguments)
         {
-            return Execute(moduleName, methodName, UserState, ClrMarshaller.ToDatums(arguments));
+            return Execute(moduleName, methodName, UserState, arguments);
         }
 
         /// <summary>
@@ -100,7 +100,7 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The raw datum arguments.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module or method is not found.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, params ScriptDatum[] arguments)
+        public ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptDatum> arguments)
         {
             return Execute(moduleName, methodName, UserState, arguments);
         }
@@ -114,14 +114,36 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The script object arguments.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module or method is not found.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ScriptObject[] arguments)
+        public ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptObject> arguments)
         {
-            return Execute(moduleName, methodName, userState, ClrMarshaller.ToDatums(arguments));
+            var closure = ResolveMethod(moduleName, methodName, out var module);
+            if (closure == null) return ScriptDatum.Null;
+            var arity = closure.DeclaredArity;
+            if (arity >= 0 && arguments.Length > arity && !closure.ChecksArgumentCount)
+                arguments = arguments[..arity];
+
+            if (arguments.Length > DatumBuffer8.Capacity)
+                return arguments.Length <= HostArgumentBuffer.Capacity
+                    ? ExecuteMany(module, closure, userState, arguments)
+                    : Invoke(module, closure, userState, ClrMarshaller.ToDatums(arguments));
+
+            DatumBuffer8 scratch = default;
+            var buffer = scratch[..arguments.Length];
+            ClrMarshaller.WriteDatums(arguments, buffer);
+            return Invoke(module, closure, userState, buffer);
+        }
+
+        private ScriptDatum ExecuteMany(ScriptModule module, ClosureFunction closure, ScriptObject userState,
+            ReadOnlySpan<ScriptObject> arguments)
+        {
+            HostArgumentBuffer scratch = default;
+            var buffer = scratch[..arguments.Length];
+            ClrMarshaller.WriteDatums(arguments, buffer);
+            return Invoke(module, closure, userState, buffer);
         }
 
         /// <summary>
-        /// The primary internal method for executing script methods. 
-        /// Looks up the specified module and method, creates a context, and invokes the closure.
+        /// Invokes an exported method with the caller's read-only argument span.
         /// </summary>
         /// <param name="moduleName">The explicit name declared by the module's <c>@module</c> metadata. Anonymous modules are not available through this API.</param>
         /// <param name="methodName">The name of the method to invoke within the module.</param>
@@ -129,26 +151,35 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The raw datum arguments passed to the script method.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module/method is missing or if the target is not a valid closure.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ScriptDatum[] arguments)
+        public ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptDatum> arguments)
         {
-            if (!Global.TryGetModule(moduleName, out var module))
+            var closure = ResolveMethod(moduleName, methodName, out var module);
+            return closure == null ? ScriptDatum.Null : Invoke(module, closure, userState, arguments);
+        }
+
+        private ClosureFunction ResolveMethod(string moduleName, string methodName, out ScriptModule module)
+        {
+            if (!Global.TryGetModule(moduleName, out module))
             {
                 throw new AuroraException($"The module named {moduleName} was not found");
             }
 
-            if (module.HasOwnProperty(methodName) && !module.CanRead(null, methodName))
-                return ScriptDatum.Null;
-            var method = module.GetPropertyValue(methodName);
-            if (method == ScriptObject.Null)
+            // Read the current export once. Only a null result needs to
+            // distinguish an inaccessible member from a missing method.
+            var method = module.GetPropertyDatum(null, methodName);
+            if (method.Reference is ClosureFunction closure) return closure;
+            if (method.Kind == ValueKind.Null)
             {
+                if (module.HasOwnProperty(methodName) && !module.CanRead(null, methodName))
+                    return null;
                 throw new AuroraException($"The method {methodName} of the module {moduleName} does not exist");
             }
 
-            if (method is not ClosureFunction closure)
-            {
-                throw new AuroraException($"{methodName} is not a valid script method");
-            }
+            throw new AuroraException($"{methodName} is not a valid script method");
+        }
 
+        private ScriptDatum Invoke(ScriptModule module, ClosureFunction closure, ScriptObject userState, ReadOnlySpan<ScriptDatum> arguments)
+        {
             var ctx = ContextPool.Rent(this, userState, module, null);
             try
             {

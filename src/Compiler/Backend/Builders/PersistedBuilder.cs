@@ -38,7 +38,7 @@ namespace AuroraScript.Compiler.Backend.Builders
         public override (MethodInfo Method, ILGenerator IL) DefineModuleInitMethod(ModuleDeclaration module)
         {
             var typeBuilder = _moduleBuilder.DefineType(ConfuseTypeName(module.Source.ModulePath, ConfuseTarget.Class), TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.Sealed);
-            var methodBuilder = typeBuilder.DefineMethod(ConfuseTypeName("Initialize", ConfuseTarget.Method), MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, typeof(void), [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
+            var methodBuilder = typeBuilder.DefineMethod(ConfuseTypeName("Initialize", ConfuseTarget.Method), MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, typeof(void), ScriptParameters);
             ISymbolDocumentWriter symbolDoc = null;
             symbolDoc = _moduleBuilder.DefineDocument(module.Source.FullPath, AuroraScriptLanguageId, MicrosoftVendorId, TextDocumentType);
             _sourceDocumentMap.Add(module.Source.FullPath, symbolDoc);
@@ -49,7 +49,7 @@ namespace AuroraScript.Compiler.Backend.Builders
         public override (MethodInfo Method, ILGenerator IL) DefineDomainInitMethod()
         {
             var typeBuilder = _moduleBuilder.DefineType(EntryPointTypeName, TypeAttributes.Public | TypeAttributes.Class);
-            var methodBuilder = typeBuilder.DefineMethod(EntryPointMethodName, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, typeof(ScriptDatum), [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
+            var methodBuilder = typeBuilder.DefineMethod(EntryPointMethodName, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, typeof(ScriptDatum), ScriptParameters);
             RegisterType(EntryPointTypeName, typeBuilder);
             return (methodBuilder, methodBuilder.GetILGenerator());
         }

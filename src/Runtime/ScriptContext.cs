@@ -12,7 +12,7 @@ namespace AuroraScript.Runtime
     /// <param name="ctx">The execution context for the function call.</param>
     /// <param name="args">The arguments passed to the function.</param>
     /// <returns>A <see cref="ScriptDatum"/> representing the result of the function execution.</returns>
-    public delegate ScriptDatum ScriptFunctionDelegate(ScriptContext ctx, Span<ScriptDatum> args);
+    public delegate ScriptDatum ScriptFunctionDelegate(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args);
 
     /// <summary>
     /// Represents a compiled script function that accepts no explicit arguments.

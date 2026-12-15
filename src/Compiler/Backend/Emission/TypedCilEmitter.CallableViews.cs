@@ -1,5 +1,6 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Backend.Builders;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
@@ -61,7 +62,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 var scope = callable.Parent as ModuleDeclaration ?? _module.Declaration;
                 var entry = _session.Builder.DefineMethod(_module.Source.FullPath,
                     callable.Name.Value + "$view" + plan.Id, typeof(ScriptDatum),
-                    [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
+                    AbstractCILBuilder.ScriptParameters);
                 plan.View = entry.Method is DynamicMethod dynamic
                     ? (null, _session.ReserveDynamicDelegate(dynamic, FunctionCallConvention.Span, null))
                     : (_session.Builder.DefineCachedDelegate((MethodBuilder)entry.Method, typeof(ScriptFunctionDelegate)), 0);

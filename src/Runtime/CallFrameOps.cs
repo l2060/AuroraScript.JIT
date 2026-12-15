@@ -74,7 +74,10 @@ namespace AuroraScript.Runtime
             {
                 return _targets.GetValue(target, _ =>
                 {
-                    var view = new ClosureFunction(context.Domain, context.Module, entry, [new Upvalue { Value = value }], entry.Method.Name);
+                    var view = new ClosureFunction(context.Domain, context.Module, entry, [new Upvalue { Value = value }], entry.Method.Name)
+                    {
+                        ChecksArgumentCount = true
+                    };
                     view.SetSignature(count, types);
                     _targets.Add(view, view);
                     return view;
@@ -84,13 +87,13 @@ namespace AuroraScript.Runtime
 
         /// <summary>Gets an argument or the script null value when it is absent.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetArgument(Span<ScriptDatum> arguments, int index)
+        public static ScriptDatum GetArgument(ReadOnlySpan<ScriptDatum> arguments, int index)
         {
             return (uint)index < (uint)arguments.Length ? arguments[index] : default;
         }
 
         /// <summary>Copies the remaining arguments into the script's mutable rest array.</summary>
-        public static ScriptDatum CollectRest(Span<ScriptDatum> arguments, int index)
+        public static ScriptDatum CollectRest(ReadOnlySpan<ScriptDatum> arguments, int index)
         {
             return ScriptDatum.FromArray(new ScriptArray(arguments[Math.Min(index, arguments.Length)..]));
         }
@@ -98,7 +101,7 @@ namespace AuroraScript.Runtime
         /// <summary>Gets an argument or a supplied default value when it is absent.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetArgumentOrDefault(
-            Span<ScriptDatum> arguments,
+            ReadOnlySpan<ScriptDatum> arguments,
             int index,
             ScriptDatum defaultValue)
         {

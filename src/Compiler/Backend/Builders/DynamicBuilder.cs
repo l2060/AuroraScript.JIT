@@ -8,7 +8,6 @@ namespace AuroraScript.Compiler.Backend.Builders
 {
     internal sealed class DynamicBuilder : AbstractCILBuilder
     {
-        private static readonly Type[] s_standardParameters = [typeof(ScriptContext), typeof(Span<ScriptDatum>)];
         private MethodInfo _domainInitMethod;
 
         public DynamicBuilder(EngineOptions options) : base(options)
@@ -20,7 +19,7 @@ namespace AuroraScript.Compiler.Backend.Builders
             var dynamicMethod = new DynamicMethod(
                 module.ModuleName ?? module.Source.ModulePath ?? "AuroraModule",
                 typeof(ScriptDatum),
-                s_standardParameters,
+                ScriptParameters,
                 typeof(DynamicBuilder).Module,
                 true
             );
@@ -33,7 +32,7 @@ namespace AuroraScript.Compiler.Backend.Builders
             var dynamicMethod = new DynamicMethod(
                 methodName,
                 typeof(ScriptDatum),
-                s_standardParameters,
+                ScriptParameters,
                 typeof(DynamicBuilder).Module,
                 true
             );
@@ -45,7 +44,7 @@ namespace AuroraScript.Compiler.Backend.Builders
         {
             var dynamicMethod = new DynamicMethod("Initialize",
                 typeof(void),
-                s_standardParameters,
+                ScriptParameters,
                 typeof(DynamicBuilder).Module,
                 true
             );
@@ -59,7 +58,7 @@ namespace AuroraScript.Compiler.Backend.Builders
             var dynamicMethod = new DynamicMethod(
                 EntryPointMethodName,
                 typeof(ScriptDatum),
-                s_standardParameters,
+                ScriptParameters,
                 typeof(DynamicBuilder).Module,
                 true
             );

@@ -4084,7 +4084,7 @@ public sealed class CompilerBackendPlanTests
         return new ScriptContext(domain);
     }
 
-    private delegate void ModuleInitializerDelegate(ScriptContext ctx, Span<ScriptDatum> args);
+    private delegate void ModuleInitializerDelegate(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args);
 
     private static Expression GetSingleReturnExpression(ModulePlan modulePlan, string functionName)
     {
@@ -4142,7 +4142,6 @@ public sealed class CompilerBackendPlanTests
 
     private sealed class RecordingBuilder : AbstractCILBuilder
     {
-        private static readonly Type[] s_standardParameters = [typeof(ScriptContext), typeof(Span<ScriptDatum>)];
         private MethodInfo _entryPoint = null!;
 
         public RecordingBuilder(EngineOptions options) : base(options)
@@ -4155,25 +4154,25 @@ public sealed class CompilerBackendPlanTests
 
         public override (MethodInfo Method, ILGenerator IL) DefineDynamicMethod(ModuleDeclaration module)
         {
-            var method = new DynamicMethod(module.ModuleName ?? module.Source.ModulePath ?? "AuroraModule", typeof(ScriptDatum), s_standardParameters, typeof(RecordingBuilder).Module, true);
+            var method = new DynamicMethod(module.ModuleName ?? module.Source.ModulePath ?? "AuroraModule", typeof(ScriptDatum), ScriptParameters, typeof(RecordingBuilder).Module, true);
             return (method, method.GetILGenerator());
         }
 
         public override (MethodInfo Method, ILGenerator IL) DefineBlockMethod(string methodName)
         {
-            var method = new DynamicMethod(methodName, typeof(ScriptDatum), s_standardParameters, typeof(RecordingBuilder).Module, true);
+            var method = new DynamicMethod(methodName, typeof(ScriptDatum), ScriptParameters, typeof(RecordingBuilder).Module, true);
             return (method, method.GetILGenerator());
         }
 
         public override (MethodInfo Method, ILGenerator IL) DefineModuleInitMethod(ModuleDeclaration module)
         {
-            var method = new DynamicMethod("Initialize", typeof(void), s_standardParameters, typeof(RecordingBuilder).Module, true);
+            var method = new DynamicMethod("Initialize", typeof(void), ScriptParameters, typeof(RecordingBuilder).Module, true);
             return (method, method.GetILGenerator());
         }
 
         public override (MethodInfo Method, ILGenerator IL) DefineDomainInitMethod()
         {
-            var method = new DynamicMethod(EntryPointMethodName, typeof(ScriptDatum), s_standardParameters, typeof(RecordingBuilder).Module, true);
+            var method = new DynamicMethod(EntryPointMethodName, typeof(ScriptDatum), ScriptParameters, typeof(RecordingBuilder).Module, true);
             _entryPoint = method;
             return (method, method.GetILGenerator());
         }

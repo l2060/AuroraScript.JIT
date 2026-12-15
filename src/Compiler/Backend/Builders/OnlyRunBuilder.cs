@@ -24,7 +24,7 @@ namespace AuroraScript.Compiler.Backend.Builders
         public sealed override (MethodInfo Method, ILGenerator IL) DefineModuleInitMethod(ModuleDeclaration module)
         {
             var typeBuilder = _moduleBuilder.DefineType(ConfuseTypeName(module.Source.ModulePath, ConfuseTarget.Class), TypeAttributes.Public | TypeAttributes.Class);
-            var methodBuilder = typeBuilder.DefineMethod(ConfuseTypeName("Initialize", ConfuseTarget.Method), MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
+            var methodBuilder = typeBuilder.DefineMethod(ConfuseTypeName("Initialize", ConfuseTarget.Method), MethodAttributes.Public | MethodAttributes.Static, typeof(void), ScriptParameters);
             RegisterType(module.Source.FullPath, typeBuilder);
             return (methodBuilder, methodBuilder.GetILGenerator());
         }
@@ -32,7 +32,7 @@ namespace AuroraScript.Compiler.Backend.Builders
         public sealed override (MethodInfo Method, ILGenerator IL) DefineDomainInitMethod()
         {
             _typeBuilder = _moduleBuilder.DefineType(EntryPointTypeName, TypeAttributes.Public | TypeAttributes.Class);
-            var methodBuilder = _typeBuilder.DefineMethod(EntryPointMethodName, MethodAttributes.Public | MethodAttributes.Static, typeof(ScriptDatum), [typeof(ScriptContext), typeof(Span<ScriptDatum>)]);
+            var methodBuilder = _typeBuilder.DefineMethod(EntryPointMethodName, MethodAttributes.Public | MethodAttributes.Static, typeof(ScriptDatum), ScriptParameters);
             RegisterType(EntryPointTypeName, _typeBuilder);
             return (methodBuilder, methodBuilder.GetILGenerator());
         }

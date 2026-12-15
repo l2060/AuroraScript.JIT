@@ -117,9 +117,9 @@ namespace Examples
             }
             try
             {
-                var time = Stopwatch.StartNew();
+                var start = Stopwatch.GetTimestamp();
                 await engine.BuildAsync();
-                var elapsed = time.ElapsedMilliseconds;
+                var elapsed = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 Console.WriteLine($"BuildAsync {elapsed}ms");
 
                 Console.WriteLine();
@@ -408,111 +408,55 @@ return clamp(x, 0, 100) + PI;
             BenchmarkBlock(domain, block, "CompileBlockClamp", ScriptDatum.FromNumber(125));
         }
 
-        private static void BenchmarkScript(ScriptDomain domain, string module, string method, params ScriptObject[] args)
+        private static void BenchmarkScript(ScriptDomain domain, string module, string method, params ReadOnlySpan<ScriptObject> args)
         {
-            var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
-            Exception _ex = null;
-            Stopwatch stopwatch = Stopwatch.StartNew();
-            try
-            {
-                domain.Execute(module, method, args);
-            }
-            catch (AuroraRuntimeException ex)
-            {
-                _ex = ex;
-                Console.WriteLine(ex);
-            }
-            catch (Exception ex)
-            {
-                _ex = ex;
-
-            }
-            finally
-            {
-                var useTime = stopwatch.Elapsed.TotalMilliseconds;
-
-                var afterAlloc = GC.GetAllocatedBytesForCurrentThread();
-                var allocatedBytes = afterAlloc - beforeAlloc;
-                WriteBenchmarkResult(module, method, _ex == null, useTime, allocatedBytes / 1024.0);
-            }
-
-
-
-
-
+            var sample = new BenchmarkSample();
+            try { domain.Execute(module, method, args); }
+            catch (Exception ex) { sample.Report(module, method, ex); return; }
+            sample.Report(module, method);
         }
 
-        private static void BenchmarkBlock(ScriptDomain domain, CompiledBlock block, string name, params ScriptDatum[] args)
+        private static void BenchmarkBlock(ScriptDomain domain, CompiledBlock block, string name, params ReadOnlySpan<ScriptDatum> args)
         {
-            var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
-            Exception _ex = null;
-            Stopwatch stopwatch = Stopwatch.StartNew();
-            try
-            {
-                block.Invoke(domain, args);
-            }
-            catch (Exception ex)
-            {
-                _ex = ex;
-            }
-            finally
-            {
-                var useTime = stopwatch.Elapsed.TotalMilliseconds;
-                var afterAlloc = GC.GetAllocatedBytesForCurrentThread();
-                var allocatedBytes = afterAlloc - beforeAlloc;
-                WriteBenchmarkResult("BLOCK", name, _ex == null, useTime, allocatedBytes / 1024.0);
-            }
+            var sample = new BenchmarkSample();
+            try { block.Invoke(domain, args); }
+            catch (Exception ex) { sample.Report("BLOCK", name, ex); return; }
+            sample.Report("BLOCK", name);
         }
 
-        private static void WriteBenchmarkResult(string module, string method, Boolean status, double elapsedMs, double allocatedKb)
+        private static void Benchmark(string name, Action callback)
         {
-            var originalColor = Console.ForegroundColor;
-            Console.Write($"{module,-12} | {method,-24} | ");
-            Console.ForegroundColor = status ? ConsoleColor.Green : ConsoleColor.Red;
-            Console.Write($"{status,-12}");
-            Console.ForegroundColor = originalColor;
-            Console.WriteLine($" | {elapsedMs,10:F3} ms | {allocatedKb,10:F2} KiB");
+            var sample = new BenchmarkSample();
+            try { callback(); }
+            catch (Exception ex) { sample.Report(null, name, ex); return; }
+            sample.Report(null, name);
         }
 
-
-        private static void Benchmark(String name, Action callback)
+        private readonly struct BenchmarkSample
         {
-            var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
-            Exception _ex = null;
-            Stopwatch stopwatch = Stopwatch.StartNew();
-            try
-            {
-                callback();
-            }
-            catch (AuroraRuntimeException ex)
-            {
-                _ex = ex;
-                Console.WriteLine(ex);
-            }
-            catch (Exception ex)
-            {
-                _ex = ex;
+            private readonly long _allocated;
+            private readonly long _start;
 
-            }
-            finally
+            public BenchmarkSample()
             {
-                var useTime = stopwatch.Elapsed.TotalMilliseconds;
-                var afterAlloc = GC.GetAllocatedBytesForCurrentThread();
-                var allocatedBytes = afterAlloc - beforeAlloc;
+                _allocated = GC.GetAllocatedBytesForCurrentThread();
+                _start = Stopwatch.GetTimestamp();
+            }
+
+            public void Report(string module, string method, Exception error = null)
+            {
+                var elapsed = Stopwatch.GetElapsedTime(_start);
+                var bytes = GC.GetAllocatedBytesForCurrentThread() - _allocated;
+
+                if (error is AuroraRuntimeException) Console.WriteLine(error);
                 var originalColor = Console.ForegroundColor;
-                Console.Write($"{name,-24} | ");
-                Console.ForegroundColor = _ex == null ? ConsoleColor.Green : ConsoleColor.Red;
-                Console.Write($"{_ex == null,-12}");
+                if (module != null) Console.Write($"{module,-12} | ");
+                Console.Write($"{method,-24} | ");
+                Console.ForegroundColor = error == null ? ConsoleColor.Green : ConsoleColor.Red;
+                Console.Write($"{error == null,-12}");
                 Console.ForegroundColor = originalColor;
-                Console.WriteLine($" | {useTime,10:F3} ms | {allocatedBytes / 1024.0,10:F2} KiB");
+                Console.WriteLine($" | {elapsed.TotalMilliseconds,10:F3} ms | {bytes / 1024.0,10:F2} KiB");
             }
-
-
-
-
-
         }
     }
-
-
 }

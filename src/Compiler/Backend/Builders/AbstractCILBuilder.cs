@@ -27,6 +27,7 @@ namespace AuroraScript.Compiler.Backend.Builders
     {
         public const String EntryPointTypeName = "AuroraScriptInitializer";
         public const String EntryPointMethodName = "InitializeDomain";
+        internal static readonly Type[] ScriptParameters = [typeof(ScriptContext), typeof(ReadOnlySpan<ScriptDatum>)];
 
         private readonly Dictionary<string, TypeBuilder> _typesToCreate = new();
         private readonly EngineOptions _options;

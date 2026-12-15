@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 
 namespace AuroraScript.Compiler
 {
-    internal delegate ScriptDatum DynamicCallMethod(ScriptContext ctx, Span<ScriptDatum> args);
+    internal delegate ScriptDatum DynamicCallMethod(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args);
     internal class IncrementalCompiler(ScriptDomain _domain, EngineOptions _options, AbstractCILBuilder _builder)
     {
         public readonly ScriptDomain Domain = _domain;

@@ -360,15 +360,25 @@ namespace AuroraScript.Runtime.Interop
         /// </summary>
         /// <param name="arguments">The script objects to convert.</param>
         /// <returns>An array of script datums.</returns>
-        public static ScriptDatum[] ToDatums(ScriptObject[] arguments)
+        public static ScriptDatum[] ToDatums(ScriptObject[] arguments) => ToDatums(arguments.AsSpan());
+
+        internal static ScriptDatum[] ToDatums(ReadOnlySpan<ScriptObject> arguments)
         {
-            if (arguments == null || arguments.Length == 0) return Array.Empty<ScriptDatum>();
+            if (arguments.IsEmpty) return Array.Empty<ScriptDatum>();
             var result = new ScriptDatum[arguments.Length];
-            for (int i = 0; i < arguments.Length; i++)
-            {
-                ScriptDatum.WriteObject(ref result[i], arguments[i]);
-            }
+            // Keep the array destination visible to the JIT on the heap fallback.
+            for (var i = 0; i < arguments.Length; i++)
+                result[i] = ScriptDatum.FromObject(arguments[i]);
             return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void WriteDatums(ReadOnlySpan<ScriptObject> arguments, Span<ScriptDatum> destination)
+        {
+            if (arguments.Length > destination.Length)
+                throw new ArgumentException("Destination is too short.", nameof(destination));
+            for (var i = 0; i < arguments.Length; i++)
+                destination[i] = ScriptDatum.FromObject(arguments[i]);
         }
 
         /// <summary>

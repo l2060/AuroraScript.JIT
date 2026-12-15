@@ -924,10 +924,10 @@
           "summary": "Executes an exported method in a module with an explicit @module name.",
           "overloads": [
             "ScriptDatum Execute(string moduleName, string methodName)",
-            "ScriptDatum Execute(string moduleName, string methodName, params ScriptObject[] arguments)",
-            "ScriptDatum Execute(string moduleName, string methodName, params ScriptDatum[] arguments)",
-            "ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ScriptObject[] arguments)",
-            "ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ScriptDatum[] arguments)"
+            "ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptDatum> arguments)"
           ],
           "notes": [
             "moduleName is matched only against explicit @module metadata. Anonymous modules cannot be executed by host name."
@@ -1034,11 +1034,11 @@
           "kind": "method",
           "summary": "Invokes the compiled block.",
           "overloads": [
-            "ScriptDatum Invoke(params ScriptDatum[] arguments)",
-            "ScriptDatum Invoke(params ScriptObject[] arguments)",
+            "ScriptDatum Invoke(params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum Invoke(params ReadOnlySpan<ScriptObject> arguments)",
             "ScriptDatum Invoke(ScriptDomain domain)",
-            "ScriptDatum Invoke(ScriptDomain domain, params ScriptDatum[] arguments)",
-            "ScriptDatum Invoke(ScriptDomain domain, params ScriptObject[] arguments)",
+            "ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptObject> arguments)",
             "ScriptDatum Invoke(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)"
           ]
         },
@@ -1067,7 +1067,7 @@
       "members": {
         "Invoke": {
           "kind": "method",
-          "signature": "ScriptDatum Invoke(ScriptContext ctx, Span<ScriptDatum> args)"
+          "signature": "ScriptDatum Invoke(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args)"
         }
       }
     },
@@ -1197,14 +1197,14 @@
         },
         "InvokeClr": {
           "kind": "method",
-          "signature": "ScriptDatum InvokeClr(ScriptContext ctx, params ScriptDatum[] args)",
+          "signature": "ScriptDatum InvokeClr(ScriptContext ctx, params ReadOnlySpan<ScriptDatum> args)",
           "summary": "Invokes the closure using an active script context."
         },
         "InvokeClrDetached": {
           "kind": "method",
           "overloads": [
-            "ScriptDatum InvokeClrDetached(params ScriptDatum[] args)",
-            "ScriptDatum InvokeClrDetached(ScriptObject userState, params ScriptDatum[] args)"
+            "ScriptDatum InvokeClrDetached(params ReadOnlySpan<ScriptDatum> args)",
+            "ScriptDatum InvokeClrDetached(ScriptObject userState, params ReadOnlySpan<ScriptDatum> args)"
           ],
           "summary": "Invokes the closure from a new root context; use for deferred or asynchronous host calls."
         }
@@ -1654,7 +1654,7 @@
             "ScriptArray(int capacity)",
             "ScriptArray(ScriptArray array)",
             "ScriptArray(List<ScriptObject> list)",
-            "ScriptArray(Span<ScriptDatum> array)",
+            "ScriptArray(ReadOnlySpan<ScriptDatum> array)",
             "ScriptArray(ScriptDatum[] array)",
             "ScriptArray(ScriptObject[] array)"
           ]

@@ -12,15 +12,17 @@ namespace AuroraScript.Runtime
     public sealed class CompiledBlock : IDisposable
     {
         private readonly AuroraEngine _engine;
+        private readonly int _parameterCount;
         private ScriptFunctionDelegate _target;
         private ScriptDomain _boundDomain;
         private ImportBinding[] _imports = Array.Empty<ImportBinding>();
         private int[] _dynamicDelegateIds;
         private int _disposed;
 
-        internal CompiledBlock(AuroraEngine engine, ScriptFunctionDelegate target, int[] dynamicDelegateIds)
+        internal CompiledBlock(AuroraEngine engine, ScriptFunctionDelegate target, int[] dynamicDelegateIds, int parameterCount = int.MaxValue)
         {
             _engine = engine;
+            _parameterCount = parameterCount;
             _target = target;
             _dynamicDelegateIds = dynamicDelegateIds ?? Array.Empty<int>();
         }
@@ -80,38 +82,65 @@ namespace AuroraScript.Runtime
         /// </summary>
         public ScriptDatum Invoke(ScriptDomain domain)
         {
-            return Invoke(domain, Array.Empty<ScriptDatum>());
+            return Invoke(domain, ReadOnlySpan<ScriptDatum>.Empty);
         }
 
         /// <summary>
         /// Invokes the compiled block in the specified domain with raw script arguments.
         /// </summary>
-        public ScriptDatum Invoke(ScriptDomain domain, params ScriptDatum[] arguments)
+        public ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptDatum> arguments)
         {
             ThrowIfDisposed();
-            var ctx = domain.ContextPool.Rent(domain, domain.UserState, null, null);
-            try
-            {
-                return _imports.Length == 0 ? _target(ctx, arguments) : Invoke(ctx, arguments.AsSpan());
-            }
-            finally
-            {
-                ctx.Release();
-            }
+            var context = domain.ContextPool.Rent(domain, domain.UserState, null, null);
+            try { return InvokeCore(context, arguments); }
+            finally { context.Release(); }
         }
 
         /// <summary>
         /// Invokes the compiled block in the specified domain with script object arguments.
         /// </summary>
-        public ScriptDatum Invoke(ScriptDomain domain, params ScriptObject[] arguments)
+        public ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptObject> arguments)
         {
-            return Invoke(domain, ClrMarshaller.ToDatums(arguments));
+            ThrowIfDisposed();
+            if (arguments.Length > _parameterCount) arguments = arguments[.._parameterCount];
+            var context = domain.ContextPool.Rent(domain, domain.UserState, null, null);
+            try
+            {
+                if (_imports.Length != 0) return InvokeImported(context, arguments);
+                if (arguments.Length > HostArgumentBuffer.Capacity)
+                    return _target(context, ClrMarshaller.ToDatums(arguments));
+                if (arguments.Length > DatumBuffer8.Capacity)
+                    return InvokeMany(context, arguments);
+
+                DatumBuffer8 scratch = default;
+                var buffer = scratch[..arguments.Length];
+                ClrMarshaller.WriteDatums(arguments, buffer);
+                return _target(context, buffer);
+            }
+            finally { context.Release(); }
+        }
+
+        private ScriptDatum InvokeMany(ScriptContext context, ReadOnlySpan<ScriptObject> arguments)
+        {
+            HostArgumentBuffer scratch = default;
+            var buffer = scratch[..arguments.Length];
+            ClrMarshaller.WriteDatums(arguments, buffer);
+            return _target(context, buffer);
+        }
+
+        private ScriptDatum InvokeImported(ScriptContext context, ReadOnlySpan<ScriptObject> arguments)
+        {
+            ValidateImports(context.Domain);
+            HostArgumentBuffer scratch = default;
+            var buffer = HostArgumentBuffer.Create(ref scratch, checked(_imports.Length + arguments.Length));
+            ClrMarshaller.WriteDatums(arguments, buffer[_imports.Length..]);
+            return InvokeWithImports(context, buffer);
         }
 
         /// <summary>
         /// Invokes the compiled block in its bound domain, or a new empty domain when it has no imports.
         /// </summary>
-        public ScriptDatum Invoke(params ScriptDatum[] arguments)
+        public ScriptDatum Invoke(params ReadOnlySpan<ScriptDatum> arguments)
         {
             ThrowIfDisposed();
             var domain = _boundDomain ?? _engine.CreateEmptyDomain(null);
@@ -121,9 +150,10 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// Invokes the compiled block in its bound domain, or a new empty domain when it has no imports.
         /// </summary>
-        public ScriptDatum Invoke(params ScriptObject[] arguments)
+        public ScriptDatum Invoke(params ReadOnlySpan<ScriptObject> arguments)
         {
-            return Invoke(ClrMarshaller.ToDatums(arguments));
+            ThrowIfDisposed();
+            return Invoke(_boundDomain ?? _engine.CreateEmptyDomain(null), arguments);
         }
 
         /// <summary>
@@ -132,100 +162,32 @@ namespace AuroraScript.Runtime
         public ScriptDatum Invoke(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)
         {
             ThrowIfDisposed();
-            ValidateImports(context.Domain);
-            if (_imports.Length == 0) return InvokeCore(context, arguments);
-            var count = _imports.Length + arguments.Length;
-            if (count <= 8)
-            {
-                DatumBuffer8 buffer = default;
-                return InvokeWithImports(context, arguments, ((Span<ScriptDatum>)buffer)[..count]);
-            }
-            var rented = CallOps.RentArguments(count);
-            try { return InvokeWithImports(context, arguments, rented.AsSpan(0, count)); }
-            finally { CallOps.ReturnArguments(rented, count); }
-        }
-
-        private ScriptDatum InvokeWithImports(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments, Span<ScriptDatum> buffer)
-        {
-            for (var i = 0; i < _imports.Length; i++)
-                buffer[i] = ScriptDatum.FromObject(_imports[i].Module);
-            arguments.CopyTo(buffer[_imports.Length..]);
-            var frame = context.EnterModule(null);
-            try { return _target(context, buffer); }
-            finally { context.LeaveFrame(frame); }
+            return InvokeCore(context, arguments);
         }
 
         private ScriptDatum InvokeCore(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)
         {
-            switch (arguments.Length)
-            {
-                case 0:
-                    return _target(context, Span<ScriptDatum>.Empty);
-                case 1:
-                    {
-                        DatumBuffer1 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 2:
-                    {
-                        DatumBuffer2 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 3:
-                    {
-                        DatumBuffer3 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 4:
-                    {
-                        DatumBuffer4 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 5:
-                    {
-                        DatumBuffer5 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 6:
-                    {
-                        DatumBuffer6 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 7:
-                    {
-                        DatumBuffer7 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                case 8:
-                    {
-                        DatumBuffer8 buffer = default;
-                        CopyArguments(arguments, buffer);
-                        return _target(context, buffer);
-                    }
-                default:
-                    var rented = CallOps.RentArguments(arguments.Length);
-                    try
-                    {
-                        arguments.CopyTo(rented);
-                        return _target(context, rented.AsSpan(0, arguments.Length));
-                    }
-                    finally
-                    {
-                        CallOps.ReturnArguments(rented, arguments.Length);
-                    }
-            }
+            if (_imports.Length == 0) return _target(context, arguments);
+            return InvokeImported(context, arguments);
         }
 
-        private static void CopyArguments(ReadOnlySpan<ScriptDatum> source, Span<ScriptDatum> target)
+        private ScriptDatum InvokeImported(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)
         {
-            source.CopyTo(target);
+            ValidateImports(context.Domain);
+            if (arguments.Length > _parameterCount) arguments = arguments[.._parameterCount];
+            HostArgumentBuffer scratch = default;
+            var buffer = HostArgumentBuffer.Create(ref scratch, checked(_imports.Length + arguments.Length));
+            arguments.CopyTo(buffer[_imports.Length..]);
+            return InvokeWithImports(context, buffer);
+        }
+
+        private ScriptDatum InvokeWithImports(ScriptContext context, Span<ScriptDatum> buffer)
+        {
+            for (var i = 0; i < _imports.Length; i++)
+                buffer[i] = ScriptDatum.FromObject(_imports[i].Module);
+            var frame = context.EnterModule(null);
+            try { return _target(context, buffer); }
+            finally { context.LeaveFrame(frame); }
         }
 
         internal int[] GetDynamicDelegateIdsSnapshot()

@@ -18,6 +18,9 @@ namespace AuroraScript.Runtime.Types
         internal short DeclaredArity { get; private set; }
         internal string DeclaredTypes { get; private set; }
 
+        // Checked callback views validate the actual count, including surplus arguments.
+        internal bool ChecksArgumentCount { get; init; }
+
         internal void SetSignature(int arity, string types)
         {
             DeclaredArity = checked((short)arity);
@@ -142,7 +145,7 @@ namespace AuroraScript.Runtime.Types
 
         internal override ScriptDatum Invoke(ScriptContext ctx, Span<ScriptDatum> args)
         {
-            return InvokeArray(ctx, args);
+            return InvokeSpan(ctx, args);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx)
@@ -201,7 +204,7 @@ namespace AuroraScript.Runtime.Types
                     5 => ((ScriptFunctionDelegate5)targetDelegate).Invoke(ctx, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null),
                     6 => ((ScriptFunctionDelegate6)targetDelegate).Invoke(ctx, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null),
                     7 => ((ScriptFunctionDelegate7)targetDelegate).Invoke(ctx, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null, ScriptDatum.Null),
-                    _ => ((ScriptFunctionDelegate)targetDelegate).Invoke(ctx, Span<ScriptDatum>.Empty)
+                    _ => ((ScriptFunctionDelegate)targetDelegate).Invoke(ctx, ReadOnlySpan<ScriptDatum>.Empty)
                 };
             }
             catch
@@ -413,11 +416,11 @@ namespace AuroraScript.Runtime.Types
         /// Invokes the closure from CLR code using an active script context and wraps script
         /// stack information on failure. The context must not cross a deferred or asynchronous boundary.
         /// </summary>
-        public ScriptDatum InvokeClr(ScriptContext ctx, params ScriptDatum[] args)
+        public ScriptDatum InvokeClr(ScriptContext ctx, params ReadOnlySpan<ScriptDatum> args)
         {
             try
             {
-                return InvokeArray(ctx, args);
+                return InvokeSpan(ctx, args);
             }
             catch (Exception ex)
             {
@@ -441,7 +444,7 @@ namespace AuroraScript.Runtime.Types
         /// Invokes the closure from a new root context. Use this overload when the invocation
         /// is deferred, asynchronous, or otherwise outlives the active script call stack.
         /// </summary>
-        public ScriptDatum InvokeClrDetached(params ScriptDatum[] args)
+        public ScriptDatum InvokeClrDetached(params ReadOnlySpan<ScriptDatum> args)
         {
             return InvokeClrDetached(Domain.UserState, args);
         }
@@ -450,7 +453,7 @@ namespace AuroraScript.Runtime.Types
         /// Invokes the closure from a new root context with the specified user state. Use this
         /// overload when the invocation outlives the active script call stack.
         /// </summary>
-        public ScriptDatum InvokeClrDetached(ScriptObject userState, params ScriptDatum[] args)
+        public ScriptDatum InvokeClrDetached(ScriptObject userState, params ReadOnlySpan<ScriptDatum> args)
         {
             var ctx = Domain.ContextPool.Rent(Domain, userState, Module, null);
             try
@@ -501,7 +504,7 @@ namespace AuroraScript.Runtime.Types
             }
         }
 
-        private ScriptDatum InvokeArray(ScriptContext ctx, Span<ScriptDatum> args)
+        private ScriptDatum InvokeSpan(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args)
         {
             var frame = ctx.EnterClosure(this);
             ScriptDatum result;
@@ -599,7 +602,7 @@ namespace AuroraScript.Runtime.Types
             return ((ScriptFunctionDelegate)targetDelegate).Invoke(context, args);
         }
 
-        private static ScriptDatum GetArg(Span<ScriptDatum> args, int index)
+        private static ScriptDatum GetArg(ReadOnlySpan<ScriptDatum> args, int index)
         {
             return index >= 0 && index < args.Length ? args[index] : ScriptDatum.Null;
         }

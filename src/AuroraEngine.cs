@@ -393,7 +393,7 @@ namespace AuroraScript
                     throw new AuroraException("The compiler did not produce a compiled block entry point.");
                 }
                 var target = method.CreateDelegate<ScriptFunctionDelegate>();
-                var compiled = new CompiledBlock(this, target, emissionSession.RegisteredDynamicDelegateIds);
+                var compiled = new CompiledBlock(this, target, emissionSession.RegisteredDynamicDelegateIds, blockPlan.Parameters.Count);
                 if (imports.Count > 0)
                     compiled.BindImports(options.Domain, imports.Select(import =>
                         new CompiledBlock.ImportBinding(import.LoadedModule,
@@ -619,7 +619,7 @@ namespace AuroraScript
             var domain = new ScriptDomain(this, domainGlobal, stateObject);
             var ctx = new ScriptContext(domain);
             var entryPoint = _entryPointDelegate ?? throw new AuroraException("The engine has not been built.");
-            entryPoint(ctx, Span<ScriptDatum>.Empty);
+            entryPoint(ctx, ReadOnlySpan<ScriptDatum>.Empty);
             return domain;
         }
     }

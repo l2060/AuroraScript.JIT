@@ -88,7 +88,7 @@ namespace AuroraScript.Runtime.Types
         /// Initializes a new <see cref="ScriptArray"/> from a span of <see cref="ScriptDatum"/>.
         /// </summary>
         /// <param name="array">The source span.</param>
-        public ScriptArray(Span<ScriptDatum> array) : base(NativePrototype)
+        public ScriptArray(ReadOnlySpan<ScriptDatum> array) : base(NativePrototype)
         {
             if (array.Length == 0)
             {

@@ -158,6 +158,20 @@ var result = domain.Execute("MAIN", "run");
 
 The entry source in this example must declare `@module(MAIN);`. An anonymous module can still initialize and be imported by other scripts, but host name-based APIs do not expose it.
 
+For repeated synchronous calls, pass `ScriptDatum` values directly. C# 13 and later support expanded arguments for the `params ReadOnlySpan<ScriptDatum>` overload. An array or a slice can also supply the values.
+
+```csharp
+ScriptDatum[] args = [ScriptDatum.FromNumber(10), ScriptDatum.FromNumber(20)];
+var sum = domain.Execute("MAIN", "add", args.AsSpan());
+var next = domain.Execute("MAIN", "add", sum, ScriptDatum.FromNumber(1));
+```
+
+`Execute`, `ClosureFunction.InvokeClr` and blocks without imports read a `ReadOnlySpan<ScriptDatum>` directly. Pass the domain explicitly for repeated calls to an unbound block.
+
+`Execute` and `CompiledBlock.Invoke` also accept `ReadOnlySpan<ScriptObject>`. The runtime converts the values needed by the callee to `ScriptDatum`. Fixed-parameter functions can ignore extra values. Rest parameters receive all remaining arguments and checked callbacks enforce their declared count.
+
+Temporary argument storage uses up to 32 inline slots per call. An imported block needs a contiguous buffer with its modules first, so each import occupies one slot. When the required buffer exceeds 32 slots the runtime creates an exact-sized array. For wide calls without imports, passing a reusable `ScriptDatum[]` or a slice avoids that allocation.
+
 Pass a `ScriptObject` as `userState` when a module needs per-execution host state. Script code binds that object with module-level `context` aliases. A typed alias requires a `[NativeType]` selected with `WithNativeTypes` or `AddNativeType`:
 
 ```csharp
