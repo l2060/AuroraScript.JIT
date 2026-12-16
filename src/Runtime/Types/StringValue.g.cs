@@ -372,12 +372,13 @@ namespace AuroraScript.Runtime.Types
         /// <summary>Replaces matches using native regex and text inputs.</summary>
         [ReceiverExport("replace", DynamicAdapter = nameof(REPLACE))]
         public static string ReplaceCore(string value, ScriptRegex search, string replacement) =>
-            search.Replace(value ?? string.Empty, replacement ?? "null", search.HasFlag("g"));
+            search == null ? ReplaceCore(value, "null", replacement ?? "null") :
+                search.Replace(value ?? string.Empty, replacement ?? "null", search.HasFlag("g"));
 
         /// <summary>Replaces matches using a native regex and callback.</summary>
         [ReceiverExport("replace", DynamicAdapter = nameof(REPLACE))]
         public static string ReplaceCore(ScriptContext ctx, string value, ScriptRegex search, ClosureFunction replacement) =>
-            ReplaceCallback(ctx, value ?? string.Empty, search, replacement, search.HasFlag("g"));
+            search == null ? value : ReplaceCallback(ctx, value ?? string.Empty, search, replacement, search.HasFlag("g"));
 
         private static string ReplaceCore(ScriptContext ctx, string value, Span<ScriptDatum> args)
         {
@@ -385,61 +386,43 @@ namespace AuroraScript.Runtime.Types
             {
                 return args.TryGetString(1, out var replacement) ? ReplaceCore(value, search, replacement) : value;
             }
-            if (args.TryGetRegex(0, out var regex))
-            {
-                var input = value ?? string.Empty;
-                var replaceAll = regex.HasFlag("g");
-                if (args.TryGetString(1, out var replacement))
-                    return regex.Replace(input, replacement, replaceAll);
-                if (args.TryGetFunction(1, out var callback)) return ReplaceCallback(ctx, input, regex, callback, replaceAll);
-            }
-            return value;
+            return args.TryGetRegex(0, out var regex) ? ReplaceCore(ctx, value, regex, args[1]) : value;
         }
 
-        // Keep closure creation exclusively on the callback path.
+        /// <summary>Preserves dynamic replacement semantics when only the regex is known.</summary>
+        [ReceiverExport("replace", DynamicAdapter = nameof(REPLACE))]
+        public static string ReplaceCore(ScriptContext ctx, string value, ScriptRegex search, ScriptDatum replacement)
+        {
+            if (ScriptDatum.TryGetFunction(in replacement, out var callback))
+                return ReplaceCore(ctx, value, search, callback);
+            return Extended.TryGetString(in replacement, out var text) ? ReplaceCore(value, search, text) : value;
+        }
+
+        // Regex.Replace invokes its evaluator synchronously. Restore the outer call on
+        // reentry and clear the thread's references even if the script callback throws.
+        [ThreadStatic]
+        private static (ScriptContext Context, ClosureFunction Callback, string Input) s_replacement;
+
         private static string ReplaceCallback(ScriptContext ctx, string input, ScriptRegex regex, ClosureFunction callback, bool replaceAll)
         {
-            return regex.Replace(input, match =>
+            var previous = s_replacement;
+            s_replacement = (ctx, callback, input);
+            try { return regex.Replace(input, EvaluateReplacement, replaceAll); }
+            finally { s_replacement = previous; }
+        }
+
+        private static string EvaluateReplacement(Match match)
+        {
+            var (ctx, callback, input) = s_replacement;
+            var count = match.Groups.Count + 2;
+            if (count <= DatumBuffer8.Capacity)
             {
-                var argumentCount = match.Groups.Count + 2;
-                switch (argumentCount)
-                {
-                    case 3:
-                        {
-                            DatumBuffer3 callbackArgs = default;
-                            return InvokeReplaceCallback(ctx, callback, input, match, callbackArgs);
-                        }
-                    case 4:
-                        {
-                            DatumBuffer4 callbackArgs = default;
-                            return InvokeReplaceCallback(ctx, callback, input, match, callbackArgs);
-                        }
-                    case 5:
-                        {
-                            DatumBuffer5 callbackArgs = default;
-                            return InvokeReplaceCallback(ctx, callback, input, match, callbackArgs);
-                        }
-                    case 6:
-                        {
-                            DatumBuffer6 callbackArgs = default;
-                            return InvokeReplaceCallback(ctx, callback, input, match, callbackArgs);
-                        }
-                    case 7:
-                        {
-                            DatumBuffer7 callbackArgs = default;
-                            return InvokeReplaceCallback(ctx, callback, input, match, callbackArgs);
-                        }
-                    case 8:
-                        {
-                            DatumBuffer8 callbackArgs = default;
-                            return InvokeReplaceCallback(ctx, callback, input, match, callbackArgs);
-                        }
-                    default:
-                        var rentedArgs = CallOps.RentArguments(argumentCount);
-                        try { return InvokeReplaceCallback(ctx, callback, input, match, rentedArgs.AsSpan(0, argumentCount)); }
-                        finally { CallOps.ReturnArguments(rentedArgs, argumentCount); }
-                }
-            }, replaceAll);
+                DatumBuffer8 args = default;
+                return InvokeReplaceCallback(ctx, callback, input, match, args[..count]);
+            }
+            var rented = CallOps.RentArguments(count);
+            try { return InvokeReplaceCallback(ctx, callback, input, match, rented.AsSpan(0, count)); }
+            finally { CallOps.ReturnArguments(rented, count); }
         }
 
         /// <summary>Pads with the first UTF-16 code unit, preserving the existing width and empty-pad behavior.</summary>

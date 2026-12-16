@@ -184,18 +184,10 @@ public sealed class NativeObjectDirectCallTests
     public async Task NativeObjectStaticsBindFromHostExportMetadata()
     {
         using var workspace = new TestWorkspace();
-        workspace.WriteSource(
-            "global.as",
-            """
-            @global();
-            declare type Vec2 {
-                constructor(Number x, Number y);
-                Number x;
-                static const Number DIMENSIONS;
-                static func from(Number x, Number y) Vec2;
-                static func length(Number x, Number y) Number;
-            }
-            """);
+        var declarations = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(Vec2)))
+            .Compiler.GenerateNativeDeclarations();
+        Assert.Contains("static const Number DIMENSIONS = 2;", declarations);
+        workspace.WriteSource("native.global.as", declarations);
         workspace.WriteSource(
             "main.as",
             """

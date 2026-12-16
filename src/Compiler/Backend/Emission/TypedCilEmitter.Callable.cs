@@ -83,8 +83,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 delegateSignature = new Type[parameterTypes.Length + 2];
                 delegateSignature[0] = typeof(ScriptContext);
                 for (var i = 0; i < parameterTypes.Length; i++)
-                    delegateSignature[i + 1] = GetNativeParameterType(parameterTypes[i]);
-                delegateSignature[^1] = returnsVoid ? typeof(void) : GetNativeParameterType(returnType);
+                    delegateSignature[i + 1] = NarrowIntegerInfo.For(callable.Parameters[i].DeclaredType?.Name)?.ClrType
+                        ?? GetNativeParameterType(parameterTypes[i]);
+                delegateSignature[^1] = returnsVoid ? typeof(void) :
+                    NarrowIntegerInfo.For(callable.ReturnType?.Name)?.ClrType ?? GetNativeParameterType(returnType);
             }
             plan.SetNativeSignature(parameterTypes, delegateSignature, returnType);
             return plan;
@@ -97,6 +99,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return false;
             for (var i = 0; i < plan.ParameterTypes.Length; i++)
             {
+                if (NarrowIntegerInfo.For(plan.Callable.Parameters[i].DeclaredType?.Name) is { } narrow &&
+                    !FitsNarrowInteger(call.Arguments[i], narrow)) return false;
                 var type = plan.ParameterTypes[i];
                 var flow = type.Type;
                 var actual = _code.GetExpressionType(call.Arguments[i]);

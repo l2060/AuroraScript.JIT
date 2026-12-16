@@ -234,6 +234,7 @@ namespace AuroraScript.Compiler.Backend.Plans
         public bool HasDefaultParameters { get; set; }
         public bool HasRestParameter => Declaration.Signature.HasRest;
         public bool IsReassigned { get; set; }
+        public bool HasFixedModuleCall { get; set; }
         public Fallthrough BodyFallthrough { get; set; }
         public bool HasProtectedRegion { get; set; }
         public bool HasReturnInFinally { get; set; }

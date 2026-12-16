@@ -61,6 +61,6 @@ internal static class CallableDisplay
         if (parameter.IsSpreadOperator) builder.Append("...");
         builder.Append(parameter.Name?.Value);
         if (parameter.Parent is AmbientMemberDeclaration && parameter.Initializer != null)
-            builder.Append(" = ").Append(NativeDefault.Format(parameter.Initializer));
+            builder.Append(" = ").Append(NativeLiteral.Format(parameter.Initializer));
     }
 }

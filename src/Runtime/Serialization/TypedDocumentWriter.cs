@@ -392,6 +392,15 @@ namespace AuroraScript.Runtime.Serialization
             WriteRawValue(value, clrRegistration: default);
         }
 
+        internal void WriteNativeHex(uint value)
+        {
+            Span<char> buffer = stackalloc char[10];
+            buffer[0] = '0';
+            buffer[1] = 'x';
+            value.TryFormat(buffer[2..], out _, "X8", CultureInfo.InvariantCulture);
+            _builder.Append(buffer);
+        }
+
         private void WriteNativeTypedDocument(INativeTypedDocument document)
         {
             var output = new TypedDocumentOutput(ref this);

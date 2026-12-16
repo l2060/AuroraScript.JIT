@@ -40,9 +40,13 @@ namespace AuroraScript.Compiler.Backend
                             members.Add(Signature(method.MemberName, current.Method, current.ParameterKinds.Length));
                 }
 
-                foreach (var (key, field) in _constants.Where(p => p.Key.GlobalName == name)
+                foreach (var (key, field) in _constants
+                    .Where(p => p.Key.GlobalName == name && IsSelectedOwner(name, p.Value.DeclaringType))
                     .OrderBy(p => p.Key.MemberName, StringComparer.Ordinal))
-                    members.Add(Field(key.MemberName, field, field.FieldType, true, true));
+                    members.Add(new NativeApiMember(MemberName(key.MemberName), "const", true, DeclarationType(field.FieldType),
+                        Array.Empty<NativeApiParameter>(), Description(field),
+                        ConstantLiteral: typeof(ScriptObject).IsAssignableFrom(field.FieldType)
+                            ? null : NativeLiteral.Format(NativeLiteral.FieldValue(field))));
                 var keys = _exports.Keys.AsEnumerable();
                 if (_dynamicSignatures != null) keys = keys.Union(_dynamicSignatures.Keys);
                 foreach (var key in keys.Where(k => k.GlobalName == name).OrderBy(k => k.MemberName, StringComparer.Ordinal))
@@ -53,8 +57,8 @@ namespace AuroraScript.Compiler.Backend
             Array.Sort(result, (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
             return new NativeApi(result);
 
-            NativeApiMember Field(string member, MemberInfo info, Type type, bool readOnly, bool isStatic = false) =>
-                new(MemberName(member), readOnly ? "const" : "var", isStatic, DeclarationType(type),
+            NativeApiMember Field(string member, MemberInfo info, Type type, bool readOnly) =>
+                new(MemberName(member), readOnly ? "const" : "var", false, DeclarationType(type),
                     Array.Empty<NativeApiParameter>(), Description: Description(info));
         }
 
@@ -92,7 +96,7 @@ namespace AuroraScript.Compiler.Backend
                 while (!used.Add(id)) id += "_";
                 var element = DeclarationParameterType(type, out var variadic);
                 args[i] = new NativeApiParameter(id, DeclarationType(element), variadic,
-                    parameter.HasDefaultValue ? NativeDefault.Format(parameter.DefaultValue) : null,
+                    parameter.HasDefaultValue ? NativeLiteral.FormatDefault(parameter.DefaultValue) : null,
                     parameter.GetCustomAttribute<ScriptDocAttribute>()?.Text);
             }
             return new NativeApiMember(MemberName(name), method is ConstructorInfo ? "constructor" : "func",
@@ -113,6 +117,7 @@ namespace AuroraScript.Compiler.Backend
 
         internal string DeclarationType(Type type)
         {
+            if (NarrowIntegerInfo.For(type) is { } narrow) return narrow.Name;
             if (type == typeof(void)) return "void";
             if (type == typeof(ScriptObject)) return "Object";
             if (type == typeof(ScriptArray)) return "Array";

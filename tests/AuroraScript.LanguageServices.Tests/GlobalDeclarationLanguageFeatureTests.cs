@@ -19,6 +19,111 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
         Directory.CreateDirectory(_root);
     }
 
+    [Theory]
+    [InlineData("console.log(\"RED=\",Color.);")]
+    [InlineData("console.log(Color., 1);")]
+    [InlineData("console.log(Color.")]
+    [InlineData("var colors = [Color., 1];")]
+    [InlineData("Color.")]
+    public void StaticMembersCompleteInsideExpressionsAndUnfinishedCalls(string statement)
+    {
+        using var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "native.global.as"), """
+            @global();
+            declare type Color {
+                static const Color RED;
+                static func fromHex(String text) Color;
+                var uint8 alpha;
+            }
+            """);
+        var main = "@module(MAIN);\n" + statement;
+        service.OpenOrUpdateDocument(path, main);
+        var items = service.GetCompletions(path, PositionAfter(main, "Color.")).Items;
+        Assert.Contains(items, i => i.Label == "RED");
+        Assert.Contains(items, i => i.Label == "fromHex");
+        Assert.DoesNotContain(items, i => i.Label is "alpha" or "Array");
+    }
+
+    [Fact]
+    public void MemberOfNativeConstantCompletesAsInstanceInArgument()
+    {
+        using var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "native.global.as"), """
+            @global();
+            declare type Color { static const Color RED; var uint8 alpha; }
+            """);
+        const string main = "@module(MAIN);\nconsole.log(Color.RED.);";
+        service.OpenOrUpdateDocument(path, main);
+        var items = service.GetCompletions(path, PositionAfter(main, "Color.RED.")).Items;
+        Assert.Contains(items, i => i.Label == "alpha");
+        Assert.DoesNotContain(items, i => i.Label == "RED");
+    }
+
+    [Theory]
+    [InlineData("console.log(Math.);")]
+    [InlineData("console.log(Math.")]
+    public void BuiltinMembersCompleteInArgumentsWithOrWithoutWorkspace(string statement)
+    {
+        using var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        var main = "@module(MAIN);\nvar unrelated = 1;\n" + statement;
+        var position = PositionAfter(main, "Math.");
+        Assert.Contains(service.GetCompletions(path, main, position).Items, i => i.Label == "PI");
+        service.OpenOrUpdateDocument(path, main);
+        var items = service.GetCompletions(path, position).Items;
+        Assert.Contains(items, i => i.Label == "PI");
+        Assert.DoesNotContain(items, i => i.Label == "unrelated");
+    }
+
+    [Fact]
+    public void NativeMembersExcludeUnrelatedObjectsWithTheSameName()
+    {
+        using var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "native.global.as"), """
+            @global();
+            declare type Color { static const Color RED; var uint8 alpha; }
+            """);
+        const string main = """
+            @module(MAIN);
+            var Color c = Color.RED;
+            console.log(c.);
+            func other() { var c = { unrelated: 1 }; }
+            """;
+        service.OpenOrUpdateDocument(path, main);
+        var items = service.GetCompletions(path, PositionAfter(main, "c.")).Items;
+        Assert.Contains(items, i => i.Label == "alpha");
+        Assert.DoesNotContain(items, i => i.Label == "unrelated");
+    }
+
+    [Fact]
+    public void NativeConstantAndMemberHoversPreserveObjectAndByteTypes()
+    {
+        var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "native.global.as"), """
+            @global();
+            declare type Color {
+                static const Color RED;
+                var uint8 alpha;
+                func withAlpha(uint8 value) Color;
+            }
+            """);
+        const string main = """
+            @module(MAIN);
+            export func run() {
+                const Color color = Color.RED.withAlpha(10);
+                return color.alpha;
+            }
+            """;
+        service.OpenOrUpdateDocument(path, main);
+        Assert.Contains("Color RED", service.GetHover(path, PositionOf(main, "RED"))!.Contents);
+        Assert.Contains("uint8 value", service.GetHover(path, PositionOf(main, "withAlpha"))!.Contents);
+        Assert.Contains("uint8 alpha", service.GetHover(path, PositionOf(main, "alpha"))!.Contents);
+    }
+
     [Fact]
     public void OverloadedNativeMembersShareHoverAndSelectTheCalledDefinitionAndReturnType()
     {
@@ -351,7 +456,7 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
             """
             @global();
             declare type Stats {
-                static const Number PI;
+                static const Number PI = 3.141592653589793;
                 static func mean(Number a, Number b) Number;
             }
             declare type Vec2 {
@@ -368,6 +473,7 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
             @module(MAIN);
             export func run() {
                 Stats.mean(1, 2);
+                var pi = Stats.PI;
                 var vec = new Vec2(3, 4);
                 vec.length();
                 Vec2.from(5, 6);
@@ -404,6 +510,8 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
         Assert.Contains(staticMembers.Items, item => item.Label == "DIMENSIONS");
         Assert.DoesNotContain(staticMembers.Items, item => item.Label == "x");
 
+        var piHover = service.GetHover(mainPath, PositionOf(main, "PI"));
+        Assert.Contains("static const Number PI = 3.141592653589793", piHover!.Contents, StringComparison.Ordinal);
         var meanHover = service.GetHover(mainPath, PositionOf(main, "mean"));
         Assert.NotNull(meanHover);
         Assert.Contains("func mean(Number a, Number b) Number", meanHover!.Contents, StringComparison.Ordinal);

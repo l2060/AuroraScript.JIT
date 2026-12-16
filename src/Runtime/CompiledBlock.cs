@@ -90,7 +90,7 @@ namespace AuroraScript.Runtime
         /// </summary>
         public ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptDatum> arguments)
         {
-            ThrowIfDisposed();
+            ValidateInvocation(domain);
             var context = domain.ContextPool.Rent(domain, domain.UserState, null, null);
             try { return InvokeCore(context, arguments); }
             finally { context.Release(); }
@@ -101,7 +101,7 @@ namespace AuroraScript.Runtime
         /// </summary>
         public ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptObject> arguments)
         {
-            ThrowIfDisposed();
+            ValidateInvocation(domain);
             if (arguments.Length > _parameterCount) arguments = arguments[.._parameterCount];
             var context = domain.ContextPool.Rent(domain, domain.UserState, null, null);
             try
@@ -161,7 +161,7 @@ namespace AuroraScript.Runtime
         /// </summary>
         public ScriptDatum Invoke(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)
         {
-            ThrowIfDisposed();
+            ValidateInvocation(context.Domain);
             return InvokeCore(context, arguments);
         }
 
@@ -218,6 +218,13 @@ namespace AuroraScript.Runtime
             _target = null;
             _boundDomain = null;
             _imports = Array.Empty<ImportBinding>();
+        }
+
+        private void ValidateInvocation(ScriptDomain domain)
+        {
+            ThrowIfDisposed();
+            if (!ReferenceEquals(domain.Engine, _engine))
+                throw new AuroraException("A compiled block requires a domain from the engine that compiled it.");
         }
 
         private void ThrowIfDisposed()

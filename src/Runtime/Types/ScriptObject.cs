@@ -41,7 +41,7 @@ namespace AuroraScript.Runtime.Types
 
         internal HiddenClass hiddenClass = HiddenClass.Root;
 
-        /// <summary>Generated native members cannot also occupy dynamic property slots.</summary>
+        /// <summary>Returns whether a dynamic definition would shadow a protected member.</summary>
         protected internal virtual bool IsNativeMember(string key) => false;
 
         /// <summary>Shared immutable keys for the generated enumerable instance members.</summary>
@@ -446,33 +446,34 @@ namespace AuroraScript.Runtime.Types
         {
             var propertyFlags = (writeable ? PropertyFlags.Writable : 0)
                 | (enumerable ? PropertyFlags.Enumerable : 0);
-            if (hiddenClass.TryGet(key, out var existing))
-            {
-                propertyFlags |= existing.Flags &
-                    (PropertyFlags.ModuleExport | PropertyFlags.NativeFunction);
-            }
-            InternalDefine(key, value, propertyFlags, force, context);
+            InternalDefine(key, value, propertyFlags, force, context,
+                preserve: PropertyFlags.ModuleExport | PropertyFlags.NativeFunction);
         }
 
         internal void InternalDefine(
             string key,
             ScriptDatum value,
             PropertyFlags propertyFlags,
-            bool force = false, ScriptContext context = null)
+            bool force = false, ScriptContext context = null,
+            PropertyFlags preserve = PropertyFlags.None)
         {
             if (Immutable) return;
             EnsureWritable();
-            if (IsNativeMember(key)) ThrowHelper.ThrowDisableWritable();
+            if (IsNativeMember(key)) ThrowHelper.ThrowProtectedMember(key);
 
-            bool alreadyExists = hiddenClass.TryGet(key, out var meta);
-            if (alreadyExists)
+            if (hiddenClass.TryGet(key, out var meta))
             {
                 if (!force && !meta.Writable) ThrowHelper.ThrowDisableWritable();
+                propertyFlags |= meta.Flags & preserve;
                 if (hiddenClass.DeclaredType is { } type && meta.Slot < type.Count)
                 {
                     if (propertyFlags != meta.Flags || value.Reference is BondingAccessor)
                         throw new AuroraRuntimeException($"Cannot redefine declared field '{key}'.");
-                    propertyValues[meta.Slot] = type.ValidateWrite(meta.Slot, context, value);
+                    value = type.ValidateWrite(meta.Slot, context, value);
+                }
+                if (propertyFlags == meta.Flags)
+                {
+                    propertyValues[meta.Slot] = value;
                     return;
                 }
             }

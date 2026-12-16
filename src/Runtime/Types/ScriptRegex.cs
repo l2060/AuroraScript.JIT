@@ -40,18 +40,10 @@ namespace AuroraScript.Runtime.Types
         /// <param name="value">The datum to test.</param>
         /// <returns>True if a match is found; otherwise, false.</returns>
         [Export("test", DynamicAdapter = nameof(TEST))]
-        public bool Test(string value) => _regex.Match(value ?? "null").Success;
+        public bool Test(string value) => value != null && _regex.IsMatch(value);
 
         /// <summary>Tests a dynamic input, accepting only strings.</summary>
-        public bool Test(ScriptDatum value)
-        {
-            if (value.Kind == ValueKind.String)
-            {
-                var result = _regex.Match(value.StringText);
-                return result.Success;
-            }
-            return false;
-        }
+        public bool Test(ScriptDatum value) => value.Kind == ValueKind.String && _regex.IsMatch(value.StringText);
 
         /// <summary>
         /// Executes a single match against the provided string.

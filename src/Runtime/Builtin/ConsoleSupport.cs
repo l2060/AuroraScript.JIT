@@ -123,6 +123,7 @@ namespace AuroraScript.Runtime.Builtin
                 if (i != 0) line.AppendLiteral(", ");
                 ref readonly var value = ref args[i];
                 if (value.IsDouble) line.AppendFormatted(value.Number);
+                else if (value.Reference is ISpanFormattable formatted) line.AppendFormatted(formatted);
                 else line.AppendLiteral(DatumToString(ctx, value));
             }
             return line.ToStringAndClear();
@@ -144,8 +145,8 @@ namespace AuroraScript.Runtime.Builtin
 
             if (datum.Kind.Include(ValueKind.Object))
             {
-                var jsonDocument = ctx.Engine.Options.Runtime.JsonSerializer.Serialize(datum, ctx.Engine.Options, false);
-                return jsonDocument;
+                if (datum.Reference is ISpanFormattable formatted) return formatted.ToString(null, null);
+                return ctx.Engine.Options.Runtime.JsonSerializer.Serialize(datum, ctx.Engine.Options, false);
             }
             return ScriptDatum.ToString(datum);
         }

@@ -21,6 +21,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (saved.Kind == StackValueKind.Datum && preferred != StackValueKind.Datum)
             {
                 var type = _code.GetExpressionType(expression);
+                if (preferred == StackValueKind.Object && _code.GetNativeObjectType(expression) is { } native)
+                {
+                    _il.Emit(OpCodes.Ldloca, saved.Local);
+                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumReference);
+                    _il.Emit(OpCodes.Castclass, native.ClrType);
+                    kind = StackValueKind.Object;
+                    return true;
+                }
                 if (FlowValueTypeFacts.IsNumeric(type) || type == FlowValueType.Boolean)
                 {
                     kind = EmitScalarDatumGetter(_il, type, saved.Local);
@@ -40,6 +48,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             kind = default;
             if (_code.Prediction is not { } prediction ||
                 prediction.Types == null && prediction.NativeTypes == null || _guardedRoots.Contains(expression)) return false;
+            // A proven string addition already accepts either kind on the other side.
+            if (expression is BinaryExpression add && add.Operator == Operator.Add &&
+                _code.GetExpressionType(add) == FlowValueType.String) return false;
             var operands = GetGuardOperands(expression);
             if (operands == null) return false;
             Dictionary<Expression, FlowValueType> guards = null;
@@ -267,8 +278,8 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitObjectTypeGuard(LocalBuilder value, Type expected, Label fallback)
         {
-            _il.Emit(OpCodes.Ldloc, value);
-            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumToObject);
+            _il.Emit(OpCodes.Ldloca, value);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumReference);
             _il.Emit(OpCodes.Isinst, expected);
             _il.Emit(OpCodes.Brfalse, fallback);
         }

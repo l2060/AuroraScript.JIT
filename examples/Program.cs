@@ -38,6 +38,7 @@ namespace Examples
             compiler.MaxDegreeOfParallelism = 0;
             compiler.ExtName = "as";
             compiler.Mode = CompilationMode.Persistence;
+            compiler.AddNativeType<ColorSupport>();
             compiler.AddNativeType<Vec2>();
             compiler.AddNativeType<UserState>();
             compiler.AddNativeType<StatsSupport>();

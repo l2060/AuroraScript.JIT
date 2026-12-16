@@ -152,6 +152,14 @@ namespace AuroraScript.Runtime.Serialization
             WriteValue(ScriptDatum.FromNumber(value));
         }
 
+        /// <summary>Writes a uint32 Number as an unquoted, eight-digit hexadecimal scalar.</summary>
+        public void WriteHexValue(uint value)
+        {
+            EnsureKind(BodyKind.Scalar);
+            _writer.WriteNativeHex(value);
+            _written = 1;
+        }
+
         /// <summary>Writes a signed 64-bit integer as the whole scalar body.</summary>
         public void WriteValue(long value)
         {

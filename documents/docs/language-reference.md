@@ -249,6 +249,8 @@ The source-level primitive and collection forms are:
 | Type | Script spelling and construction | Notes |
 | --- | --- | --- |
 | `number` | `42`, `3.14`, `6e2`, `10000D`, `100_00` | Unsuffixed numeric literals have double-precision Number semantics. The compiler may store exact values as `Int32`. Suffix `D`/`d` forces `Number`. |
+| `int8`, `uint8` | `var uint8 alpha = 255;` | Exact Number in -128..127 or 0..255 respectively. |
+| `int16`, `uint16` | `func read(uint16 index) int16` | Exact Number in -32768..32767 or 0..65535 respectively. |
 | `int32` constraint | `func index(int32 value) int32` | Compile-time/ABI constraint for an exact signed 32-bit integer. The runtime value remains a number and `typeof` remains `"number"`; `new int32` is invalid. |
 | `uint32` constraint | `func word(uint32 value) uint32`, `0xD76AA478u` | Compile-time/ABI constraint for an exact unsigned 32-bit integer. The runtime value remains a number and `typeof` remains `"number"`; suffix `U`/`u` selects unsigned 32-bit storage. |
 | `int64` | `1L`, `9223372036854775807L`, `func id(int64 v) int64` | First-class signed 64-bit integer. `typeof` is `"int64"`; `new int64` is invalid. Same-kind arithmetic wraps like CLR `long`. |
@@ -330,6 +332,13 @@ For example, `var n = 1 as int32; n = 1.5;` is valid.
 A local callback copied to another local with the same signature declaration
 keeps its checked target. Passing it to dynamic code still exposes a callable
 that checks arguments and results.
+
+The 8-bit and 16-bit constraints accept finite integral numbers and reject negative zero.
+A check applies to a declaration, assignment, argument, return, field or `as` expression.
+Native signatures preserve the corresponding signed or unsigned CLR parameter and return widths.
+Arithmetic widens. Adding two `uint8` values of 200 and 100 gives 300. Storing
+that result in a `uint8` binding fails before the write. `typeof` reports
+`"number"`. Packed array element stores follow the array's conversion rules.
 
 `int32` requires a finite integral Number in `-2147483648..2147483647`;
 `uint32` requires `0..4294967295`. Both reject negative zero. Assertions do not
@@ -556,8 +565,17 @@ alias. A typed global like `declare var Number rate;` checks reads and writes.
 ```as
 @global();
 
+declare type Color {
+    constructor(uint8 r, uint8 g, uint8 b, uint8 a = 255);
+    static const Color RED;
+    static const uint32 RED_RGBA = 0xFF0000FF;
+    static const String FORMAT = "RGBA";
+    func toRgba() uint32;
+    func clone() Color;
+}
+
 declare type Stats {
-    static const Number PI;
+    static const Number PI = 3.141592653589793;
     static func mean(Number a, Number b) Number;
 }
 
@@ -565,7 +583,7 @@ declare type Vec2 {
     constructor(Number x, Number y);
     Number x;
     func length() Number;
-    static const Number DIMENSIONS;
+    static const Number DIMENSIONS = 2;
     static func from(Number x, Number y) Vec2;
 }
 ```
@@ -648,6 +666,8 @@ declare type Stats {
 A script directory can contain multiple `@global()` files. The compiler identifies them by the header, independently of the file name. For example, `global.as` can declare host variables and callbacks, and `native.global.as` can contain generated NativeType declarations. Both files contribute to the same global namespace. A type must be declared in a single file.
 
 Global declarations create compiler symbols for binding, duplicate checks, and `const` assignment checks, but do not emit module initialization code or create runtime module properties. `declare var/const` must use one simple name and cannot have an initializer or destructuring pattern. Reads and writes of declared external variables resolve through the script domain `global` unless a local variable shadows the name. Duplicate global names across `@global()` files are rejected; functions do not support overloads. For native instance members, the registered exports supply the compiler's type information.
+
+Built-in types, read-only NativeType registrations and CLR aliases registered at engine creation keep their global bindings across domains and hot patches. Assigning to `Array`, replacing `global["Array"]`, deleting `global.Array` or copying a replacement with `Object.assign` raises a runtime error. A local `var Array` shadows the name within its scope. Array instances still support element writes, `push` and other mutations.
 
 ## Scope
 

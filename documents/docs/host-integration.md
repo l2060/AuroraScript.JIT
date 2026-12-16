@@ -591,6 +591,10 @@ member that does not exist produces a non-fatal compilation warning. Warnings
 are available through `AuroraEngine.CompilationWarnings`; the host decides how
 to display or log them. Dynamic receivers remain unrestricted.
 
+Use `engine.NewEnvironment()` to prepare a global environment before passing it to `engine.CreateDomain(environment)`. Each domain inherits the global type bindings of its own engine. The engine global itself and environments from other engines are invalid arguments. Invoke a `CompiledBlock` with a domain or context from the engine that compiled it.
+
+Built-in types, read-only NativeType registrations and frozen CLR aliases are protected against reassignment, deletion and forced property copies. For a domain-specific service that can change at runtime, use a writable global under a separate name.
+
 Expose a host object or delegate to one domain:
 
 ```csharp
@@ -646,13 +650,68 @@ The export uses generated metadata for the selected types. It excludes built-ins
 importable packages, replaceable members, implicit receivers and `ScriptContext`.
 Dynamic values stay unannotated. Each registered signature is checked against
 the selected exports. A declaration never grants access to a CLR member.
+
+### Exported constants
+
+Mark a public `const` or `static readonly` scalar field with `[Export]`. The
+generator reads its value when writing `native.global.as`. Accessing a static
+field can run the host type initializer. Use values that stay stable across
+export and deployment. The linker checks declared values against registered
+fields. Instance fields and getters describe access and type only.
+
+| CLR field | Script type | Generated literal |
+|---|---|---|
+| `sbyte` | `int8` | `-128` |
+| `byte` | `uint8` | `255` |
+| `short` | `int16` | `-32768` |
+| `ushort` | `uint16` | `65535` |
+| `int` | `int32` | `-1` |
+| `uint` | `uint32` | `0xFFFF0000` |
+| `long` | `int64` | `-9223372036854775808L` |
+| `ulong` | `uint64` | `18446744073709551615UL` |
+| `float`, `double` | `Number` | `3.141592653589793` |
+| `bool` | `Boolean` | `false` |
+| `string` | `String` | `"RGBA"`, `""`, `null` |
+
+`aurora_get_native_type` exposes the literal in `signature` and its value in
+`value`. The tool returns `int64` and `uint64` values as decimal strings to
+preserve every digit in JSON clients. A declared `null` has a JSON null value.
+A declaration without a literal omits the `value` key.
+
+### Native object references
+
+Register each referenced type with the compiler. Use its concrete CLR type for
+exported fields, getters, setters, parameters and results. A public `static readonly`
+field of a registered native type exports a shared reference. Its declaration
+records the type and name, for example `static const Color RED;`. The binding
+is constant. Call `Frozen()` on the instance before publishing it to protect
+its fields and dynamic properties from script writes. Host code remains responsible
+for writes from C#.
+
+The example host registers `Color` with byte channels and a packed `uint32`
+in `0xRRGGBBAA` order. A new color defaults to alpha 255. Named colors are
+frozen and `clone()` returns a writable copy.
+
+```as
+const Color shade = Color.RED.clone();
+shade.a = 128;
+const uint32 packed = shade.toRgba();
+const Color restored = Color.fromRgba(packed);
+const Color overlay = tdoc Color 0xFF000080;
+```
+
+`Color.RED_RGBA` is `0xFF0000FF`. `fromHex` accepts `#RRGGBB` or `#RRGGBBAA`
+and `toHex()` returns `#RRGGBBAA`. Use `toHex(false)` for `#RRGGBB`. `TypedDocumentOutput.WriteHexValue(uint)`
+writes the packed TDoc scalar as eight uppercase hexadecimal digits with a `0x`
+prefix. Scalar documents contain only the packed value.
+
 Static-only types omit a constructor. A minimal hand-written subset follows.
 
 ```as
 @global();
 
 declare type Stats {
-    static const Number PI;
+    static const Number PI = 3.141592653589793;
     static func mean(Number a, Number b) Number;
 }
 
@@ -661,7 +720,7 @@ declare type Vec2 {
     Number x;
     Number y;
     func length() Number;
-    static const Number DIMENSIONS;
+    static const Number DIMENSIONS = 2;
     static func from(Number x, Number y) Vec2;
 }
 ```
@@ -984,7 +1043,7 @@ The TDoc type-name prefix comes from `[NativeType]` through the engine catalog, 
 
 When flow analysis proves a local always holds one native object type, the compiler stores that local as the CLR type (`Vec2`) instead of `ScriptDatum`. Proven `new`, field reads/writes, `++`/`--`, compound assignments such as `+=`, and method calls bind to CLR constructors, fields, and methods (`newobj` / `ldfld` / `stfld` / `callvirt`) without boxing through `ScriptDatum`. Locals captured by closures, values reassigned to an unproven type, and receivers the compiler cannot prove (for example a function parameter) stay on the dynamic property protocol.
 
-Static `[Export]` methods and `public static readonly double` or `bool` constants
+Static `[Export]` methods and [exported constants](#exported-constants)
 live on the generated Type (`Vec2.Type`), like JavaScript class statics.
 Instance members stay on native instances. A static factory returning `Vec2`
 preserves the concrete native type proof, so subsequent instance access can
@@ -992,7 +1051,7 @@ remain on direct CLR calls.
 
 Rules:
 
-- Instance fields must be public `double`, `int`, `bool`, or `string`.
+- Public instance fields support `double`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `bool`, `string` and registered native object types.
 - Instance methods use the same Core signatures as static exports, without a `thisObject` parameter.
 - Script construction requires exactly one public constructor marked
   `[Export]`. With no marked constructor the Type is not constructible.
@@ -1007,6 +1066,7 @@ Rules:
 Supported Core parameter and return types:
 
 - `double`, `int`, `bool`, `string`
+- `sbyte`, `byte`, `short`, `ushort` and `uint` require exact integral Number values in the CLR range. The generated adapter validates dynamic inputs. Proven calls pass the CLR value directly.
 - CLR `int` aligns with the lowercase script `int32` constraint. Source
   `int32` boundaries and `[AuroraParam(MatchLevel.Exact)] int` require an
   exact integral Number in signed 32-bit range; weak host adapters retain
@@ -1041,7 +1101,7 @@ when no fixed signature matches. It stores up to eight values in a local buffer
 and rents a buffer for larger calls. A spread expression such as
 `console.log(...values)` uses the dynamic adapter.
 
-Public static `readonly double` or `readonly bool` fields marked `[Export]` become script constants. Unshadowed reads emit `ldsfld` and preserve Number or Boolean identity, without boxing.
+For unshadowed native constants, the compiler emits `ldsfld` for `static readonly` fields and loads CLR literals directly for `const` fields. Both paths preserve the script type without boxing.
 
 `[AuroraParam(MatchLevel.Exact)]` or `Strict` tightens adapter coercion. `MatchFailure` controls adapter mismatch: `Default` infers NaN for numeric returns and null otherwise; `Throw` raises `AuroraRuntimeException`.
 

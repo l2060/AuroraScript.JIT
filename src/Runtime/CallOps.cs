@@ -10,35 +10,43 @@ namespace AuroraScript.Runtime
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke0(ScriptDatum function, ScriptContext context) =>
-            ScriptDatum.ToObject(function).Invoke(context);
+            function.Reference is ClosureFunction closure ? closure.Invoke0(context) :
+                ScriptDatum.ToObject(function).Invoke(context);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke1(ScriptDatum function, ScriptContext context, ScriptDatum arg0) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0);
+            function.Reference is ClosureFunction closure ? closure.Invoke1(context, arg0) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke2(ScriptDatum function, ScriptContext context, ScriptDatum arg0, ScriptDatum arg1) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0, arg1);
+            function.Reference is ClosureFunction closure ? closure.Invoke2(context, arg0, arg1) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0, arg1);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke3(ScriptDatum function, ScriptContext context, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2);
+            function.Reference is ClosureFunction closure ? closure.Invoke3(context, arg0, arg1, arg2) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke4(ScriptDatum function, ScriptContext context, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3);
+            function.Reference is ClosureFunction closure ? closure.Invoke4(context, arg0, arg1, arg2, arg3) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke5(ScriptDatum function, ScriptContext context, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3, arg4);
+            function.Reference is ClosureFunction closure ? closure.Invoke5(context, arg0, arg1, arg2, arg3, arg4) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3, arg4);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke6(ScriptDatum function, ScriptContext context, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3, arg4, arg5);
+            function.Reference is ClosureFunction closure ? closure.Invoke6(context, arg0, arg1, arg2, arg3, arg4, arg5) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3, arg4, arg5);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Invoke7(ScriptDatum function, ScriptContext context, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5, ScriptDatum arg6) =>
-            ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3, arg4, arg5, arg6);
+            function.Reference is ClosureFunction closure ? closure.Invoke7(context, arg0, arg1, arg2, arg3, arg4, arg5, arg6) :
+                ScriptDatum.ToObject(function).Invoke(context, arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty0(ScriptDatum receiver, ScriptContext context, string name)

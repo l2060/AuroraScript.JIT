@@ -268,10 +268,19 @@ namespace AuroraScript.Compiler.Backend.Analysis
             public void ApplyLocalContracts()
             {
                 if (_localLambdas == null) return;
-                foreach (var local in _localLambdas.Values)
+                foreach (var (variable, local) in _localLambdas)
                 {
+                    // Direct invocation skips the checked view. A declared signature must
+                    // govern the lambda body before we can use its scalar entry.
+                    if (variable.DeclaredType != null &&
+                        TypeReferenceFacts.TryGetFunctionType(_module.Declaration, variable.DeclaredType, out var declared) &&
+                        declared.IsStrong)
+                    {
+                        ApplyIfComplete(local.Function, declared, allowsNull: false);
+                        if (local.Function.CallableType != declared) continue;
+                    }
                     // Assignments, escaping reads and uses with another contract keep the ordinary closure.
-                    if (!local.Conflict && local.Contract != null && local.References == local.ContractUses)
+                    if (variable.DeclaredType == null && !local.Conflict && local.Contract != null && local.References == local.ContractUses)
                         ApplyIfComplete(local.Function, local.Contract, local.AllowsNull);
                     else if (local.Calls != null && local.References == local.Calls.Count && CanSpecializeLambda(local.Function))
                     {

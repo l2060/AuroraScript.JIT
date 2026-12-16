@@ -21,7 +21,8 @@ public sealed class TypeCheckTests
         foreach (var type in Enum.GetValues<CheckedType>())
         {
             var name = type.ToString();
-            if (type is CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64)
+            if (type is CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64 ||
+                NarrowIntegerInfo.For(type) != null)
             {
                 Assert.False(FlowValueTypeFacts.IsCheckedTypeName(name));
                 name = name.ToLowerInvariant();
@@ -40,7 +41,7 @@ public sealed class TypeCheckTests
     {
         foreach (var type in Enum.GetValues<CheckedType>())
         {
-            var method = typeof(TypeCheckOps).GetMethod("Check" + type);
+            var method = TypedRuntimeMetadata.GetTypeCheck(type);
             Assert.NotNull(method);
             Assert.True(method.MethodImplementationFlags.HasFlag(
                 MethodImplAttributes.AggressiveInlining));
@@ -65,6 +66,10 @@ public sealed class TypeCheckTests
                     value as Null,
                     value as Boolean,
                     value as Number,
+                    value as int8,
+                    value as uint8,
+                    value as int16,
+                    value as uint16,
                     value as int32,
                     value as uint32,
                     value as int64,
@@ -88,30 +93,13 @@ public sealed class TypeCheckTests
             """,
             CompilationMode.Persistence);
 
-        using var stream = File.OpenRead(
-            Path.Combine(workspace.Root, "test-output.dll"));
-        using var peReader = new PEReader(stream);
-        var reader = peReader.GetMetadataReader();
-        var calls = reader.MemberReferences
-            .Where(handle =>
-            {
-                var member = reader.GetMemberReference(handle);
-                if (member.Parent.Kind != HandleKind.TypeReference) return false;
-                var parent = reader.GetTypeReference(
-                    (TypeReferenceHandle)member.Parent);
-                return reader.GetString(parent.Name) == nameof(TypeCheckOps);
-            })
-            .Select(handle => reader.GetString(
-                reader.GetMemberReference(handle).Name))
-            .ToHashSet(StringComparer.Ordinal);
-
+        var assembly = Assembly.Load(await File.ReadAllBytesAsync(Path.Combine(workspace.Root, "test-output.dll")));
+        var checks = assembly.GetTypes().SelectMany(t => t.GetMethods())
+            .Where(m => m.Name == "check$typed")
+            .SelectMany(m => IlReader.GetCalls(m)).ToArray();
         foreach (var type in Enum.GetValues<CheckedType>())
-        {
-            // An array literal stores datums. The checker must keep that
-            // representation, including the canonical signed/unsigned tags.
-            Assert.Contains("Check" + type, calls);
-        }
-        Assert.DoesNotContain(nameof(TypeCheckOps.Check), calls);
+            Assert.Contains(TypedRuntimeMetadata.GetTypeCheck(type), checks);
+        Assert.DoesNotContain(checks, m => m.DeclaringType == typeof(TypeCheckOps) && m.Name == nameof(TypeCheckOps.Check));
     }
 #endif
 

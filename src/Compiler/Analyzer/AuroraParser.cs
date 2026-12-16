@@ -1766,13 +1766,16 @@ namespace AuroraScript.Compiler.Analyzer
                     declaredType = ParseTypeReference();
                 }
                 var name = NextAmbientMemberName();
-                if (Lexer.TestSymbol(Symbols.OP_ASSIGNMENT))
+                object constant = null;
+                var hasConstant = Lexer.TestNext(Symbols.OP_ASSIGNMENT);
+                if (hasConstant)
                 {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        Lexer.FullPath,
-                        Lexer.LookAtHead(),
-                        "Ambient fields cannot have initializers.");
+                    if (!isStatic || !isConst)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            name, "Instance and writable ambient fields cannot have initializers.");
+                    if (!NativeLiteral.TryReadConstant(ParseExpression(0), declaredType?.DisplayName, out constant))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            name, "Static constants require a literal compatible with the declared type.");
                 }
                 var end = Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
                 return SetRange(
@@ -1780,7 +1783,7 @@ namespace AuroraScript.Compiler.Analyzer
                         isConst ? AmbientMemberKind.Const : AmbientMemberKind.Var,
                         name,
                         isStatic,
-                        returnType: declaredType),
+                        returnType: declaredType) { HasConstantValue = hasConstant, ConstantValue = constant },
                     start,
                     end);
             }
@@ -1829,7 +1832,7 @@ namespace AuroraScript.Compiler.Analyzer
             {
                 if (parameter.Initializer != null)
                 {
-                    if (!NativeDefault.IsValid(parameter.Initializer, parameter.DeclaredType?.DisplayName))
+                    if (!NativeLiteral.IsValid(NativeLiteral.Read(parameter.Initializer), parameter.DeclaredType?.DisplayName))
                         throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
                             parameter.Range, "Ambient parameter defaults must be literals compatible with the declared type.");
                     optional = true;

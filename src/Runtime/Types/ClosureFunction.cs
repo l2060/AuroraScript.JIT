@@ -137,6 +137,10 @@ namespace AuroraScript.Runtime.Types
             FuncName = funcName;
         }
 
+        internal static bool MatchesModuleEntry(ScriptDatum target, ScriptContext context, Delegate entry) =>
+            target.Reference is ClosureFunction closure && ReferenceEquals(closure.Module, context.Module) &&
+            ReferenceEquals(closure.Domain, context.Domain) && ReferenceEquals(closure.targetDelegate, entry);
+
         // The call site emits this exact signature's argument and result checks itself.
         // A view from another domain or another contract must retain its own checks.
         internal static ScriptDatum GetCheckedTarget(ScriptDatum value, ScriptContext context, ScriptFunctionDelegate entry) =>

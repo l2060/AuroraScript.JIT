@@ -174,6 +174,30 @@ namespace AuroraScript.Compiler.Backend.Builders
             return LoadState.Constant;
         }
 
+        private Dictionary<(TypeBuilder, string, string), FieldInfo> _regexFields;
+
+        internal void LoadRegexLiteral(ILGenerator il, string moduleKey, string pattern, string flags)
+        {
+            LoadStringConstant(il, pattern);
+            LoadStringConstant(il, flags);
+            if (!TryResolveType(moduleKey, out var owner))
+            {
+                // DynamicMethod has no declaring type on which to store a literal.
+                il.Emit(OpCodes.Call, TypedRuntimeMetadata.ResolveRegex);
+                return;
+            }
+            _regexFields ??= new();
+            var key = (owner, pattern, flags);
+            if (!_regexFields.TryGetValue(key, out var field))
+            {
+                field = owner.DefineField("$regex" + _regexFields.Count, typeof(WeakReference<Runtime.Types.ScriptRegex>),
+                    FieldAttributes.Assembly | FieldAttributes.Static);
+                _regexFields.Add(key, field);
+            }
+            il.Emit(OpCodes.Ldsflda, field);
+            il.Emit(OpCodes.Call, TypedRuntimeMetadata.ResolveRegexLiteral);
+        }
+
         public virtual LoadState LoadStringConstant(ILGenerator il, String value)
         {
             il.Emit(OpCodes.Ldstr, value);

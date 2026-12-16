@@ -10,6 +10,33 @@ namespace AuroraScript.Tests.Host;
 [NativeType("Stats")]
 public sealed partial class StatsSupport : ScriptObject
 {
+    [Export("MIN")] public static readonly int Minimum = int.MinValue;
+    [Export("RED")] public static readonly uint Red = 0xFFFF0000U;
+    [Export("BLACK")] public const uint Black = 0xFF000000;
+    [Export("LOW")] public const long Low = long.MinValue;
+    [Export("HIGH")] public static readonly ulong High = ulong.MaxValue;
+    [Export("LARGE")] public static readonly long Large = 9007199254740993L;
+    [Export("BYTE")] public const byte ByteValue = 255;
+    [Export("SBYTE")] public static readonly sbyte SByteValue = -128;
+    [Export("SHORT")] public const short ShortValue = -32768;
+    [Export("USHORT")] public static readonly ushort UShortValue = 65535;
+    [Export("SINGLE")] public static readonly float SingleValue = 0.1f;
+    [Export("LABEL")] public const string Label = "text \"\\\n\r\t\0\b\f\a\v中文";
+    [Export("EMPTY")] public static readonly string Empty = "";
+    [Export("NONE")] public static readonly string? None = null;
+
+    [Export("DISABLED")]
+    public static readonly bool Disabled = false;
+
+    [Export("OFFSET")]
+    public static readonly double Offset = -0.125;
+
+    [Export("UNBOUNDED")]
+    public static readonly double Unbounded = double.PositiveInfinity;
+
+    [Export("UNDEFINED")]
+    public static readonly double Undefined = double.NaN;
+
     /// <summary>Returns the arithmetic mean of two numbers.</summary>
     [Export("mean", MatchFailure.ReturnNaN)]
     public static double MeanCore(double a, double b) => (a + b) / 2D;

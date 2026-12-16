@@ -178,7 +178,13 @@ namespace AuroraScript.Compiler.Analyzer
                 }
                 else if (member.IsStatic && member.Kind == AmbientMemberKind.Const &&
                     _hostExports.TryGetConstant(owner.TypeName, name, out var constant))
+                {
                     ValidateNativeType(result, constant.FieldType);
+                    if (member.HasConstantValue &&
+                        !NativeLiteral.MatchesConstant(member.ConstantValue, NativeLiteral.FieldValue(constant)))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Linking, member,
+                            $"Constant value for '{qualified}' does not match the native export.");
+                }
                 else if (!member.IsStatic && member.Kind is AmbientMemberKind.Const or AmbientMemberKind.Var)
                 {
                     if (owner.TryGetField(name, out var field))
@@ -221,7 +227,7 @@ namespace AuroraScript.Compiler.Analyzer
                 // typed sibling would also accept an unannotated declaration.
                 if (parameter.DeclaredType == null && _hostExports.DeclarationType(actual) != null) cost++;
                 if (parameter.Initializer != null && (!host.HasDefaultValue ||
-                    NativeDefault.Format(parameter.Initializer) != NativeDefault.Format(host.DefaultValue))) return false;
+                    NativeLiteral.Format(parameter.Initializer) != NativeLiteral.FormatDefault(host.DefaultValue))) return false;
             }
             return true;
         }
@@ -229,6 +235,8 @@ namespace AuroraScript.Compiler.Analyzer
         private bool MatchesNativeType(TypeReference reference, Type actual)
         {
             if (reference == null) return true;
+            if (NarrowIntegerInfo.For(reference.Name) is { } narrow) return narrow.ClrType == actual;
+            if (NarrowIntegerInfo.For(actual) != null) return false;
             return TypeReferenceFacts.TryGetNativeObject(_hostExports, reference, out var native)
                 ? native.ClrType == actual
                 : reference.Name switch

@@ -356,6 +356,8 @@ namespace AuroraScript.Compiler.Backend.Binding
             private bool MatchesDeclaredDefaultType(TypeReference declared, ScriptDatum value)
             {
                 if (declared == null) return true;
+                if (NarrowIntegerInfo.For(declared.Name) is { } narrow)
+                    return value.Kind == ValueKind.Number && narrow.Accepts(value.Number);
                 var type = TypeReferenceFacts.GetFlowType(_modulePlan.Declaration, declared, _session.HostExports);
                 if (value.Kind == ValueKind.Null)
                     return type == FlowValueType.Null || (type & FlowValueTypeFacts.References) != 0;

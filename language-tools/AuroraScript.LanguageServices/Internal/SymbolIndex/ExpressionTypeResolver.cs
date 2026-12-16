@@ -448,6 +448,14 @@ internal sealed class ExpressionTypeResolver
         reference = null!;
         declaringModule = _module;
         declaringPath = _modulePath;
+        if (receiver is NameExpression owner && _ambient != null &&
+            !IsSourceDefinedReference(owner) &&
+            _ambient.TryGetMember(owner.Identifier.Value, name, instanceMembers: false, out var member) &&
+            member.Kind is AmbientMemberKind.Const or AmbientMemberKind.Var && member.ReturnType != null)
+        {
+            reference = member.ReturnType;
+            return true;
+        }
         if (!TryResolve(
                 receiver,
                 visited,

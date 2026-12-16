@@ -58,6 +58,65 @@ public class NativeApiTests(McpHost host)
     }
 
     [Fact]
+    public async Task IntegerAndStringConstantsRoundTripWithoutRoundingOrLosingNull()
+    {
+        var generated = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(ColorSupport)))
+            .Compiler.GenerateNativeDeclarations();
+        Assert.Contains("static const uint32 RED_RGBA = 0xFF0000FF;", generated);
+        Assert.Contains("""static const String FORMAT = "RGBA";""", generated);
+        var source = generated.Replace("}\n", """
+                static const int64 LOW = -9223372036854775808L;
+                static const uint64 HIGH = 18446744073709551615UL;
+                static const String LABEL = "a\"b\\c\n中文";
+                static const String EMPTY = "";
+                static const String NONE = null;
+                static const String UNKNOWN;
+                static const EXACT = 9007199254740993L;
+            }
+            """.ReplaceLineEndings("\n") + "\n");
+        Assert.Equal(source, await host.Text("generate_native_declarations", new { source }));
+        var type = await host.Tool("get_native_type", new { source, name = "Color" });
+        JsonObject Member(string name) => Assert.Single(type["members"]!.AsArray(), m => m!["name"]!.ToString() == name)!.AsObject();
+        Assert.Equal(0xFF0000FFU, Member("RED_RGBA")["value"]!.GetValue<uint>());
+        Assert.Equal("-9223372036854775808", Member("LOW")["value"]!.GetValue<string>());
+        Assert.Equal("18446744073709551615", Member("HIGH")["value"]!.GetValue<string>());
+        Assert.Equal("a\"b\\c\n中文", Member("LABEL")["value"]!.GetValue<string>());
+        Assert.Equal("", Member("EMPTY")["value"]!.GetValue<string>());
+        Assert.True(Member("NONE").ContainsKey("value"));
+        Assert.Null(Member("NONE")["value"]);
+        Assert.False(Member("UNKNOWN").ContainsKey("value"));
+        Assert.Equal("9007199254740993", Member("EXACT")["value"]!.GetValue<string>());
+        var equivalent = await host.Tool("validate_native_declarations", new { source = source.Replace("0xFF0000FF", "4278190335"), expected = source });
+        Assert.True(equivalent["valid"]!.GetValue<bool>(), equivalent.ToString());
+        var changed = source.Replace("51615UL", "51614UL").Replace(" = null;", ";");
+        var diff = await host.Tool("validate_native_declarations", new { source = changed, expected = source });
+        Assert.Equal(2, diff["differences"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task ExportedConstantValuesSurviveLookupAndComparison()
+    {
+        const string pi = "static const Number PI = 3.141592653589793;";
+        Assert.Contains(pi, Source);
+        var source = Source.Replace(pi, pi + "\n    static const Boolean DISABLED = false;\n    static const Number LIMIT = Number.NEGATIVE_INFINITY;");
+        Assert.Equal(source, await host.Text("generate_native_declarations", new { source }));
+        var stats = await host.Tool("get_native_type", new { source, name = "Stats" });
+        JsonNode Member(string name) => Assert.Single(stats["members"]!.AsArray(), m => m!["name"]!.ToString() == name)!;
+        Assert.Equal(Math.PI, Member("PI")["value"]!.GetValue<double>());
+        Assert.Equal(pi, Member("PI")["signature"]!.ToString());
+        Assert.False(Member("DISABLED")["value"]!.GetValue<bool>());
+        Assert.Equal("Number.NEGATIVE_INFINITY", Member("LIMIT")["value"]!.ToString());
+
+        foreach (var actual in new[] { "static const Number PI = 3;", "static const Number PI;" })
+        {
+            var diff = await host.Tool("validate_native_declarations", new { source = Source.Replace(pi, actual), expected = Source });
+            var change = Assert.Single(diff["differences"]!.AsArray())!;
+            Assert.Equal(pi, change["expected"]!.ToString());
+            Assert.Equal(actual, change["actual"]!.ToString());
+        }
+    }
+
+    [Fact]
     public async Task TextMatchesHostAndCompilesAgainstSelectedTypes()
     {
         var reverse = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(StatsSupport), typeof(Vec2)));

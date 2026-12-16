@@ -1,11 +1,152 @@
-﻿using AuroraScript.Hosting;
+﻿using AuroraScript;
+using AuroraScript.Hosting;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Serialization;
 using AuroraScript.Runtime.Types;
 using System;
+using System.Globalization;
 
 namespace Examples
 {
+    [ScriptDoc("Straight-alpha RGBA channels in [0, 255]. Packed values use 0xRRGGBBAA.")]
+    [NativeType("Color")]
+    public sealed partial class ColorSupport : ScriptObject, INativeTypedDocument, ISpanFormattable
+    {
+        [Export("RED_RGBA")] public const uint RedRgba = 0xFF0000FF;
+        [Export("GREEN_RGBA")] public const uint GreenRgba = 0x00FF00FF;
+        [Export("BLUE_RGBA")] public const uint BlueRgba = 0x0000FFFF;
+        [Export("BLACK_RGBA")] public const uint BlackRgba = 0x000000FF;
+        [Export("WHITE_RGBA")] public const uint WhiteRgba = 0xFFFFFFFF;
+        [Export("TRANSPARENT_RGBA")] public const uint TransparentRgba = 0x00000000;
+        [Export("YELLOW_RGBA")] public const uint YellowRgba = 0xFFFF00FF;
+        [Export("CYAN_RGBA")] public const uint CyanRgba = 0x00FFFFFF;
+        [Export("MAGENTA_RGBA")] public const uint MagentaRgba = 0xFF00FFFF;
+
+        [Export("RED")] public static readonly ColorSupport Red = Shared(RedRgba);
+        [Export("GREEN")] public static readonly ColorSupport Green = Shared(GreenRgba);
+        [Export("BLUE")] public static readonly ColorSupport Blue = Shared(BlueRgba);
+        [Export("BLACK")] public static readonly ColorSupport Black = Shared(BlackRgba);
+        [Export("WHITE")] public static readonly ColorSupport White = Shared(WhiteRgba);
+        [Export("TRANSPARENT")] public static readonly ColorSupport Transparent = Shared(TransparentRgba);
+        [Export("YELLOW")] public static readonly ColorSupport Yellow = Shared(YellowRgba);
+        [Export("CYAN")] public static readonly ColorSupport Cyan = Shared(CyanRgba);
+        [Export("MAGENTA")] public static readonly ColorSupport Magenta = Shared(MagentaRgba);
+        [Export("FORMAT")] public const string Format = "RGBA";
+
+        private static ColorSupport Shared(uint rgba)
+        {
+            var color = FromRgba(rgba);
+            color.Frozen();
+            return color;
+        }
+
+        [Export("r")] public byte R;
+        [Export("g")] public byte G;
+        [Export("b")] public byte B;
+        [Export("a")] public byte A = byte.MaxValue;
+
+        [ScriptDoc("Creates a color from red, green, blue and optional alpha channels.")]
+        [Export]
+        public ColorSupport(byte r, byte g, byte b, byte a = byte.MaxValue) : base(NativePrototype)
+        {
+            R = r;
+            G = g;
+            B = b;
+            A = a;
+        }
+
+        [ScriptDoc("Packs the channels into an unsigned 0xRRGGBBAA value.")]
+        [Export("toRgba")]
+        public uint ToRgba() => ((uint)R << 24) | ((uint)G << 16) | ((uint)B << 8) | A;
+
+        [ScriptDoc("Unpacks an unsigned 0xRRGGBBAA value.")]
+        [Export("fromRgba", MatchFailure.Throw)]
+        public static ColorSupport FromRgba(uint value)
+        {
+            Unpack(value, out var r, out var g, out var b, out var a);
+            return new(r, g, b, a);
+        }
+
+        [ScriptDoc("Reads #RRGGBB or #RRGGBBAA.")]
+        [Export("fromHex", MatchFailure.Throw)]
+        public static ColorSupport FromHex([AuroraParam(MatchLevel.Exact)] string text)
+        {
+            if (text == null || text.Length is not (7 or 9) || text[0] != '#' ||
+                !uint.TryParse(text.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value))
+                throw new AuroraRuntimeException("Color.fromHex requires #RRGGBB or #RRGGBBAA.");
+            return FromRgba(text.Length == 7 ? (value << 8) | 0xFFu : value);
+        }
+
+        [ScriptDoc("Returns uppercase #RRGGBBAA by default or #RRGGBB when includeAlpha is false.")]
+        [Export("toHex")]
+        public string ToHex(bool includeAlpha = true) =>
+            string.Create(includeAlpha ? 9 : 7, ToRgba(), WriteHex);
+
+        private static void WriteHex(Span<char> text, uint rgba)
+        {
+            text[0] = '#';
+            var rgb = text.Length == 7;
+            (rgb ? rgba >> 8 : rgba).TryFormat(text[1..], out _, rgb ? "X6" : "X8", CultureInfo.InvariantCulture);
+        }
+
+        public override string ToString() => ToHex();
+
+#nullable enable annotations
+        string IFormattable.ToString(string? format, IFormatProvider? provider) => ToHex();
+
+        bool ISpanFormattable.TryFormat(Span<char> destination, out int charsWritten,
+            ReadOnlySpan<char> format, IFormatProvider? provider)
+        {
+            if (destination.Length < 9)
+            {
+                charsWritten = 0;
+                return false;
+            }
+            WriteHex(destination[..9], ToRgba());
+            charsWritten = 9;
+            return true;
+        }
+#nullable restore annotations
+
+        [Export("clone")]
+        public ColorSupport CloneColor() => new(R, G, B, A);
+
+        [Export("withAlpha", MatchFailure.Throw)]
+        public ColorSupport WithAlpha(byte alpha) => new(R, G, B, alpha);
+
+        [ScriptDoc("Interpolates all four channels with a finite weight in [0, 1]. Half steps round up.")]
+        [Export("lerp", MatchFailure.Throw)]
+        public ColorSupport Lerp(ColorSupport other, [AuroraParam(MatchLevel.Exact)] double weight)
+        {
+            if (other == null || !(weight >= 0 && weight <= 1))
+                throw new AuroraRuntimeException("Color.lerp requires a color and a weight in [0, 1].");
+            return new(Mix(R, other.R), Mix(G, other.G), Mix(B, other.B), Mix(A, other.A));
+
+            byte Mix(byte x, byte y) => (byte)(x + (y - x) * weight + 0.5);
+        }
+
+        public void WriteTypedDocument(ref TypedDocumentOutput output) => output.WriteHexValue(ToRgba());
+
+        public void ReadTypedDocument(ref TypedDocumentInput input)
+        {
+            var value = input.Value;
+            if (!input.IsValue || value.Kind != ValueKind.Number || !TypeCheckOps.IsUInt32(value.Number))
+                throw input.Error("Color requires a uint32 scalar in 0xRRGGBBAA format.");
+            Unpack((uint)value.Number, out R, out G, out B, out A);
+        }
+
+        private static void Unpack(uint value, out byte r, out byte g, out byte b, out byte a)
+        {
+            unchecked
+            {
+                r = (byte)(value >> 24);
+                g = (byte)(value >> 16);
+                b = (byte)(value >> 8);
+                a = (byte)value;
+            }
+        }
+    }
+
     [ScriptDoc("Two-dimensional vector.")]
     [NativeType("Vec2")]
     public sealed partial class Vec2 : ScriptObject, INativeTypedDocument

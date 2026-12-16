@@ -54,7 +54,15 @@ namespace AuroraScript.Runtime
         /// <summary>Exact signed 64-bit integer primitive.</summary>
         Int64,
         /// <summary>Exact unsigned 64-bit integer primitive.</summary>
-        UInt64
+        UInt64,
+        /// <summary>Number constrained to int8.</summary>
+        Int8,
+        /// <summary>Number constrained to uint8.</summary>
+        UInt8,
+        /// <summary>Number constrained to int16.</summary>
+        Int16,
+        /// <summary>Number constrained to uint16.</summary>
+        UInt16,
     }
 
     /// <summary>
@@ -122,6 +130,10 @@ namespace AuroraScript.Runtime
                 CheckedType.Null => CheckNull(value),
                 CheckedType.Boolean => CheckBoolean(value),
                 CheckedType.Number => CheckNumber(value),
+                CheckedType.Int8 => NarrowInteger<sbyte>.Check(value),
+                CheckedType.UInt8 => NarrowInteger<byte>.Check(value),
+                CheckedType.Int16 => NarrowInteger<short>.Check(value),
+                CheckedType.UInt16 => NarrowInteger<ushort>.Check(value),
                 CheckedType.Int32 => CheckInt32(value),
                 CheckedType.UInt32 => CheckUInt32(value),
                 CheckedType.Int64 => CheckInt64(value),
@@ -697,19 +709,15 @@ namespace AuroraScript.Runtime
             throw new AuroraRuntimeException("Cannot access a member of null.");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static ScriptDatum Mismatch(
+        internal static ScriptDatum Mismatch(
             CheckedType expected,
             ScriptDatum actual)
         {
             throw new AuroraRuntimeException(
                 "Type check failed: expected " +
-                (expected == CheckedType.Int32
-                    ? "int32"
-                    : expected == CheckedType.UInt32
-                        ? "uint32"
-                        : expected == CheckedType.Int64
-                            ? "int64"
-                            : expected == CheckedType.UInt64 ? "uint64" : expected) +
+                (expected is CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 or
+                    CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64
+                    ? expected.ToString().ToLowerInvariant() : expected.ToString()) +
                 ", actual " + ScriptDatum.GetTypeName(actual) + ".");
         }
     }

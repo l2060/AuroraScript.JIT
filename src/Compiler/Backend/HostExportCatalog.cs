@@ -114,6 +114,9 @@ namespace AuroraScript.Compiler.Backend
             _nativeObjects = new(Builtins._nativeObjects, StringComparer.Ordinal);
             _nativeObjectsByClrType = new(Builtins._nativeObjectsByClrType);
             foreach (var entry in assemblies) AddAssembly(entry.Key, entry.Value);
+            foreach (var field in _constants.Values)
+                if (typeof(ScriptObject).IsAssignableFrom(field.FieldType) && !TryGetNativeObject(field.FieldType, out _))
+                    throw new InvalidOperationException($"Register NativeType '{field.FieldType.Name}' for '{field.DeclaringType.Name}.{field.Name}'.");
         }
 
         internal ClrTypeCatalog ClrTypes { get; }
@@ -212,11 +215,14 @@ namespace AuroraScript.Compiler.Backend
                 var field = attribute.DeclaringType.GetField(
                     attribute.FieldName,
                     BindingFlags.Public | BindingFlags.Static);
-                if (field == null || (field.FieldType != typeof(double) && field.FieldType != typeof(bool)))
+                if (field == null || !(field.IsInitOnly || field.IsLiteral) ||
+                    !typeof(IAuroraNativeInstance).IsAssignableFrom(field.FieldType) &&
+                    ClrTypeCatalog.GetFlowType(field.FieldType) is not (FlowValueType.Boolean or FlowValueType.String or
+                        FlowValueType.Number or FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Int64 or FlowValueType.UInt64))
                 {
                     throw new InvalidOperationException(
                         $"Generated Aurora constant '{attribute.GlobalName}.{attribute.MemberName}' " +
-                        $"does not resolve to a public static double or bool field.");
+                        $"does not resolve to a supported public static readonly or const field.");
                 }
 
                 var key = new ExportKey(
@@ -413,6 +419,11 @@ namespace AuroraScript.Compiler.Backend
             {
                 AuroraExportValueKind.Void => typeof(void),
                 AuroraExportValueKind.Number => typeof(double),
+                AuroraExportValueKind.Int8 => typeof(sbyte),
+                AuroraExportValueKind.UInt8 => typeof(byte),
+                AuroraExportValueKind.Int16 => typeof(short),
+                AuroraExportValueKind.UInt16 => typeof(ushort),
+                AuroraExportValueKind.UInt32 => typeof(uint),
                 AuroraExportValueKind.Int32 => typeof(int),
                 AuroraExportValueKind.Int64 => typeof(long),
                 AuroraExportValueKind.UInt64 => typeof(ulong),
@@ -445,6 +456,7 @@ namespace AuroraScript.Compiler.Backend
         {
             RuntimeDefaults = runtimeDefaults;
             Method = method ?? throw new ArgumentNullException(nameof(method));
+            ReturnsNonNull = HasNonNullReturn(method, returnKind);
             ReturnKind = returnKind;
             ParameterKinds = parameterKinds ?? throw new ArgumentNullException(nameof(parameterKinds));
             TakesContext = takesContext;
@@ -468,6 +480,11 @@ namespace AuroraScript.Compiler.Backend
                 CountRequiredScriptParameters(_parameters, takesContext, takesThisObject);
         }
 
+        internal static bool HasNonNullReturn(MethodInfo method, AuroraExportValueKind kind) =>
+            kind is AuroraExportValueKind.String or AuroraExportValueKind.Object &&
+            method.ReturnParameter.IsDefined(typeof(System.Diagnostics.CodeAnalysis.NotNullAttribute), false);
+
+        internal bool ReturnsNonNull { get; }
         internal ScriptDatum[] RuntimeDefaults { get; }
         internal bool ImportedNative { get; init; }
         public MethodInfo Method { get; }

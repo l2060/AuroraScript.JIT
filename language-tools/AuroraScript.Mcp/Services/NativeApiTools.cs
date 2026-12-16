@@ -77,30 +77,37 @@ internal static class NativeApiTools
                 if (member.Documentation?.Parameter(p.Name.Value) is { } description)
                     parameter["description"] = description;
                 if (p.Initializer != null)
-                {
-                    parameter["defaultValue"] = NativeDefault.Read(p.Initializer) switch
-                    {
-                        null => null,
-                        bool flag => flag,
-                        string text => text,
-                        double n when double.IsFinite(n) => n,
-                        double n => NativeDefault.Format(n),
-                        _ => throw new ArgumentException("Unsupported native parameter default.")
-                    };
-                }
+                    parameter["defaultValue"] = JsonLiteral(NativeLiteral.Read(p.Initializer));
                 parameters.Add(parameter);
             }
-            members.Add(new JsonObject
+            var item = new JsonObject
             {
                 ["name"] = signature.Name, ["kind"] = signature.Kind, ["isStatic"] = member.IsStatic,
                 ["type"] = signature.Type, ["parameters"] = parameters, ["signature"] = Signature(signature),
                 ["description"] = signature.Description, ["returns"] = signature.Returns,
                 ["lineNumber"] = member.Name.Range.StartLine
-            });
+            };
+            if (member.HasConstantValue) item["value"] = JsonLiteral(member.ConstantValue);
+            members.Add(item);
         }
         return new() { ["name"] = name, ["description"] = type.Documentation?.Summary, ["members"] = members,
             ["fileName"] = info.FilePath, ["lineNumber"] = type.Name.Range.StartLine };
     }
+
+    private static JsonNode? JsonLiteral(object? value) => value switch
+    {
+        null => null,
+        bool flag => flag,
+        string text => text,
+        int i => i,
+        uint u => u,
+        // JSON clients often parse numbers as binary64. Preserve all 64 bits.
+        long l => l.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ulong ul => ul.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        double n when double.IsFinite(n) => n,
+        double n => NativeLiteral.Format(n),
+        _ => throw new ArgumentException("Unsupported native literal.")
+    };
 
     private static IEnumerable<AmbientDeclaration> Types(GlobalDeclarationIndex index) =>
         index.Modules.SelectMany(m => m.AmbientDeclarations);
@@ -207,7 +214,7 @@ internal static class NativeApiTools
                 .All(p => p.First.Type == p.Second.Type && p.First.Rest == p.Second.Rest);
 
         static bool Matches(NativeApiMember a, NativeApiMember b) =>
-            a.Kind == b.Kind && a.Type == b.Type && SameParameters(a, b) &&
+            a.Kind == b.Kind && a.Type == b.Type && a.ConstantLiteral == b.ConstantLiteral && SameParameters(a, b) &&
             a.Parameters.Zip(b.Parameters).All(p =>
                 p.First.DefaultLiteral == p.Second.DefaultLiteral);
 
@@ -234,9 +241,10 @@ internal static class NativeApiTools
             _ => throw new InvalidOperationException()
         }, member.IsStatic, member.ReturnType?.DisplayName,
             member.Parameters.Select(p => new NativeApiParameter(p.Name.Value, p.DeclaredType?.DisplayName, p.IsSpreadOperator,
-                p.Initializer == null ? null : NativeDefault.Format(p.Initializer),
+                p.Initializer == null ? null : NativeLiteral.Format(p.Initializer),
                 member.Documentation?.Parameter(p.Name.Value))).ToArray(),
-            member.Documentation?.Summary, member.Documentation?.Returns);
+            member.Documentation?.Summary, member.Documentation?.Returns,
+            member.HasConstantValue ? NativeLiteral.Format(member.ConstantValue) : null);
 
     private static string? Signature(NativeApiMember? member)
     {

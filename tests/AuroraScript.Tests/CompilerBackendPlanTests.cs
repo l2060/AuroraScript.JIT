@@ -3839,7 +3839,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void TypedEmitterDoesNotDirectCallWhenModuleDirectCallIsDisabled()
+    public void OrdinaryModuleCallsKeepDynamicBindingWithFixedArguments()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -3874,7 +3874,7 @@ public sealed class CompilerBackendPlanTests
         var ctx = new ScriptContext(domain) { Module = runtimeModule };
 
         Assert.False(callBinding.DirectFunction.IsValid);
-        Assert.Equal(FunctionCallConvention.Span, helperPlan.CallConvention);
+        Assert.Equal(FunctionCallConvention.Fast1, helperPlan.CallConvention);
         Assert.True(helper.HasExecutableCode);
         Assert.True(run.HasExecutableCode);
         Assert.True(moduleResult.HasExecutableInitializer);
@@ -3888,6 +3888,10 @@ public sealed class CompilerBackendPlanTests
         var runDel = (ScriptFunctionDelegate)run.Method.CreateDelegate(typeof(ScriptFunctionDelegate));
         var result = runDel(ctx, new[] { ScriptDatum.FromNumber(41) });
         Assert.Equal(42, result.Number);
+        runtimeModule.Define("helper", ScriptDatum.FromBonding(
+            (ScriptContext _, ScriptObject _, Span<ScriptDatum> args, ref ScriptDatum output) =>
+                output = ScriptDatum.FromNumber(args[0].Number + 2)));
+        Assert.Equal(43, runDel(ctx, new[] { ScriptDatum.FromNumber(41) }).Number);
     }
 
     [Fact]

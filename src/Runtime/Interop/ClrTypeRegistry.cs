@@ -12,10 +12,27 @@ namespace AuroraScript.Runtime.Interop
     {
         private readonly Dictionary<string, ClrType> _aliasMap = new(StringComparer.Ordinal);
         private readonly Dictionary<Type, (string Alias, ClrType Descriptor)> _typeMap = new();
-        private readonly HashSet<string> _frozenAliases = new(StringComparer.Ordinal);
+        // Built only during construction. Global writes can check aliases without
+        // locking the mutable runtime registry, even when it is being disposed.
+        private readonly HashSet<string> _frozenAliases;
 
         private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.SupportsRecursion);
         private bool _disposed;
+
+        /// <summary>Creates an empty registry for runtime registrations.</summary>
+        public ClrTypeRegistry() { }
+
+        internal ClrTypeRegistry(RuntimeOptions options)
+        {
+            var types = options.CLRTypes;
+            if (types.Count == 0) return;
+            _frozenAliases = new HashSet<string>(types.Count, StringComparer.Ordinal);
+            foreach (var registration in types)
+            {
+                RegisterType(registration.Type, registration.Alias, registration.Access);
+                _frozenAliases.Add(registration.Alias);
+            }
+        }
 
         /// <summary>
         /// Registers a .NET type in the registry with a specific alias and access permissions.
@@ -59,7 +76,7 @@ namespace AuroraScript.Runtime.Interop
             try
             {
                 EnsureNotDisposed();
-                if (_frozenAliases.Contains(alias))
+                if (IsFrozenAlias(alias))
                 {
                     throw new InvalidOperationException(
                         $"CLR type alias '{alias}' is part of the engine's frozen compilation catalog and cannot be unregistered.");
@@ -148,40 +165,7 @@ namespace AuroraScript.Runtime.Interop
             }
         }
 
-        internal bool IsFrozenAlias(string alias)
-        {
-            if (string.IsNullOrWhiteSpace(alias)) return false;
-            _lock.EnterReadLock();
-            try
-            {
-                EnsureNotDisposed();
-                return _frozenAliases.Contains(alias);
-            }
-            finally
-            {
-                _lock.ExitReadLock();
-            }
-        }
-
-        internal void FreezeAlias(string alias)
-        {
-            if (string.IsNullOrWhiteSpace(alias)) return;
-            _lock.EnterWriteLock();
-            try
-            {
-                EnsureNotDisposed();
-                if (!_aliasMap.ContainsKey(alias))
-                {
-                    throw new InvalidOperationException(
-                        $"Cannot freeze unregistered CLR type alias '{alias}'.");
-                }
-                _frozenAliases.Add(alias);
-            }
-            finally
-            {
-                _lock.ExitWriteLock();
-            }
-        }
+        internal bool IsFrozenAlias(string alias) => _frozenAliases?.Contains(alias) == true;
 
         /// <summary>
         /// Releases all resources used by the <see cref="ClrTypeRegistry"/> and clears the alias map.
@@ -194,7 +178,6 @@ namespace AuroraScript.Runtime.Interop
             {
                 _aliasMap.Clear();
                 _typeMap.Clear();
-                _frozenAliases.Clear();
                 _disposed = true;
             }
             finally

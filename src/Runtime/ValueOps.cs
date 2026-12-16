@@ -90,6 +90,12 @@ namespace AuroraScript.Runtime
                 return ScriptDatum.FromNumber(left.Number + right.Number);
             }
 
+            return AddSlow(left, right);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ScriptDatum AddSlow(ScriptDatum left, ScriptDatum right)
+        {
             if (left.Kind == ValueKind.String || right.Kind == ValueKind.String)
             {
                 return ScriptDatum.FromString(string.Concat(ToStringForConcat(left), ToStringForConcat(right)));
@@ -376,6 +382,9 @@ namespace AuroraScript.Runtime
             return ScriptDatum.IsTrue(Modulo(left, right));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool IsNull(ScriptDatum value) => value.Kind == ValueKind.Null;
+
         /// <summary>Implements script equality.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool EqualBoolean(ScriptDatum left, ScriptDatum right)
@@ -550,6 +559,22 @@ namespace AuroraScript.Runtime
                     comparison = 0;
                     return false;
             }
+        }
+
+        /// <summary>Projects a stable comparison operand onto the Number lattice in the required direction.</summary>
+        public static double GetComparisonBound(ScriptDatum value, bool roundUp)
+        {
+            if (value.IsDouble) return value.Number;
+            if (!TryToNumber(value, out var bound)) return double.NaN;
+            // For x < n and x >= n use the least double >= n. For x <= n
+            // and x > n use the greatest double <= n. Never round equality.
+            if (value.Kind is ValueKind.Int64 or ValueKind.UInt64)
+            {
+                var delta = CompareDatumNumber(value, bound);
+                if (roundUp && delta > 0) return Math.BitIncrement(bound);
+                if (!roundUp && delta < 0) return Math.BitDecrement(bound);
+            }
+            return bound;
         }
 
         /// <summary>Compares a dynamic operand with a native Number, preserving exact integers.</summary>

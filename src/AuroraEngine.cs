@@ -50,7 +50,7 @@ namespace AuroraScript
         /// <summary>
         /// Registry for CLR types, allowing the host to expose accessible aliases to the script environment.
         /// </summary>
-        public readonly ClrTypeRegistry ClrRegistry = new();
+        public readonly ClrTypeRegistry ClrRegistry;
 
         /// <summary>
         /// Configuration options for the engine. These cannot be changed after initialization.
@@ -101,11 +101,7 @@ namespace AuroraScript
                 : options.WithCompiler(compiler => compiler.SourceResolver =
                     new NativePackageScriptSourceResolver(sourceResolver, PackageRegistry));
             TypedDocuments = new TypedDocumentNativeCatalog(Options.Compiler.NativeTypes);
-            foreach (var registration in Options.Runtime.CLRTypes)
-            {
-                ClrRegistry.RegisterType(registration.Type, registration.Alias, registration.Access);
-                ClrRegistry.FreezeAlias(registration.Alias);
-            }
+            ClrRegistry = new ClrTypeRegistry(Options.Runtime);
             Global = new ScriptGlobal(this);
 
             // register standard types
@@ -608,13 +604,16 @@ namespace AuroraScript
         /// Creates a script domain and initializes it by executing the script entry point.
         /// Each script domain has its own global object but shares prototypes.
         /// </summary>
-        /// <param name="domainGlobal">The global environment to use for the domain. If null, a new one is created inheriting from the engine's global.</param>
+        /// <param name="domainGlobal">An environment from this engine's <see cref="NewEnvironment"/>, or null to create one.</param>
         /// <param name="userState">Optional script object state to pass to the domain context.</param>
         /// <returns>A new <see cref="ScriptDomain"/> instance after initialization.</returns>
         /// <exception cref="Exception">Thrown if assembly initialization fails.</exception>
+        /// <exception cref="ArgumentException">The supplied environment does not inherit from this engine's global.</exception>
         public ScriptDomain CreateDomain(ScriptGlobal domainGlobal = null, ScriptObject userState = null)
         {
             domainGlobal ??= ScriptGlobal.With(this, Global);
+            if (!ReferenceEquals(domainGlobal.Prototype, Global))
+                throw new ArgumentException("Use a domain environment created by this engine's NewEnvironment().", nameof(domainGlobal));
             ScriptObject stateObject = userState ?? ScriptObject.Null;
             var domain = new ScriptDomain(this, domainGlobal, stateObject);
             var ctx = new ScriptContext(domain);

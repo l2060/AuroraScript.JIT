@@ -180,8 +180,10 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private static bool IsDirectFieldKind(AuroraExportValueKind kind)
         {
-            return kind is AuroraExportValueKind.Number or
-                AuroraExportValueKind.Int32 or
+            return kind is AuroraExportValueKind.Object or AuroraExportValueKind.Number or
+                AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
+                AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or
+                AuroraExportValueKind.UInt32 or AuroraExportValueKind.Int32 or
                 AuroraExportValueKind.Boolean or
                 AuroraExportValueKind.String;
         }
@@ -355,9 +357,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         /// <summary>
-        /// Writes an exported field in place. The generated dynamic setter silently
-        /// drops values it cannot represent, so this path is only taken when the
-        /// assigned value was already proven to match the field representation.
+        /// Checks the value before storing it in a CLR field, including narrow integers.
         /// </summary>
         private bool TryEmitNativeFieldWrite(
             SetPropertyExpression expression,
@@ -373,7 +373,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (!HostExportArgumentFacts.CanPass(
                     field.Kind,
                     field.Field.FieldType,
-                    _code.GetExpressionType(expression.Value)))
+                    _code.GetExpressionType(expression.Value),
+                    _code.GetNativeObjectType(expression.Value)?.ClrType))
             {
                 return false;
             }
@@ -383,7 +384,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, receiverLocal);
 
             var valueLocal = DeclareLocal(field.Field.FieldType);
-            EmitNativeValue(expression.Value, field.Kind);
+            EmitHostExportArgument(expression.Value, field.Kind, field.Field.FieldType);
             _il.Emit(OpCodes.Stloc, valueLocal);
 
             _il.Emit(OpCodes.Ldloc, receiverLocal);
@@ -405,7 +406,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             var op = expression.Operator.SimplerOperator;
             if (!TryGetNativeField(property.Object, memberName, out var owner, out var field) ||
                 field.IsReadOnly ||
-                field.Kind is not (AuroraExportValueKind.Number or AuroraExportValueKind.Int32) ||
+                !IsNumericField(field.Kind) ||
+                !FlowValueTypeFacts.IsArithmetic(op) && field.Kind != AuroraExportValueKind.Int32 ||
                 field.Kind == AuroraExportValueKind.Int32 && (op == Operator.Divide || op == Operator.Modulo) ||
                 !HostExportArgumentFacts.CanPass(
                     field.Kind,
@@ -423,24 +425,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldloc, receiver);
             CheckNativeMember(property.Object, field.MemberName);
             _il.Emit(OpCodes.Ldfld, field.Field);
-            if (field.Kind == AuroraExportValueKind.Number)
+            if (FlowValueTypeFacts.IsArithmetic(op))
             {
+                ConvertStackToNumber(GetNativeStackKind(field.Kind));
                 EmitNumericBinaryRight(op, expression.Right);
+                EmitNumericFieldCheck(field);
             }
             else
             {
-                // Preserve Number arithmetic until the checked int32 store.
-                if (op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply)
-                {
-                    _il.Emit(OpCodes.Conv_R8);
-                    EmitNumericBinaryRight(op, expression.Right);
-                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
-                }
-                else
-                {
-                    EmitInt32Value(expression.Right);
-                    EmitInt32ArithmeticOperator(op);
-                }
+                EmitInt32Value(expression.Right);
+                EmitInt32ArithmeticOperator(op);
             }
             _il.Emit(OpCodes.Stloc, result);
 
@@ -453,6 +447,20 @@ namespace AuroraScript.Compiler.Backend.Emission
             return true;
         }
 
+        private static bool IsNumericField(AuroraExportValueKind kind) =>
+            GetNativeStackKind(kind) is StackValueKind.Int32 or StackValueKind.UInt32 or StackValueKind.Number;
+
+        private void EmitNumericFieldCheck(HostNativeFieldDescriptor field)
+        {
+            if (field.Kind == AuroraExportValueKind.Number) return;
+            _il.Emit(OpCodes.Call, field.Kind switch
+            {
+                AuroraExportValueKind.Int32 => TypedRuntimeMetadata.CheckInt32Number,
+                AuroraExportValueKind.UInt32 => TypedRuntimeMetadata.CheckUInt32Number,
+                _ => NarrowIntegerInfo.For(field.Field.FieldType).FromNumber
+            });
+        }
+
         private StackValueKind? TryEmitNativeFieldMutation(
             UnaryExpression unary,
             GetPropertyExpression property)
@@ -460,7 +468,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (!TryGetStaticPropertyName(property.Property, out var memberName) ||
                 !TryGetNativeField(property.Object, memberName, out var owner, out var field) ||
                 field.IsReadOnly ||
-                field.Kind is not (AuroraExportValueKind.Number or AuroraExportValueKind.Int32))
+                !IsNumericField(field.Kind))
             {
                 return null;
             }
@@ -477,15 +485,14 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             var current = DeclareLocal(field.Field.FieldType);
             _il.Emit(OpCodes.Ldloc, previous);
-            if (field.Kind == AuroraExportValueKind.Int32) _il.Emit(OpCodes.Conv_R8);
+            ConvertStackToNumber(GetNativeStackKind(field.Kind));
             _il.Emit(OpCodes.Ldc_R8, 1d);
             _il.Emit(
                 unary.Operator == Operator.PreIncrement ||
                     unary.Operator == Operator.PostIncrement
                     ? OpCodes.Add
                     : OpCodes.Sub);
-            if (field.Kind == AuroraExportValueKind.Int32)
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
+            EmitNumericFieldCheck(field);
             _il.Emit(OpCodes.Stloc, current);
 
             _il.Emit(OpCodes.Ldloc, receiver);
@@ -570,18 +577,17 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             var hasParams = HostExportArgumentFacts.HasParams(parameterKinds);
             var fixedCount = parameterKinds.Length - (hasParams ? 1 : 0);
+            ArgumentChecks checks = default;
             for (var i = 0; i < fixedCount; i++)
             {
+                var parameter = clrParameters[prefix + i];
                 if (i < call.Arguments.Count)
-                {
-                    EmitHostExportArgument(
-                        call.Arguments[i],
-                        parameterKinds[i],
-                        clrParameters[prefix + i].ParameterType);
-                }
+                    EmitCheckedHostArgument(call.Arguments[i], parameterKinds[i], parameter.ParameterType,
+                        i, parameterKinds.Length, ref checks);
                 else
                 {
-                    EmitHostExportDefault(clrParameters[prefix + i]);
+                    EmitHostExportDefault(parameter);
+                    if (checks.Pending) checks.Record(this, i, parameterKinds.Length, parameter.ParameterType, null);
                 }
             }
 
@@ -604,6 +610,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                         _il.Emit(OpCodes.Stelem, elementType);
                     }
                 }
+                if (checks.Pending)
+                {
+                    checks.Record(this, fixedCount, parameterKinds.Length, clrParameters[prefix + fixedCount].ParameterType, null);
+                    checks.Apply(_il);
+                }
                 return;
             }
 
@@ -612,28 +623,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 EmitExpressionDiscarded(call.Arguments[i]);
             }
-        }
-
-        private void EmitNativeValue(Expression expression, AuroraExportValueKind kind)
-        {
-            switch (kind)
-            {
-                case AuroraExportValueKind.Number:
-                    EmitNumber(expression);
-                    return;
-                case AuroraExportValueKind.Int32:
-                    EmitInt32Value(expression);
-                    return;
-                case AuroraExportValueKind.Boolean:
-                    EmitCondition(expression);
-                    return;
-                case AuroraExportValueKind.String:
-                    EmitString(expression);
-                    return;
-                default:
-                    throw new NotSupportedException(
-                        "Unsupported native object field representation.");
-            }
+            checks.Apply(_il);
         }
 
         private static StackValueKind GetNativeStackKind(AuroraExportValueKind kind)
@@ -641,13 +631,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             return kind switch
             {
                 AuroraExportValueKind.Number => StackValueKind.Number,
-                AuroraExportValueKind.Int32 => StackValueKind.Int32,
+                AuroraExportValueKind.UInt32 => StackValueKind.UInt32,
+                AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
+                AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or AuroraExportValueKind.Int32 => StackValueKind.Int32,
                 AuroraExportValueKind.Int64 => StackValueKind.Int64,
                 AuroraExportValueKind.UInt64 => StackValueKind.UInt64,
                 AuroraExportValueKind.Boolean => StackValueKind.Boolean,
                 AuroraExportValueKind.String => StackValueKind.String,
                 AuroraExportValueKind.Object => StackValueKind.Object,
-                _ => StackValueKind.Datum
+                AuroraExportValueKind.Datum or AuroraExportValueKind.Void => StackValueKind.Datum,
+                _ => throw new NotSupportedException($"Unsupported native value kind {kind}.")
             };
         }
     }

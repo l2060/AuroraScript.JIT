@@ -13,7 +13,7 @@ context bag;
 var Array __testCases = [];
 mem.go();
 
-
+console.log("RED=",Color.TRANSPARENT);
 
 func defineTest(name, run) {
 	__testCases.push({ name: name, run: run });

@@ -58,16 +58,16 @@ namespace AuroraScript.Compiler.Backend.Code
 
             // Bounds are scoped to a dominating condition. Writes invalidate
             // them even when only one branch of a join changes the index.
-            private List<(int Index, int String, long Offset)> _stringIndexBounds;
-            private int StringBoundCount => _stringIndexBounds?.Count ?? 0;
+            private List<(int Index, int Receiver, long Offset)> _indexBounds;
+            private int IndexBoundCount => _indexBounds?.Count ?? 0;
 
-            private void RestoreStringBounds(int count) => _stringIndexBounds?.RemoveRange(count, _stringIndexBounds.Count - count);
-            private void InvalidateStringIndex(int slot)
+            private void RestoreIndexBounds(int count) => _indexBounds?.RemoveRange(count, _indexBounds.Count - count);
+            private void InvalidateIndex(int slot)
             {
-                if (_stringIndexBounds == null) return;
+                if (_indexBounds == null) return;
                 // Keep the list positions stable until the enclosing scope exits.
-                for (var i = 0; i < _stringIndexBounds.Count; i++)
-                    if (_stringIndexBounds[i].Index == slot) _stringIndexBounds[i] = (-1, -1, 0);
+                for (var i = 0; i < _indexBounds.Count; i++)
+                    if (_indexBounds[i].Index == slot) _indexBounds[i] = (-1, -1, 0);
             }
 
             private static int StatementIndex(BlockStatement block, Statement statement)
@@ -105,24 +105,28 @@ namespace AuroraScript.Compiler.Backend.Code
                 return true;
             }
 
-            private void RefineStringIndexBound(BinaryExpression condition, bool truth)
+            private void RefineIndexBound(BinaryExpression condition, bool truth)
             {
                 if (condition.Operator != (truth ? Operator.LessThan : Operator.GreaterThanOrEqual) ||
                     !TryGetIndexOffset(condition.Left, out var index, out var offset)) return;
                 var length = ResolveLengthBound(condition.Right);
                 if (length is GetPropertyExpression property && IsStaticProperty(property.Property, "length") &&
-                    TryGetStableString(property.Object, out var receiver))
-                    (_stringIndexBounds ??= new()).Add((index, receiver, offset));
+                    (TryGetStableString(property.Object, out var receiver) ||
+                     offset == 0 && condition.Left is NameExpression &&
+                     GetExpressionType(condition.Left) == FlowValueType.Int32 &&
+                     GetExpressionType(condition.Right) == FlowValueType.Int32 &&
+                     TryGetArraySlot(property.Object, out receiver)))
+                    (_indexBounds ??= new()).Add((index, receiver, offset));
             }
 
             private bool IsBoundedCharacterRead(FunctionCallExpression call, GetPropertyExpression target)
             {
-                if (_stringIndexBounds == null || call.Arguments.Count != 1 || !TryGetStableString(target.Object, out var receiver) ||
+                if (_indexBounds == null || call.Arguments.Count != 1 || !TryGetStableString(target.Object, out var receiver) ||
                     !TryGetIntegerRange(call.Arguments[0], out var min, out var max) || min < 0 || max > int.MaxValue ||
                     !TryGetIndexOffset(call.Arguments[0], out var index, out var offset)) return false;
-                foreach (var bound in _stringIndexBounds)
+                foreach (var bound in _indexBounds)
                     if (bound.Index == index &&
-                        bound.String == receiver && offset <= bound.Offset) return true;
+                        bound.Receiver == receiver && offset <= bound.Offset) return true;
                 return false;
             }
 
@@ -502,7 +506,13 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (UnwrapGroups(binary.Right) is LiteralExpression { Token: NullToken }) MarkNonNull(binary.Left);
                     if (UnwrapGroups(binary.Left) is LiteralExpression { Token: NullToken }) MarkNonNull(binary.Right);
                 }
-                RefineStringIndexBound(binary, truth);
+                if (binary.Operator == Operator.Equal || binary.Operator == Operator.NotEqual)
+                {
+                    var equals = binary.Operator == (truth ? Operator.Equal : Operator.NotEqual);
+                    RefineTypeTest(binary.Left, binary.Right, equals);
+                    RefineTypeTest(binary.Right, binary.Left, equals);
+                }
+                RefineIndexBound(binary, truth);
                 // Only numeric operands have recorded ranges. Both must still
                 // describe the same values at the branch.
                 if (!TryGetIntegerRange(binary.Left, out var leftMin, out var leftMax) ||

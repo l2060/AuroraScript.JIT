@@ -554,27 +554,22 @@ namespace AuroraScript.Runtime
         /// Primitive kinds are identified from <see cref="ValueKind"/>; object
         /// identity comes from <see cref="ScriptObject.TypeOfValue"/>.
         /// </summary>
-        public static ScriptDatum TypeOf(ScriptDatum d)
-        {
-            if (d.Reference is ScriptObject scriptObject)
-            {
-                return scriptObject.TypeOfValue;
-            }
+        public static ScriptDatum TypeOf(ScriptDatum d) =>
+            d.Reference is ScriptObject obj ? obj.TypeOfValue : PrimitiveTypeName(d.Kind);
 
-            switch (d.Kind)
+        internal static string TypeOfString(ScriptDatum value) =>
+            value.Reference is ScriptObject obj ? obj.TypeOfValue.StringText : PrimitiveTypeName(value.Kind).StringText;
+
+        private static ref readonly ScriptDatum PrimitiveTypeName(ValueKind kind)
+        {
+            switch (kind)
             {
-                case ValueKind.Boolean:
-                    return TypeNames.Boolean;
-                case ValueKind.Number:
-                    return TypeNames.Number;
-                case ValueKind.Int64:
-                    return TypeNames.Int64;
-                case ValueKind.UInt64:
-                    return TypeNames.UInt64;
-                case ValueKind.String:
-                    return TypeNames.String;
-                default:
-                    return TypeNames.Null;
+                case ValueKind.Boolean: return ref TypeNames.Boolean;
+                case ValueKind.Number: return ref TypeNames.Number;
+                case ValueKind.Int64: return ref TypeNames.Int64;
+                case ValueKind.UInt64: return ref TypeNames.UInt64;
+                case ValueKind.String: return ref TypeNames.String;
+                default: return ref TypeNames.Null;
             }
         }
 

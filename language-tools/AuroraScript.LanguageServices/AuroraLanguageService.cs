@@ -394,98 +394,66 @@ public sealed class AuroraLanguageService : IDisposable
 
     public CompletionResult GetCompletions(string sourceName, string sourceText, TextPosition position, string? baseDirectory = null)
     {
-        var completionSourceText = GetCompletionSourceText(sourceText, position);
-        var parseResult = ParseText(sourceName, completionSourceText, baseDirectory);
-        var indexText = completionSourceText;
-        if (parseResult.Module == null && !string.Equals(completionSourceText, sourceText, StringComparison.Ordinal))
-        {
-            parseResult = ParseText(sourceName, sourceText, baseDirectory);
-            indexText = sourceText;
-        }
-
-        if (parseResult.Module == null)
-        {
-            return BuiltinQuery.GetCompletions(_builtins, null, null, DocumentationLocale);
-        }
-
-        var context = AstQuery.Find(parseResult.Module, position);
-        var snapshot = CreateWorkspaceSnapshot(
-            sourceName,
-            indexText,
-            null,
-            out var normalizedSource);
-        var workspaceIndex = AuroraWorkspaceIndex.Build(
-            _parseService,
-            snapshot,
-            normalizedSource);
-        var ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
-        var expressionTypes = new ExpressionTypeResolver(
-            parseResult.Module,
-            _builtins,
-            ambient,
-            workspaceIndex,
-            normalizedSource);
-        var builtinCompletions = BuiltinQuery.GetCompletions(
-            _builtins,
-            parseResult.Module,
-            context,
-            DocumentationLocale,
-            expressionTypes);
-        var scriptCompletions = GetScriptCompletions(sourceName, indexText, position, baseDirectory);
-        return MergeCompletions(scriptCompletions, builtinCompletions);
+        var normalizedPath = string.IsNullOrWhiteSpace(baseDirectory)
+            ? AuroraWorkspaceIndex.NormalizePath(sourceName)
+            : AuroraWorkspaceSnapshot.NormalizePath(sourceName, baseDirectory);
+        return CompleteDocument(normalizedPath, sourceText, position, useWorkspace: false);
     }
 
     public CompletionResult GetCompletions(string path, TextPosition position)
     {
-        if (!TryGetWorkspaceText(path, out var normalizedPath, out var text))
-        {
-            return BuiltinQuery.GetCompletions(_builtins, null, null, DocumentationLocale);
-        }
+        return TryGetWorkspaceText(path, out var normalizedPath, out var text)
+            ? CompleteDocument(normalizedPath, text, position, useWorkspace: true)
+            : BuiltinQuery.GetCompletions(_builtins, null, null, DocumentationLocale);
+    }
+
+    private CompletionResult CompleteDocument(string path, string text, TextPosition position, bool useWorkspace)
+    {
+        AuroraWorkspaceSnapshot Snapshot(string source) => useWorkspace
+            ? CreateCompletionSnapshot(path, source)
+            : CreateWorkspaceSnapshot(path, source, null, out _);
 
         var completionText = GetCompletionSourceText(text, position);
-        var parseResult = _parseService.ParseText(
-            normalizedPath,
-            completionText,
-            _workspace.BaseDirectory,
-            _workspace.CreateSnapshot());
-        var indexText = completionText;
-        if (parseResult.Module == null && !string.Equals(completionText, text, StringComparison.Ordinal))
+        var snapshot = Snapshot(completionText);
+        var index = AuroraWorkspaceIndex.ForDocument(_parseService, snapshot, path, cache: null);
+        var module = index.TryGetModule(path);
+        if (module == null && !ReferenceEquals(completionText, text))
         {
-            parseResult = _parseService.ParseText(normalizedPath, text, _workspace.BaseDirectory, _workspace.CreateSnapshot());
-            indexText = text;
+            snapshot = Snapshot(text);
+            index = AuroraWorkspaceIndex.ForDocument(_parseService, snapshot, path, cache: null);
+            module = index.TryGetModule(path);
         }
 
-        if (parseResult.Module == null)
+        AmbientContractCatalog ambient;
+        if (useWorkspace)
         {
+            lock (_indexLock)
+            {
+                ambient = GetAmbientCatalog(CreateIndexSnapshot(), path);
+            }
+        }
+        else
+        {
+            ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
+        }
+
+        if (module == null)
+        {
+            // An unfinished call may still lack its closing delimiter.
+            if (LightweightCompletionQuery.TryGetMemberOwner(text, position, out var owner))
+            {
+                return ambient.TryGetRoot(owner, out _)
+                    ? AmbientDeclarationQuery.GetMemberCompletions(ambient, owner, instanceMembers: false)
+                    : BuiltinQuery.GetMemberCompletions(_builtins, null, owner, DocumentationLocale);
+            }
             return BuiltinQuery.GetCompletions(_builtins, null, null, DocumentationLocale);
         }
 
-        var context = AstQuery.Find(parseResult.Module, position);
-        var workspaceIndex = GetWorkspaceCompletionIndex(normalizedPath, indexText);
-        AmbientContractCatalog ambient;
-        lock (_indexLock)
-        {
-            ambient = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath);
-        }
-        var expressionTypes = new ExpressionTypeResolver(
-            parseResult.Module,
-            _builtins,
-            ambient,
-            workspaceIndex,
-            normalizedPath);
-        var builtinCompletions = BuiltinQuery.GetCompletions(
-            _builtins,
-            parseResult.Module,
-            context,
-            DocumentationLocale,
-            expressionTypes);
-
-        var scriptCompletions = AuroraCompletionResolver.GetCompletions(
-            workspaceIndex,
-            normalizedPath,
-            position,
-            ambient);
-        return MergeCompletions(scriptCompletions, builtinCompletions);
+        var context = AstQuery.Find(module.Module, position);
+        var expressionTypes = new ExpressionTypeResolver(module.Module, _builtins, ambient, index, path);
+        var builtins = BuiltinQuery.GetCompletions(_builtins, module.Module, context, DocumentationLocale, expressionTypes);
+        var script = AuroraCompletionResolver.GetCompletions(index, module, position, context, ambient, expressionTypes);
+        return MergeCompletions(script, builtins);
     }
 
     public SignatureHelpResult? GetSignatureHelp(string sourceName, string sourceText, TextPosition position, string? baseDirectory = null)
@@ -770,18 +738,6 @@ public sealed class AuroraLanguageService : IDisposable
         return default;
     }
 
-    private CompletionResult GetScriptCompletions(
-        string sourceName,
-        string sourceText,
-        TextPosition position,
-        string? baseDirectory)
-    {
-        var snapshot = CreateWorkspaceSnapshot(sourceName, sourceText, null, out var normalizedSource, baseDirectory);
-        var index = AuroraWorkspaceIndex.Build(_parseService, snapshot, normalizedSource);
-        var ambient = new AmbientContractCatalog(BuildGlobalDeclarationIndex(snapshot));
-        return AuroraCompletionResolver.GetCompletions(index, normalizedSource, position, ambient);
-    }
-
     private static CompletionResult MergeCompletions(params CompletionResult[] results)
     {
         var items = new List<CompletionItem>();
@@ -817,7 +773,15 @@ public sealed class AuroraLanguageService : IDisposable
         var previous = PreviousNonWhitespace(sourceText, offset);
         if (previous >= 0 && sourceText[previous] == '.')
         {
-            return sourceText.Insert(offset, "__completion__;");
+            // Complete the member expression without terminating an enclosing call or initializer.
+            var next = offset;
+            while (next < sourceText.Length && char.IsWhiteSpace(sourceText[next]))
+            {
+                next++;
+            }
+            var needsTerminator = next == sourceText.Length || sourceText[next] == '}' ||
+                (next > offset && (char.IsLetter(sourceText[next]) || sourceText[next] is '_' or '$'));
+            return sourceText.Insert(offset, needsTerminator ? "__completion__;" : "__completion__");
         }
 
         if (previous >= 0 &&
@@ -914,12 +878,6 @@ public sealed class AuroraLanguageService : IDisposable
             var snapshot = CreateIndexSnapshot();
             return AuroraWorkspaceIndex.Build(_parseService, snapshot, rootPath, _workspaceIndexCache);
         }
-    }
-
-    private AuroraWorkspaceIndex GetWorkspaceCompletionIndex(string rootPath, string sourceText)
-    {
-        var snapshot = CreateCompletionSnapshot(rootPath, sourceText);
-        return AuroraWorkspaceIndex.Build(_parseService, snapshot, rootPath);
     }
 
     private AuroraWorkspaceSnapshot CreateIndexSnapshot()

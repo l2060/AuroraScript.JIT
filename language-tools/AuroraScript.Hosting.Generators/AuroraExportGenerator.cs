@@ -191,8 +191,8 @@ namespace AuroraScript.Hosting.Generators
                     parameterKind,
                     coercion,
                     defaultLiteral,
-                    parameter.Type.ToDisplayString(
-                        SymbolDisplayFormat.FullyQualifiedFormat)));
+                    parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    IsNativeReference(parameter.Type)));
             }
 
             var returnKind = ResolveReturnKind(methodSymbol.ReturnType);
@@ -234,12 +234,23 @@ namespace AuroraScript.Hosting.Generators
             IFieldSymbol fieldSymbol,
             AttributeData exportAttribute)
         {
-            if (fieldSymbol.Type.SpecialType is not (SpecialType.System_Double or SpecialType.System_Boolean) ||
-                fieldSymbol.DeclaredAccessibility != Accessibility.Public ||
-                !fieldSymbol.IsReadOnly)
-            {
+            if (!fieldSymbol.IsStatic || !(fieldSymbol.IsReadOnly || fieldSymbol.IsConst) ||
+                fieldSymbol.DeclaredAccessibility != Accessibility.Public)
                 return null;
-            }
+
+            var factory = fieldSymbol.Type.SpecialType switch
+            {
+                SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or
+                SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or
+                SpecialType.System_Single or SpecialType.System_Double => "ScriptDatum.FromNumber",
+                SpecialType.System_Int64 => "ScriptDatum.FromInt64",
+                SpecialType.System_UInt64 => "ScriptDatum.FromUInt64",
+                SpecialType.System_Boolean => "ScriptDatum.FromBoolean",
+                SpecialType.System_String => "TypeCheckOps.FromNullableString",
+                _ when IsNativeReference(fieldSymbol.Type) => "ScriptDatum.FromObject",
+                _ => null
+            };
+            if (factory == null) return null;
 
             var scriptName = exportAttribute.ConstructorArguments.Length > 0
                 ? exportAttribute.ConstructorArguments[0].Value as string
@@ -252,47 +263,23 @@ namespace AuroraScript.Hosting.Generators
             return new ConstantModel(
                 scriptName!,
                 fieldSymbol.Name,
-                fieldSymbol.ContainingType.ToDisplayString(),
-                fieldSymbol.Type.SpecialType == SpecialType.System_Boolean,
+                factory,
                 exportAttribute.NamedArguments.Any(pair => pair.Key == "Writable" && pair.Value.Value is true),
                 exportAttribute.NamedArguments.Any(pair => pair.Key == "Enumerable" && pair.Value.Value is true));
         }
 
-        private static string GetCatalogKind(ParameterKind kind)
-        {
-            return kind switch
-            {
-                ParameterKind.Number => "Number",
-                ParameterKind.Int32 => "Int32",
-                ParameterKind.Int64 => "Int64",
-                ParameterKind.UInt64 => "UInt64",
-                ParameterKind.Boolean => "Boolean",
-                ParameterKind.String => "String",
-                ParameterKind.Object => "Object",
-                ParameterKind.Datum => "Datum",
-                ParameterKind.DatumParams => "DatumParams",
-                ParameterKind.DatumSpan => "DatumSpan",
-                ParameterKind.NumberParams => "NumberParams",
-                _ => throw new ArgumentOutOfRangeException(nameof(kind))
-            };
-        }
+        private static string GetCatalogKind(ParameterKind kind) => kind.ToString();
+        private static string GetCatalogKind(ReturnKind kind) => kind.ToString();
 
-        private static string GetCatalogKind(ReturnKind kind)
+        private static string ExactIntegerReader(ParameterKind kind) => kind switch
         {
-            return kind switch
-            {
-                ReturnKind.Void => "Void",
-                ReturnKind.Number => "Number",
-                ReturnKind.Int32 => "Int32",
-                ReturnKind.Int64 => "Int64",
-                ReturnKind.UInt64 => "UInt64",
-                ReturnKind.Boolean => "Boolean",
-                ReturnKind.String => "String",
-                ReturnKind.Object => "Object",
-                ReturnKind.Datum => "Datum",
-                _ => throw new ArgumentOutOfRangeException(nameof(kind))
-            };
-        }
+            ParameterKind.Int8 => "NarrowInteger<sbyte>.Read",
+            ParameterKind.UInt8 => "NarrowInteger<byte>.Read",
+            ParameterKind.Int16 => "NarrowInteger<short>.Read",
+            ParameterKind.UInt16 => "NarrowInteger<ushort>.Read",
+            ParameterKind.UInt32 => "TypeCheckOps.CheckUInt32Value",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
 
         private static void AppendParameterCoercion(StringBuilder builder, ExportModel export)
         {
@@ -318,6 +305,18 @@ namespace AuroraScript.Hosting.Generators
                         break;
                     case ParameterKind.DatumParams:
                         AppendDatumParamsCoercion(builder, parameter);
+                        break;
+                    case ParameterKind.Int8:
+                    case ParameterKind.UInt8:
+                    case ParameterKind.Int16:
+                    case ParameterKind.UInt16:
+                    case ParameterKind.UInt32:
+                        builder.AppendLine("            if ((uint)" + parameter.Index + " >= (uint)args.Length)");
+                        builder.AppendLine("            {");
+                        AppendFailureReturn(builder, export, indent: "                ");
+                        builder.AppendLine("            }");
+                        builder.AppendLine("            var " + parameter.VariableName + " = " +
+                            ExactIntegerReader(parameter.Kind) + "(args[" + parameter.Index + "]);");
                         break;
                     case ParameterKind.Int32:
                         AppendInt32Coercion(builder, export, parameter);
@@ -356,6 +355,14 @@ namespace AuroraScript.Hosting.Generators
                     builder.AppendLine("                    " + parameter.VariableName + " = " + parameter.VariableName + "Specified;");
                     builder.AppendLine("                }");
                     break;
+                case ParameterKind.Int8:
+                case ParameterKind.UInt8:
+                case ParameterKind.Int16:
+                case ParameterKind.UInt16:
+                case ParameterKind.UInt32:
+                    builder.AppendLine("                " + parameter.VariableName + " = " +
+                        ExactIntegerReader(parameter.Kind) + "(args[" + parameter.Index + "]);");
+                    break;
                 case ParameterKind.Int32:
                     builder.AppendLine("                if (args.TryGetInt32(" + parameter.Index + ", out var " + parameter.VariableName + "Specified))");
                     builder.AppendLine("                {");
@@ -373,6 +380,10 @@ namespace AuroraScript.Hosting.Generators
                     builder.AppendLine("                {");
                     builder.AppendLine("                    " + parameter.VariableName + " = " + parameter.VariableName + "Specified;");
                     builder.AppendLine("                }");
+                    break;
+                case ParameterKind.Object when parameter.NativeReference:
+                    builder.AppendLine("                " + parameter.VariableName + " = TypeCheckOps.GetNullableNativeObject<" +
+                        parameter.ClrTypeDisplayName + ">(args[" + parameter.Index + "]);");
                     break;
                 case ParameterKind.Object:
                     builder.AppendLine(
@@ -522,8 +533,7 @@ namespace AuroraScript.Hosting.Generators
                 AppendFailureReturn(builder, export, indent: "                ");
                 builder.AppendLine("            }");
                 builder.AppendLine("            var " + parameter.VariableName + "Datum = args[" + parameter.Index + "];");
-                builder.AppendLine("            TypeCheckOps.CheckString(" + parameter.VariableName + "Datum);");
-                builder.AppendLine("            var " + parameter.VariableName + " = " + parameter.VariableName + "Datum.StringText;");
+                builder.AppendLine("            var " + parameter.VariableName + " = TypeCheckOps.CheckStringValue(" + parameter.VariableName + "Datum);");
                 return;
             }
 
@@ -538,6 +548,16 @@ namespace AuroraScript.Hosting.Generators
             ExportModel export,
             ParameterModel parameter)
         {
+            if (parameter.NativeReference)
+            {
+                builder.AppendLine("            if ((uint)" + parameter.Index + " >= (uint)args.Length)");
+                builder.AppendLine("            {");
+                AppendFailureReturn(builder, export, indent: "                ");
+                builder.AppendLine("            }");
+                builder.AppendLine("            var " + parameter.VariableName + " = TypeCheckOps.GetNullableNativeObject<" +
+                    parameter.ClrTypeDisplayName + ">(args[" + parameter.Index + "]);");
+                return;
+            }
             builder.AppendLine(
                 "            if ((uint)" + parameter.Index +
                 " >= (uint)args.Length || !ScriptDatum.TryGetScriptObject(in args[" +
@@ -624,6 +644,11 @@ namespace AuroraScript.Hosting.Generators
             switch (export.ReturnKind)
             {
                 case ReturnKind.Number:
+                case ReturnKind.Int8:
+                case ReturnKind.UInt8:
+                case ReturnKind.Int16:
+                case ReturnKind.UInt16:
+                case ReturnKind.UInt32:
                 case ReturnKind.Int32:
                     builder.AppendLine("            ScriptDatum.WriteAsNumber(ref result, coreResult);");
                     break;
@@ -669,7 +694,8 @@ namespace AuroraScript.Hosting.Generators
             return ResolveReturnKind(returnType) switch
             {
                 ReturnKind.Number => HostExportFailure.ReturnNaN,
-                ReturnKind.Int32 => HostExportFailure.ReturnNaN,
+                ReturnKind.Int8 or ReturnKind.UInt8 or ReturnKind.Int16 or ReturnKind.UInt16 or
+                ReturnKind.UInt32 or ReturnKind.Int32 => HostExportFailure.ReturnNaN,
                 ReturnKind.Void => HostExportFailure.ReturnNull,
                 _ => HostExportFailure.ReturnNull
             };
@@ -717,6 +743,11 @@ namespace AuroraScript.Hosting.Generators
             {
                 case SpecialType.System_Double:
                     return ParameterKind.Number;
+                case SpecialType.System_SByte: return ParameterKind.Int8;
+                case SpecialType.System_Byte: return ParameterKind.UInt8;
+                case SpecialType.System_Int16: return ParameterKind.Int16;
+                case SpecialType.System_UInt16: return ParameterKind.UInt16;
+                case SpecialType.System_UInt32: return ParameterKind.UInt32;
                 case SpecialType.System_Int32:
                     return ParameterKind.Int32;
                 case SpecialType.System_Boolean:
@@ -749,6 +780,11 @@ namespace AuroraScript.Hosting.Generators
             {
                 case SpecialType.System_Double:
                     return ReturnKind.Number;
+                case SpecialType.System_SByte: return ReturnKind.Int8;
+                case SpecialType.System_Byte: return ReturnKind.UInt8;
+                case SpecialType.System_Int16: return ReturnKind.Int16;
+                case SpecialType.System_UInt16: return ReturnKind.UInt16;
+                case SpecialType.System_UInt32: return ReturnKind.UInt32;
                 case SpecialType.System_Int32:
                     return ReturnKind.Int32;
                 case SpecialType.System_Int64:
@@ -789,6 +825,9 @@ namespace AuroraScript.Hosting.Generators
         {
             return string.Equals(typeSymbol.ToDisplayString(), displayName, StringComparison.Ordinal);
         }
+
+        private static bool IsNativeReference(ITypeSymbol type) => IsScriptObjectType(type) &&
+            type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == NativeTypeAttribute);
 
         private static bool IsScriptObjectType(ITypeSymbol typeSymbol)
         {
@@ -974,8 +1013,13 @@ namespace AuroraScript.Hosting.Generators
             {
                 case SpecialType.System_Boolean:
                     return value is true ? "true" : "false";
+                case SpecialType.System_SByte:
+                case SpecialType.System_Byte:
+                case SpecialType.System_Int16:
+                case SpecialType.System_UInt16:
+                case SpecialType.System_UInt32:
                 case SpecialType.System_Int32:
-                    return Convert.ToInt32(value).ToString(
+                    return Convert.ToInt64(value).ToString(
                         System.Globalization.CultureInfo.InvariantCulture);
                 case SpecialType.System_Double:
                     var number = Convert.ToDouble(value);
@@ -1015,23 +1059,20 @@ namespace AuroraScript.Hosting.Generators
             public ConstantModel(
                 string scriptName,
                 string fieldName,
-                string containingTypeDisplayName,
-                bool isBoolean,
+                string datumFactory,
                 bool writable,
                 bool enumerable)
             {
                 ScriptName = scriptName;
                 FieldName = fieldName;
-                ContainingTypeDisplayName = containingTypeDisplayName;
-                IsBoolean = isBoolean;
+                DatumFactory = datumFactory;
                 Writable = writable;
                 Enumerable = enumerable;
             }
 
             public string ScriptName { get; }
             public string FieldName { get; }
-            public string ContainingTypeDisplayName { get; }
-            public bool IsBoolean { get; }
+            public string DatumFactory { get; }
             public bool Writable { get; }
             public bool Enumerable { get; }
         }
@@ -1107,7 +1148,8 @@ namespace AuroraScript.Hosting.Generators
                 ParameterKind kind,
                 HostParamCoercion coercion,
                 string? defaultLiteral,
-                string clrTypeDisplayName)
+                string clrTypeDisplayName,
+                bool nativeReference)
             {
                 Index = index;
                 VariableName = variableName;
@@ -1115,6 +1157,7 @@ namespace AuroraScript.Hosting.Generators
                 Coercion = coercion;
                 DefaultLiteral = defaultLiteral;
                 ClrTypeDisplayName = clrTypeDisplayName;
+                NativeReference = nativeReference;
             }
 
             public int Index { get; }
@@ -1123,6 +1166,7 @@ namespace AuroraScript.Hosting.Generators
             public HostParamCoercion Coercion { get; }
             public string? DefaultLiteral { get; }
             public string ClrTypeDisplayName { get; }
+            public bool NativeReference { get; }
             public bool IsOptional => DefaultLiteral != null;
         }
 
@@ -1133,6 +1177,11 @@ namespace AuroraScript.Hosting.Generators
             NumberParams,
             DatumParams,
             DatumSpan,
+            Int8,
+            UInt8,
+            Int16,
+            UInt16,
+            UInt32,
             Int32,
             Int64,
             UInt64,
@@ -1147,6 +1196,11 @@ namespace AuroraScript.Hosting.Generators
             Unsupported,
             Void,
             Number,
+            Int8,
+            UInt8,
+            Int16,
+            UInt16,
+            UInt32,
             Int32,
             Int64,
             UInt64,

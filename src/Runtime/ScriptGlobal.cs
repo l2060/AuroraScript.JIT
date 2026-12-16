@@ -90,7 +90,6 @@ namespace AuroraScript.Runtime
         /// <param name="value">The value to set.</param>
         public void SetPropertyValue(string key, object value)
         {
-            ThrowIfFrozenClrAlias(key);
             ScriptDatum datum = default;
             ClrMarshaller.WriteToDatum(ref datum, value);
             base.Define(key, datum, true, true);
@@ -105,42 +104,28 @@ namespace AuroraScript.Runtime
         /// <param name="enumerable">Whether the property shows up in enumeration.</param>
         public void Define(string key, object value, bool writeable = true, bool enumerable = true)
         {
-            ThrowIfFrozenClrAlias(key);
             ScriptDatum datum = default;
             ClrMarshaller.WriteToDatum(ref datum, value);
             base.Define(key, datum, writeable, enumerable);
         }
 
-        /// <summary>
-        /// Defines a global property when the value is already represented as a <see cref="ScriptDatum"/>.
-        /// </summary>
-        /// <param name="key">The property name.</param>
-        /// <param name="value">The value to associate with the property.</param>
-        /// <param name="writeable">Whether the property value can be changed.</param>
-        /// <param name="enumerable">Whether the property shows up in enumeration.</param>
-        public sealed override void Define(string key, ScriptDatum value, bool writeable = true, bool enumerable = true)
+        /// <summary>Protects type bindings shared by direct and dynamic calls.</summary>
+        protected internal override bool IsNativeMember(string key)
         {
-            ThrowIfFrozenClrAlias(key);
-            base.Define(key, value, writeable, enumerable);
+            // A domain slot was checked when created. Follow the global chain
+            // only for new names, without evaluating accessors.
+            if (hiddenClass.TryGet(key, out var meta))
+                return !meta.Writable && propertyValues[meta.Slot].Reference is ScriptType;
+            return Prototype is ScriptGlobal parent
+                ? parent.IsNativeMember(key)
+                : Engine.ClrRegistry.IsFrozenAlias(key);
         }
 
         /// <inheritdoc />
-        protected internal sealed override void SetPropertyDatum(
-            ScriptContext ctx,
-            string key,
-            ScriptDatum value)
+        protected internal override bool DeletePropertyValue(ScriptContext ctx, string key)
         {
-            ThrowIfFrozenClrAlias(key);
-            base.SetPropertyDatum(ctx, key, value);
-        }
-
-        private void ThrowIfFrozenClrAlias(string key)
-        {
-            if (Engine.ClrRegistry.IsFrozenAlias(key))
-            {
-                throw new AuroraRuntimeException(
-                    $"CLR type alias '{key}' belongs to the frozen compilation catalog and cannot be shadowed.");
-            }
+            if (IsNativeMember(key)) ThrowHelper.ThrowProtectedMember(key);
+            return base.DeletePropertyValue(ctx, key);
         }
 
         /// <summary>

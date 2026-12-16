@@ -163,7 +163,7 @@ namespace AuroraScript.Hosting.Generators
                                 pair => pair.Key is "DynamicAdapter" or "IsGetter" or "IsSetter"))
                             {
                                 diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(member),
-                                    "Static value-type constants require a public static readonly double or bool field."));
+                                    "Static value-type constants require a public static readonly or const field of a supported numeric, Boolean or string type."));
                                 continue;
                             }
                             if (!staticExportedNames.Add(constant.ScriptName))
@@ -324,7 +324,7 @@ namespace AuroraScript.Hosting.Generators
                         diagnostics.Add(Diagnostic.Create(
                             InvalidExport,
                             GetLocation(member),
-                            $"Field '{member.ToDisplayString()}' must be a public instance double, int, bool, or string field."));
+                            $"Field '{member.ToDisplayString()}' must be a public instance field of a supported scalar or NativeType."));
                     }
                 }
                 else if (member is IMethodSymbol staticMethodSymbol &&
@@ -397,7 +397,7 @@ namespace AuroraScript.Hosting.Generators
                         diagnostics.Add(Diagnostic.Create(
                             InvalidExport,
                             GetLocation(member),
-                            $"Field '{member.ToDisplayString()}' must be a public static readonly double or bool."));
+                            $"Field '{member.ToDisplayString()}' must be public static readonly or const with a supported scalar or NativeType."));
                     }
                 }
                 else
@@ -543,8 +543,8 @@ namespace AuroraScript.Hosting.Generators
             }
 
             var kind = ResolveParameterKind(fieldSymbol.Type);
+            if (kind == ParameterKind.Object && !IsNativeReference(fieldSymbol.Type)) return null;
             if (kind is ParameterKind.Unsupported or
-                ParameterKind.Object or
                 ParameterKind.Datum or
                 ParameterKind.NumberParams or
                 ParameterKind.DatumParams)
@@ -563,6 +563,7 @@ namespace AuroraScript.Hosting.Generators
             return new InstanceFieldModel(
                 scriptName!,
                 fieldSymbol.Name,
+                fieldSymbol.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 kind,
                 fieldSymbol.IsReadOnly || exportAttribute.NamedArguments.Any(
                     pair => pair.Key == "Writable" && pair.Value.Value is false),
@@ -672,8 +673,8 @@ namespace AuroraScript.Hosting.Generators
                     kind,
                     ParseCoercion(parameter),
                     defaultLiteral,
-                    parameter.Type.ToDisplayString(
-                        SymbolDisplayFormat.FullyQualifiedFormat)));
+                    parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    IsNativeReference(parameter.Type)));
             }
 
             return new ConstructorModel(parameters);
@@ -1034,6 +1035,17 @@ namespace AuroraScript.Hosting.Generators
             builder.Append(" }");
         }
 
+        private static void AppendStaticConstants(StringBuilder builder, NativeObjectModel model, string prefix)
+        {
+            foreach (var constant in model.StaticConstants)
+            {
+                builder.Append(prefix).Append("Define(\"").Append(EscapeString(constant.ScriptName))
+                    .Append("\", ").Append(constant.DatumFactory).Append('(').Append(constant.FieldName)
+                    .Append("), writeable: ").Append(constant.Writable ? "true" : "false")
+                    .Append(", enumerable: ").Append(constant.Enumerable ? "true" : "false").AppendLine(");");
+            }
+        }
+
         private static string GenerateNativeObjectSource(NativeObjectModel model)
         {
             var builder = new StringBuilder();
@@ -1061,15 +1073,7 @@ namespace AuroraScript.Hosting.Generators
                 AppendStaticExportAdapters(builder, model);
                 builder.AppendLine("        public static void RegisterPackage(ScriptObject module)");
                 builder.AppendLine("        {");
-                foreach (var constant in model.StaticConstants)
-                {
-                    builder.Append("            module.Define(\"")
-                        .Append(EscapeString(constant.ScriptName))
-                        .Append(constant.IsBoolean ? "\", ScriptDatum.FromBoolean(" : "\", ScriptDatum.FromNumber(")
-                        .Append(constant.FieldName)
-                        .Append("), writeable: ").Append(constant.Writable ? "true" : "false")
-                        .Append(", enumerable: ").Append(constant.Enumerable ? "true" : "false").AppendLine(");");
-                }
+                AppendStaticConstants(builder, model, "            module.");
                 foreach (var export in model.StaticExports
                     .GroupBy(static export => export.ScriptName)
                     .Select(static group => group.First()))
@@ -1472,15 +1476,7 @@ namespace AuroraScript.Hosting.Generators
                 (model.ReceiverType != null && model.Factory != null &&
                     model.TypeName is "String" or "Number" or "Boolean" ? "true" : "false") + ")");
             builder.AppendLine("            {");
-            foreach (var constant in model.StaticConstants)
-            {
-                builder.Append("                Define(\"")
-                    .Append(EscapeString(constant.ScriptName))
-                    .Append(constant.IsBoolean ? "\", ScriptDatum.FromBoolean(" : "\", ScriptDatum.FromNumber(")
-                    .Append(constant.FieldName)
-                    .Append("), writeable: ").Append(constant.Writable ? "true" : "false")
-                    .Append(", enumerable: ").Append(constant.Enumerable ? "true" : "false").AppendLine(");");
-            }
+            AppendStaticConstants(builder, model, "                ");
             foreach (var export in model.StaticExports
                 .GroupBy(static export => export.ScriptName)
                 .Select(static group => group.First()))
@@ -1550,8 +1546,9 @@ namespace AuroraScript.Hosting.Generators
         {
             return field.Kind switch
             {
-                ParameterKind.Number => "ScriptDatum.FromNumber(this." + field.FieldName + ")",
-                ParameterKind.Int32 => "ScriptDatum.FromNumber(this." + field.FieldName + ")",
+                ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
+                ParameterKind.UInt32 or ParameterKind.Number or ParameterKind.Int32 => "ScriptDatum.FromNumber(this." + field.FieldName + ")",
+                ParameterKind.Object => "ScriptDatum.FromObject(this." + field.FieldName + ")",
                 ParameterKind.Boolean => "ScriptDatum.FromBoolean(this." + field.FieldName + ")",
                 ParameterKind.String => "ScriptDatum.FromString(this." + field.FieldName + ")",
                 _ => "ScriptDatum.Null"
@@ -1563,7 +1560,10 @@ namespace AuroraScript.Hosting.Generators
             var expression = field.Kind switch
             {
                 ParameterKind.Number => "TypeCheckOps.CheckNumber(value).Number",
+                ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
+                ParameterKind.UInt32 => ExactIntegerReader(field.Kind) + "(value)",
                 ParameterKind.Int32 => "TypeCheckOps.CheckInt32Value(value)",
+                ParameterKind.Object => "TypeCheckOps.GetNullableNativeObject<" + field.ClrType + ">(value)",
                 ParameterKind.Boolean => "TypeCheckOps.CheckBoolean(value).Boolean",
                 ParameterKind.String => "TypeCheckOps.GetStringValue(TypeCheckOps.CheckString(value))",
                 _ => throw new InvalidOperationException("Unsupported native field type.")
@@ -1654,12 +1654,14 @@ namespace AuroraScript.Hosting.Generators
             public InstanceFieldModel(
                 string scriptName,
                 string fieldName,
+                string clrType,
                 ParameterKind kind,
                 bool isReadOnly,
                 bool enumerable)
             {
                 ScriptName = scriptName;
                 FieldName = fieldName;
+                ClrType = clrType;
                 Kind = kind;
                 IsReadOnly = isReadOnly;
                 Enumerable = enumerable;
@@ -1667,6 +1669,7 @@ namespace AuroraScript.Hosting.Generators
 
             public string ScriptName { get; }
             public string FieldName { get; }
+            public string ClrType { get; }
             public ParameterKind Kind { get; }
             public bool IsReadOnly { get; }
             public bool Enumerable { get; }

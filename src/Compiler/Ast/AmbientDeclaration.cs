@@ -73,6 +73,8 @@ namespace AuroraScript.Compiler.Ast
         public Token Name { get; }
         internal AmbientDocumentation Documentation { get; set; }
         public bool IsStatic { get; }
+        internal bool HasConstantValue { get; init; }
+        internal object ConstantValue { get; init; }
         public IReadOnlyList<ParameterDeclaration> Parameters { get; }
         public TypeReference ReturnType { get; }
         internal AmbientMemberDeclaration NextOverload { get; set; }

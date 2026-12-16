@@ -277,35 +277,39 @@ namespace AuroraScript
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryGetString(this Span<ScriptDatum> source, int index, out string value)
         {
-            if ((uint)index < (uint)source.Length)
+            if ((uint)index < (uint)source.Length) return TryGetString(in source[index], out value);
+            value = string.Empty;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryGetString(in ScriptDatum d, out string value)
+        {
+            switch (d.Kind)
             {
-                ref readonly var d = ref source[index];
-                switch (d.Kind)
-                {
-                    case ValueKind.String:
-                        value = d.StringText;
-                        return true;
+                case ValueKind.String:
+                    value = d.StringText;
+                    return true;
 
-                    case ValueKind.Null:
-                        value = "null";
-                        return true;
+                case ValueKind.Null:
+                    value = "null";
+                    return true;
 
-                    case ValueKind.Number:
-                        value = d.Number.ToString(CultureInfo.InvariantCulture);
-                        return true;
+                case ValueKind.Number:
+                    value = d.Number.ToString(CultureInfo.InvariantCulture);
+                    return true;
 
-                    case ValueKind.Int64:
-                        value = d.Int64.ToString(CultureInfo.InvariantCulture);
-                        return true;
+                case ValueKind.Int64:
+                    value = d.Int64.ToString(CultureInfo.InvariantCulture);
+                    return true;
 
-                    case ValueKind.UInt64:
-                        value = d.UInt64.ToString(CultureInfo.InvariantCulture);
-                        return true;
+                case ValueKind.UInt64:
+                    value = d.UInt64.ToString(CultureInfo.InvariantCulture);
+                    return true;
 
-                    case ValueKind.Boolean:
-                        value = d.Boolean ? "true" : "false";
-                        return true;
-                }
+                case ValueKind.Boolean:
+                    value = d.Boolean ? "true" : "false";
+                    return true;
             }
             value = string.Empty;
             return false;

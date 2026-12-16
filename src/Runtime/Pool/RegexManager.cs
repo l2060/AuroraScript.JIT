@@ -3,6 +3,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 
 namespace AuroraScript.Runtime.Pool
@@ -10,9 +11,7 @@ namespace AuroraScript.Runtime.Pool
     internal class RegexManager
     {
 
-        private const Char CacheSeparator = '\u001F';
-
-        private static readonly ConcurrentDictionary<String, WeakReference<ScriptRegex>> _cache = new ConcurrentDictionary<string, WeakReference<ScriptRegex>>();
+        private static readonly ConcurrentDictionary<(string Pattern, string Flags), WeakReference<ScriptRegex>> _cache = new();
 
         /// <summary>
         /// 用于将 javascript 正则表达式 生成 脚本正则对象
@@ -20,31 +19,32 @@ namespace AuroraScript.Runtime.Pool
         /// <param name="pattern"></param>
         /// <param name="flags"></param>
         /// <returns></returns>
-        public static ScriptRegex Resolve(string pattern, string flags)
+        public static ScriptRegex Resolve(string pattern, string flags) =>
+            ResolveCore(pattern, flags, out _);
+
+        // The generated field keeps the same weak handle as the runtime cache. Compile
+        // lazily so an invalid expression throws only when its literal is evaluated.
+        public static ScriptRegex ResolveLiteral(string pattern, string flags, ref WeakReference<ScriptRegex> slot)
         {
-            var key = CreateCacheKey(pattern, flags);
-            if (_cache.TryGetValue(key, out var regex))
-            {
-                if (regex.TryGetTarget(out var target))
-                {
-                    return target;
-                }
-                else
-                {
-                    target = Build(pattern, flags);
-                    regex.SetTarget(target);
-                    return target;
-                }
-            }
-            else
-            {
-                var target = Build(pattern, flags);
-                regex = new WeakReference<ScriptRegex>(target);
-                _cache.TryAdd(key, regex);
-                return target;
-            }
+            var weak = Volatile.Read(ref slot);
+            if (weak != null && weak.TryGetTarget(out var cached)) return cached;
+            var target = ResolveCore(pattern, flags, out weak);
+            Volatile.Write(ref slot, weak);
+            return target;
         }
 
+        private static ScriptRegex ResolveCore(string pattern, string flags, out WeakReference<ScriptRegex> weak)
+        {
+            var key = (Pattern: pattern ?? string.Empty, Flags: flags ?? string.Empty);
+            if (_cache.TryGetValue(key, out weak) && weak.TryGetTarget(out var cached)) return cached;
+
+            var target = Build(key.Pattern, key.Flags);
+            if (weak == null)
+                weak = _cache.GetOrAdd(key, new WeakReference<ScriptRegex>(target));
+            if (weak.TryGetTarget(out cached)) return cached;
+            weak.SetTarget(target);
+            return target;
+        }
 
         private static ScriptRegex Build(string pattern, string flags)
         {
@@ -107,13 +107,5 @@ namespace AuroraScript.Runtime.Pool
 
             return options;
         }
-
-        private static String CreateCacheKey(String pattern, String flags)
-        {
-            pattern ??= String.Empty;
-            flags ??= String.Empty;
-            return String.Concat(pattern, CacheSeparator, flags);
-        }
-
     }
 }

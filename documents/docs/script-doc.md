@@ -18,6 +18,13 @@ namespace Game;
 [ScriptDoc("Numeric summaries for game statistics.")]
 public sealed partial class StatsSupport : ScriptObject
 {
+    [Export("LABEL")]
+    public const string Label = "Score";
+
+    [Export("PI")]
+    [ScriptDoc("Ratio of a circle's circumference to its diameter.")]
+    public static readonly double Pi = System.Math.PI;
+
     [Export("mean", MatchFailure.ReturnNaN)]
     [ScriptDoc("Returns the arithmetic mean of two numbers.")]
     [return: ScriptDoc("The midpoint of the two values.")]
@@ -51,6 +58,9 @@ The host writes the following `native.global.as`. VS and MCP read the adjacent `
 
 /// Numeric summaries for game statistics.
 declare type Stats {
+    static const String LABEL = "Score";
+    /// Ratio of a circle's circumference to its diameter.
+    static const Number PI = 3.141592653589793;
     /// Returns the arithmetic mean of two numbers.
     /// @param a First value.
     /// @param b Second value.

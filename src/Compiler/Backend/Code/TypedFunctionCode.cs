@@ -132,7 +132,8 @@ namespace AuroraScript.Compiler.Backend.Code
                 Runtime.CheckedType.Null => FlowValueType.Null,
                 Runtime.CheckedType.Boolean => FlowValueType.Boolean,
                 Runtime.CheckedType.Number => FlowValueType.Number,
-                Runtime.CheckedType.Int32 => FlowValueType.Int32,
+                Runtime.CheckedType.Int8 or Runtime.CheckedType.UInt8 or
+                Runtime.CheckedType.Int16 or Runtime.CheckedType.UInt16 or Runtime.CheckedType.Int32 => FlowValueType.Int32,
                 Runtime.CheckedType.UInt32 => FlowValueType.UInt32,
                 Runtime.CheckedType.Int64 => FlowValueType.Int64,
                 Runtime.CheckedType.UInt64 => FlowValueType.UInt64,
@@ -169,6 +170,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 nameof(Runtime.CheckedType.Null) => Runtime.CheckedType.Null,
                 nameof(Runtime.CheckedType.Boolean) => Runtime.CheckedType.Boolean,
                 nameof(Runtime.CheckedType.Number) => Runtime.CheckedType.Number,
+                "int8" => Runtime.CheckedType.Int8,
+                "uint8" => Runtime.CheckedType.UInt8,
+                "int16" => Runtime.CheckedType.Int16,
+                "uint16" => Runtime.CheckedType.UInt16,
                 "int32" => Runtime.CheckedType.Int32,
                 "uint32" => Runtime.CheckedType.UInt32,
                 "int64" => Runtime.CheckedType.Int64,
@@ -511,6 +516,18 @@ namespace AuroraScript.Compiler.Backend.Code
         internal readonly Dictionary<Expression, (FlowValueType Type, int Detail)> Entries =
             new(capacity, ReferenceEqualityComparer.Instance);
         private List<(long Min, long Max)> _ranges;
+        internal Dictionary<Expression, FlowValueType> TypeHints;
+        internal Dictionary<Expression, HostNativeObjectDescriptor> NativeHints;
+
+        internal void RecordTypeHint(NameExpression name, FlowValueType type, HostExportCatalog catalog)
+        {
+            if (type == FlowValueType.Object)
+            {
+                if (catalog.TryGetNativeObject(typeof(Runtime.Types.ScriptArray), out var array))
+                    (NativeHints ??= new(ReferenceEqualityComparer.Instance))[name] = array;
+            }
+            else (TypeHints ??= new(ReferenceEqualityComparer.Instance))[name] = type;
+        }
 
         public FlowValueType this[Expression expression] => Entries[expression].Type;
 
@@ -518,6 +535,8 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             Entries.Clear();
             _ranges?.Clear();
+            TypeHints?.Clear();
+            NativeHints?.Clear();
         }
 
         public bool IsNonNull(Expression expression) =>
@@ -635,6 +654,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public FunctionPlan Function { get; }
         public FlowValueType[] LocalTypes { get; }
         public HostNativeObjectDescriptor[] LocalNativeObjectTypes { get; }
+        internal Dictionary<int, FlowValueType> NumericArrays { get; init; }
         public LocalWriteKind[] WrittenLocals { get; }
         public FlowValueType ReturnType { get; private set; }
 
@@ -730,6 +750,15 @@ namespace AuroraScript.Compiler.Backend.Code
                 (types ??= new(ReferenceEqualityComparer.Instance))[expression] =
                     FlowValueTypeFacts.IsNumberCompatible(type) ? FlowValueType.Number : type;
             }
+            if (Expressions.TypeHints != null)
+                foreach (var (expression, hint) in Expressions.TypeHints)
+                {
+                    nativeTypes?.Remove(expression);
+                    (types ??= new(ReferenceEqualityComparer.Instance))[expression] = hint;
+                }
+            if (Expressions.NativeHints != null)
+                foreach (var (expression, hint) in Expressions.NativeHints)
+                    (nativeTypes ??= new(ReferenceEqualityComparer.Instance))[expression] = hint;
             return new(facts.ReturnType, types, nativeTypes);
         }
 
@@ -765,6 +794,7 @@ namespace AuroraScript.Compiler.Backend.Code
             // every guarded operation in a large function.
             // Call selections belong to the operand types that selected them.
             // Resolve guarded calls afresh instead of inheriting the ordinary target.
+            NumericArrays = original.NumericArrays;
             _guardedTypes = guardedTypes;
             _guardedNativeTypes = guardedNativeTypes;
             ModuleCachedReads = original.ModuleCachedReads;

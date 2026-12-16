@@ -171,7 +171,7 @@ a = { b: 1234 };
 Literals:
 
 - number: `1`, `1.5`, `10000D` (force `Number`), `1L` (force `int64`), `1UL` (force `uint64`), `0xD76AA478u` (force `UInt32`), `100000` (inferred `Int32` when it fits), hexadecimal `0xFFFF` (integer by default)
-- `int32` / `uint32` are exact Number constraints. Declarations enforce them;
+- `int8`, `uint8`, `int16`, `uint16`, `int32` and `uint32` are exact Number constraints. Declarations enforce them;
   `as` asserts only the current value and does not pin a weak local's type.
   Number arithmetic never changes because of inferred integer storage. Proven
   integers default to int32; exact results outside int32 use wider internal

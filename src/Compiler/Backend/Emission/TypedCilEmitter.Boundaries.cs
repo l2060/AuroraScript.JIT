@@ -79,7 +79,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
                     $"Type mismatch: expected {target.DisplayName}, actual {_code.GetExpressionType(value)}.", "AS2108");
             if (TypedDocumentLiteralConstants.TryGetNumber(value, out var number) &&
-                (expected == FlowValueType.Int32 && !TypeCheckOps.IsInt32(number) ||
+                (NarrowIntegerInfo.For(target.Name) is { } narrow && !narrow.Accepts(number) ||
+                 expected == FlowValueType.Int32 && !TypeCheckOps.IsInt32(number) ||
                  expected == FlowValueType.UInt32 && !TypeCheckOps.IsUInt32(number)))
                 throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
                     $"Value does not satisfy {target.DisplayName}.");
@@ -137,6 +138,14 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (FlowValueTypeFacts.TryGetCheckedType(target.Name, out var builtin))
             {
                 var type = FlowValueTypeFacts.FromCheckedType(builtin);
+                if (value != null && NarrowIntegerInfo.For(builtin) is { } narrow)
+                {
+                    if (preferred != StackValueKind.Datum || FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(value)))
+                        return EmitNarrowInteger(value, narrow);
+                    EmitDatum(value);
+                    _il.Emit(OpCodes.Call, narrow.Check);
+                    return StackValueKind.Datum;
+                }
                 if (value != null)
                 {
                     if (preferred == StackValueKind.Object && builtin == CheckedType.Array &&
@@ -192,6 +201,21 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitDatumOrNull(value);
             EmitDatumBoundary(target, materializeCallable: materializeCallable);
             return StackValueKind.Datum;
+        }
+
+        private bool FitsNarrowInteger(Expression value, NarrowIntegerInfo narrow) =>
+            _code.TryGetIntegerRange(value, out var range) && range.Min >= narrow.Min && range.Max <= narrow.Max;
+
+        private StackValueKind EmitNarrowInteger(Expression value, NarrowIntegerInfo narrow)
+        {
+            if (FitsNarrowInteger(value, narrow)) EmitInt32Value(value);
+            else
+            {
+                var (source, check) = NarrowArgumentCheck(value, narrow);
+                EmitUncheckedArgument(value, source);
+                _il.Emit(OpCodes.Call, check);
+            }
+            return StackValueKind.Int32;
         }
 
         private bool CanForwardDatum(Expression value, TypeReference target, FlowValueType type)
@@ -255,6 +279,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
                 return StackValueKind.Datum;
+            }
+            if (NarrowIntegerInfo.For(builtin) is { } narrow)
+            {
+                _il.Emit(OpCodes.Call, narrow.Read);
+                return StackValueKind.Int32;
             }
             if (preferred == StackValueKind.Object && builtin == CheckedType.Array)
             {
@@ -432,6 +461,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                         kind = StackValueKind.UInt32;
                     }
                 }
+                if (NarrowIntegerInfo.For(contract.Name) is { } narrow)
+                    _il.Emit(OpCodes.Call, narrow.FromInt32);
                 if (direct)
                 {
                     _il.Emit(OpCodes.Dup);

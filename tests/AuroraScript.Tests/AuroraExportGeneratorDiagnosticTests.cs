@@ -669,7 +669,7 @@ public sealed class AuroraExportGeneratorDiagnosticTests
         Assert.Contains(diagnostics, diagnostic =>
             diagnostic.Id == "AURORAEXP002" &&
             diagnostic.GetMessage().Contains(
-                "public static readonly double",
+                "public static readonly or const",
                 StringComparison.Ordinal));
     }
 

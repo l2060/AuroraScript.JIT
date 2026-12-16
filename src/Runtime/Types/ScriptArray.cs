@@ -167,36 +167,47 @@ namespace AuroraScript.Runtime.Types
         }
 
         /// <summary>Creates reserved storage using a native capacity.</summary>
+        [return: System.Diagnostics.CodeAnalysis.NotNull]
         [Export("withCapacity", DynamicAdapter = nameof(WITH_CAPACITY))]
         public static ScriptArray CreateEmptyWithCapacity(int capacity)
         {
             return CreateWithCapacity(capacity);
         }
 
+        /// <summary>Clamps a signed reservation to the range accepted by array storage.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int ClampCapacity(long requested) =>
+        public static int NormalizeCapacity(long requested) =>
             requested <= 0 ? 0 : requested > int.MaxValue ? int.MaxValue : (int)requested;
 
         /// <summary>Creates reserved storage using script numeric truncation.</summary>
+        [return: System.Diagnostics.CodeAnalysis.NotNull]
         [Export("withCapacity", DynamicAdapter = nameof(WITH_CAPACITY))]
-        public static ScriptArray CreateEmptyWithCapacity(double value)
+        public static ScriptArray CreateEmptyWithCapacity(double value) => CreateEmptyWithCapacity(NormalizeCapacity(value));
+
+        /// <summary>Applies Number truncation and validates the reservation.</summary>
+        public static int NormalizeCapacity(double value)
         {
             if (double.IsPositiveInfinity(value)) throw new AuroraRuntimeException("Invalid array capacity.");
-            return CreateEmptyWithCapacity(ClampCapacity((long)value));
+            return NormalizeCapacity((long)value);
         }
 
         /// <summary>Creates reserved storage using native 64-bit capacity.</summary>
+        [return: System.Diagnostics.CodeAnalysis.NotNull]
         [Export("withCapacity", DynamicAdapter = nameof(WITH_CAPACITY))]
-        public static ScriptArray CreateEmptyWithCapacity(long value) => CreateEmptyWithCapacity(ClampCapacity(value));
+        public static ScriptArray CreateEmptyWithCapacity(long value) => CreateEmptyWithCapacity(NormalizeCapacity(value));
 
         /// <summary>Creates reserved array storage with the script's weak capacity conversions.</summary>
-        public static ScriptArray CreateEmptyWithCapacity(ScriptDatum value)
+        [return: System.Diagnostics.CodeAnalysis.NotNull]
+        [Export("withCapacity", DynamicAdapter = nameof(WITH_CAPACITY))]
+        public static ScriptArray CreateEmptyWithCapacity(ScriptDatum value) => CreateEmptyWithCapacity(NormalizeCapacity(value));
+
+        /// <summary>Applies weak integer conversion to an array reservation.</summary>
+        public static int NormalizeCapacity(ScriptDatum value)
         {
             // Floating-point casts outside Int64 differ between supported CLR versions.
             if (value.Kind == ValueKind.Number && double.IsPositiveInfinity(value.Number))
                 throw new AuroraRuntimeException("Invalid array capacity.");
-            return CreateEmptyWithCapacity(ScriptDatum.TryToInteger(in value, out var requested)
-                ? ClampCapacity(requested) : 0);
+            return ScriptDatum.TryToInteger(in value, out var requested) ? NormalizeCapacity(requested) : 0;
         }
 
         /// <summary> Gets the element at the specified index. </summary>

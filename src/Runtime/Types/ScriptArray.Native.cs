@@ -225,6 +225,7 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Joins values using a separator.</summary>
         [Export("join", DynamicAdapter = nameof(JOIN))]
+        [return: System.Diagnostics.CodeAnalysis.NotNull]
         public string JoinCore() => JoinCore(string.Empty);
 
         /// <summary>Joins values using the script separator conversion.</summary>
@@ -238,6 +239,7 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Joins values using a native string separator.</summary>
         [Export("join", DynamicAdapter = nameof(JOIN))]
+        [return: System.Diagnostics.CodeAnalysis.NotNull]
         public string JoinCore(string text)
         {
             var builder = new StringBuilder();

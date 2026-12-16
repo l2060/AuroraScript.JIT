@@ -137,6 +137,16 @@ namespace AuroraScript.Hosting
         NumberParams,
 
         /// <summary>All script arguments borrowed as a read-only span for the duration of the call.</summary>
-        DatumSpan
+        DatumSpan,
+        /// <summary>A CLR <see cref="sbyte"/> represented as a script number.</summary>
+        Int8,
+        /// <summary>A CLR <see cref="byte"/> represented as a script number.</summary>
+        UInt8,
+        /// <summary>A CLR <see cref="short"/> represented as a script number.</summary>
+        Int16,
+        /// <summary>A CLR <see cref="ushort"/> represented as a script number.</summary>
+        UInt16,
+        /// <summary>A CLR <see cref="uint"/> represented as a script number.</summary>
+        UInt32,
     }
 }

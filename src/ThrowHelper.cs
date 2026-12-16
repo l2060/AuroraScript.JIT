@@ -40,6 +40,10 @@ namespace AuroraScript
 
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void ThrowProtectedMember(string key) =>
+            throw new AuroraRuntimeException($"Protected member '{key}' cannot be shadowed, redefined or deleted.");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void ThrowDisableWritable() => throw new AuroraRuntimeException("Write operations cannot be performed on read-only properties");
     }
 }

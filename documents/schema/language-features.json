@@ -141,6 +141,16 @@
       ]
     },
     {
+      "id": "constraint.narrow-integers",
+      "syntax": "var uint8 alpha = 255; | func scale(int8 x, uint16 limit) int16 { ... } | value as uint8",
+      "scope": "type-contract",
+      "notes": [
+        "Use int8 for -128..127, uint8 for 0..255, int16 for -32768..32767 and uint16 for 0..65535.",
+        "Each constraint requires a finite integral Number and rejects negative zero. Arithmetic widens and checked stores reject overflow before mutation.",
+        "CLR sbyte, byte, short and ushort exports preserve these contracts. Proven integer ranges eliminate redundant checks."
+      ]
+    },
+    {
       "id": "constraint.int32",
       "syntax": "func name(int32 value) int32 { ... } | value as int32 | (int32)value | type Shape { int32 field; }",
       "scope": "type-contract",

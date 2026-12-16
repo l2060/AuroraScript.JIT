@@ -1,4 +1,5 @@
 using AuroraScript.Compiler;
+using AuroraScript.Compiler.Backend;
 using AuroraScript.Core;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
@@ -643,6 +644,7 @@ internal static class AmbientDeclarationQuery
         }
 
         builder.Append(member.Name.Value);
+        if (member.HasConstantValue) builder.Append(" = ").Append(NativeLiteral.Format(member.ConstantValue));
         return WrapCode(builder.ToString()) + Documentation(member.Documentation, member);
     }
 

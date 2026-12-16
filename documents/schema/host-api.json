@@ -2082,6 +2082,7 @@
             "void WriteElement(bool value)",
             "void WriteElement(string value)",
             "void WriteElement(ScriptDatum value)",
+            "void WriteHexValue(uint value)",
             "void WriteValue(double value)",
             "void WriteValue(bool value)",
             "void WriteValue(string value)",
@@ -2483,7 +2484,7 @@
     "ExportAttribute": {
       "kind": "class",
       "namespace": "AuroraScript.Hosting",
-      "summary": "Marks a Core method, CLR instance get accessor, constructor, native instance field, or public static readonly double field for generated script export.",
+      "summary": "Marks a Core method, CLR instance get accessor, constructor, native instance field, or public const or static readonly scalar or native object field for generated script export.",
       "members": {
         "Constructor": {
           "kind": "constructor",
@@ -2542,12 +2543,13 @@
       "notes": [
         "Use the parameterless constructor on at most one public constructor to enable script new.",
         "CLR static members become script Type members and CLR instance members become script instance members. Use ReceiverExport for a NativeReceiverType instance Core.",
-        "Core methods may prefix ScriptContext ctx and ScriptObject thisObject. Script parameters support double, int, bool, string, ScriptDatum, ScriptObject subclasses, trailing defaults, and params double[] or params ScriptDatum[].",
+        "Core methods may prefix ScriptContext ctx and ScriptObject thisObject. Script parameters support double, sbyte, byte, short, ushort, int, uint, bool, string, ScriptDatum, ScriptObject subclasses, trailing defaults, and params double[] or params ScriptDatum[].",
         "A CLR void return is a procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null, matching native func ... void.",
         "params exports generate Datum adapters only; they are not compiler direct-call candidates.",
         "DynamicAdapter names a callback and suppresses generation of a dynamic wrapper. IsGetter exports a zero-argument instance Core or CLR get accessor as a property getter. IsSetter exports a one-required-argument void native-instance Core as the matching setter.",
         "CallableType links a callback argument to a package declaration such as export type Callback(Object value) void;. The ordinary ScriptObject callback ABI remains available. A compatible non-capturing lambda may additionally expose a context-aware native target; capturing lambdas retain their dynamic closure entry.",
         "For a CLR property, put Export with an explicit script name and IsGetter = true on its get accessor, not on the property declaration. Proven reads call get_Property directly; dynamic reads use the usual adapter. Preserve script value kinds and conversion behavior when removing a Core wrapper.",
+        "Public const and static readonly fields support bool, string, sbyte, byte, short, ushort, int, uint, long, ulong, float and double. GenerateNativeDeclarations includes their values in static const declarations. Registered native object fields preserve their concrete type and identity across constants, properties, parameters and returns. Native object constants have no literal initializer.",
         "Writable and Enumerable default to false for methods and constants. Mutable native instance fields default to writable and all native instance fields default to enumerable unless explicitly overridden. Writable method and constant slots are omitted from the compiler native-call catalog. Native fields and getter/setter exports are routed by generated instance property overrides."
       ]
     },
@@ -2608,7 +2610,7 @@
     "AuroraExportValueKind": {
       "kind": "enum",
       "namespace": "AuroraScript.Hosting",
-      "values": ["Void", "Number", "Int32", "Boolean", "String", "Object", "Datum", "Int64", "UInt64"],
+      "values": ["Void", "Number", "Int32", "Boolean", "String", "Object", "Datum", "Int64", "UInt64", "DatumParams", "NumberParams", "DatumSpan", "Int8", "UInt8", "Int16", "UInt16", "UInt32"],
       "summary": "Native representations recorded on generated assembly catalog attributes.",
       "notes": [
         "Void is a CLR void procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null.",
@@ -2634,7 +2636,7 @@
     "AuroraGeneratedConstantAttribute": {
       "kind": "class",
       "namespace": "AuroraScript.Hosting",
-      "summary": "Assembly catalog metadata emitted for one exported public static readonly double field. Host code should not apply this attribute directly.",
+      "summary": "Assembly catalog metadata emitted for one exported public const or static readonly scalar or native object field. Host code should not apply this attribute directly.",
       "members": {
         "Constructor": {
           "kind": "constructor",

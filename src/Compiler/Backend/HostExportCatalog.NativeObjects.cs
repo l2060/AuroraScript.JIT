@@ -297,6 +297,10 @@ namespace AuroraScript.Compiler.Backend
     /// </summary>
     internal sealed class HostNativeObjectDescriptor
     {
+        // A materialized script closure has exact CLR storage but no public native constructor.
+        internal static readonly HostNativeObjectDescriptor Closure =
+            new("Function", typeof(ClosureFunction), null, Array.Empty<AuroraExportValueKind>());
+
         private readonly Dictionary<string, HostNativeFieldDescriptor> _fields;
         private readonly Dictionary<string, HostNativeMethodDescriptor> _methods;
         private readonly Dictionary<string, HostNativeMethodDescriptor> _getters;
@@ -543,6 +547,7 @@ namespace AuroraScript.Compiler.Backend
             IsGetter = isGetter;
             IsSetter = isSetter;
             UseDynamicForExtraArguments = useDynamicForExtraArguments;
+            ReturnsNonNull = HostExportDescriptor.HasNonNullReturn(method, returnKind);
             _parameters = method.GetParameters();
             RequiredScriptParameterCount = HostNativeObjectDescriptor.CountRequiredParameters(
                 _parameters, ParameterOffset);
@@ -557,6 +562,7 @@ namespace AuroraScript.Compiler.Backend
         public bool IsGetter { get; }
         public bool IsSetter { get; }
         public bool UseDynamicForExtraArguments { get; }
+        public bool ReturnsNonNull { get; }
         public Type ReceiverType => IsValueReceiver ? _parameters[TakesContext ? 1 : 0].ParameterType : null;
         internal HostNativeMethodDescriptor NextOverload { get; set; }
         internal ParameterInfo[] Parameters => _parameters;

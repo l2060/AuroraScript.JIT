@@ -22,6 +22,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo DatumFromInt64 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromInt64), typeof(long));
         public static readonly MethodInfo DatumFromUInt64 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromUInt64), typeof(ulong));
         public static readonly MethodInfo DatumFromBoolean = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromBoolean), typeof(bool));
+        public static readonly MethodInfo DatumFromNonNullString = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromString), typeof(string));
         public static readonly MethodInfo DatumFromString = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.FromNullableString), typeof(string));
         public static readonly MethodInfo DatumFromPackedArray = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromPackedArray), typeof(ScriptPackedArray));
         public static readonly MethodInfo DatumFromObject = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromObject), typeof(ScriptObject));
@@ -59,6 +60,8 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CheckInt64Array = TypeCheck(nameof(TypeCheckOps.CheckInt64Array));
         public static readonly MethodInfo CheckUInt64Array = TypeCheck(nameof(TypeCheckOps.CheckUInt64Array));
         public static readonly MethodInfo DatumNumber = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.Number)).GetMethod;
+        public static readonly MethodInfo DatumReference = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.Reference),
+            BindingFlags.Instance | BindingFlags.NonPublic).GetMethod;
         public static readonly MethodInfo DatumKind = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.Kind)).GetMethod;
         public static readonly MethodInfo DatumInt64 = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.Int64)).GetMethod;
         public static readonly MethodInfo DatumUInt64 = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.UInt64)).GetMethod;
@@ -97,9 +100,16 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo DivideUInt64 = Method(typeof(ValueOps), nameof(ValueOps.DivideUInt64), typeof(ulong), typeof(ulong));
         public static readonly MethodInfo ModuloInt64 = Method(typeof(ValueOps), nameof(ValueOps.ModuloInt64), typeof(long), typeof(long));
         public static readonly MethodInfo ModuloUInt64 = Method(typeof(ValueOps), nameof(ValueOps.ModuloUInt64), typeof(ulong), typeof(ulong));
+        public static readonly MethodInfo GetComparisonBound = Method(typeof(ValueOps), nameof(ValueOps.GetComparisonBound), typeof(ScriptDatum), typeof(bool));
         public static readonly MethodInfo CompareDatumNumber = Method(typeof(ValueOps), nameof(ValueOps.CompareDatumNumber), typeof(ScriptDatum), typeof(double));
         public static readonly MethodInfo CompareInt64Number = Method(typeof(ValueOps), nameof(ValueOps.CompareInt64Number), typeof(long), typeof(double));
         public static readonly MethodInfo CompareUInt64Number = Method(typeof(ValueOps), nameof(ValueOps.CompareUInt64Number), typeof(ulong), typeof(double));
+        public static readonly MethodInfo StringEqual = Method(typeof(string), nameof(string.Equals), typeof(string), typeof(string));
+        public static readonly MethodInfo MatchesModuleEntry = Method(typeof(ClosureFunction), nameof(ClosureFunction.MatchesModuleEntry),
+            typeof(ScriptDatum), typeof(ScriptContext), typeof(Delegate));
+        public static readonly MethodInfo DatumIsNull = Method(typeof(ValueOps), nameof(ValueOps.IsNull), typeof(ScriptDatum));
+        public static readonly MethodInfo TypeOfString = Method(typeof(ScriptDatum), nameof(ScriptDatum.TypeOfString), typeof(ScriptDatum));
+        public static readonly MethodInfo ToStringForConcat = Method(typeof(ValueOps), nameof(ValueOps.ToStringForConcat), typeof(ScriptDatum));
         public static readonly MethodInfo EqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.EqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo NotEqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.NotEqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo LessBoolean = Method(typeof(ValueOps), nameof(ValueOps.LessBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
@@ -175,6 +185,8 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo GetEnumerator = Method(typeof(IterationOps), nameof(IterationOps.GetEnumerator), typeof(ScriptObject));
         public static readonly MethodInfo MoveNext = Method(typeof(IterationOps), nameof(IterationOps.MoveNext), typeof(ScriptEnumerator).MakeByRefType(), typeof(ScriptDatum).MakeByRefType());
         public static readonly MethodInfo ResolveRegex = Method(typeof(RegexManager), nameof(RegexManager.Resolve), typeof(string), typeof(string));
+        public static readonly MethodInfo ResolveRegexLiteral = Method(typeof(RegexManager), nameof(RegexManager.ResolveLiteral),
+            typeof(string), typeof(string), typeof(WeakReference<ScriptRegex>).MakeByRefType());
         public static readonly MethodInfo Throw = Method(typeof(ExceptionOps), nameof(ExceptionOps.Throw), typeof(ScriptDatum));
         public static readonly MethodInfo ToScriptError = Method(typeof(ExceptionOps), nameof(ExceptionOps.ToScriptError), typeof(Exception), typeof(ScriptContext));
         public static readonly Type ReturnSignalType = typeof(ScriptReturnSignal);
@@ -352,6 +364,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 CheckedType.Null => CheckNull,
                 CheckedType.Boolean => CheckBoolean,
                 CheckedType.Number => CheckNumber,
+                CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 => NarrowIntegerInfo.For(type).Check,
                 CheckedType.Int32 => CheckInt32,
                 CheckedType.UInt32 => CheckUInt32,
                 CheckedType.Int64 => CheckInt64,
@@ -381,7 +394,7 @@ namespace AuroraScript.Compiler.Backend.Code
 
         private static MethodInfo Method(Type type, string name, params Type[] parameterTypes)
         {
-            return type.GetMethod(name, BindingFlags.Public | BindingFlags.Static, parameterTypes)
+            return type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, parameterTypes)
                 ?? throw new MissingMethodException(type.FullName, name);
         }
 

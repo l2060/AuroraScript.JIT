@@ -11,98 +11,48 @@ internal static class AuroraCompletionResolver
 {
     public static CompletionResult GetCompletions(
         AuroraWorkspaceIndex index,
-        string path,
+        AuroraModuleIndex module,
         TextPosition position,
-        AmbientContractCatalog? ambient = null)
+        AstQueryContext? context,
+        AmbientContractCatalog ambient,
+        ExpressionTypeResolver typeResolver)
     {
-        var module = index.TryGetModule(path);
-        if (module == null)
-        {
-            return new CompletionResult(Array.Empty<CompletionItem>());
-        }
-
-        var context = AstQuery.Find(module.Module, position);
         if (context?.PropertyAccess != null)
         {
-            var shapeCompletions = AuroraShapeQuery.GetFieldCompletions(
-                index,
-                module,
-                context.PropertyAccess.Object);
-            CompletionResult objectCompletions = new CompletionResult(Array.Empty<CompletionItem>());
-            CompletionResult importCompletions = new CompletionResult(Array.Empty<CompletionItem>());
-            CompletionResult ambientCompletions = new CompletionResult(Array.Empty<CompletionItem>());
-            if (ambient != null)
+            if (typeResolver.TryResolve(context.PropertyAccess.Object, out var ownerType, out _, out _) &&
+                ambient.TryGetRoot(ownerType.Name, out var ownerRoot) &&
+                ownerRoot.Kind == GlobalDeclarationKind.Type)
             {
-                var typeResolver = new ExpressionTypeResolver(
-                    module.Module,
-                    ambient: ambient,
-                    workspace: index,
-                    modulePath: module.Path);
-                if (typeResolver.TryResolve(
-                        context.PropertyAccess.Object,
-                        out var ownerType,
-                        out _,
-                        out _) &&
-                    ambient.TryGetRoot(ownerType.Name, out var ownerRoot) &&
-                    ownerRoot.Kind == GlobalDeclarationKind.Type)
-                {
-                    ambientCompletions = AmbientDeclarationQuery.GetMemberCompletions(
-                        ambient,
-                        ownerType.Name,
-                        instanceMembers: true);
-                }
+                return AmbientDeclarationQuery.GetMemberCompletions(
+                    ambient,
+                    ownerType.Name,
+                    instanceMembers: true);
             }
 
+            var members = AuroraShapeQuery.GetFieldCompletions(index, module, context.PropertyAccess.Object);
             if (TryResolveOwnerName(context.PropertyAccess.Object, out var ownerName))
             {
-                objectCompletions = AuroraDefinitionResolver.GetObjectMemberCompletions(
-                    index,
-                    module,
-                    ownerName,
-                    position);
-                importCompletions = GetImportMemberCompletions(index, module, ownerName);
-                ambientCompletions = Merge(
-                    ambientCompletions,
-                    GetAmbientMemberCompletions(
-                        index,
-                        module,
-                        ownerName,
-                        position,
-                        ambient));
+                var declared = GetAmbientMemberCompletions(module, ownerName, position, ambient);
+                if (declared.Items.Count != 0)
+                {
+                    return declared;
+                }
+
+                members = Merge(
+                    members,
+                    AuroraDefinitionResolver.GetObjectMemberCompletions(index, module, ownerName, position),
+                    GetImportMemberCompletions(index, module, ownerName));
             }
 
-            var merged = Merge(shapeCompletions, objectCompletions, importCompletions, ambientCompletions);
-            if (merged.Items.Count != 0 || context.IsAfterMemberAccessDot)
+            if (members.Items.Count != 0 || context.IsAfterMemberAccessDot || context.IsOnPropertyName)
             {
-                return merged;
+                return members;
             }
         }
 
         return Merge(
             GetGlobalCompletions(index, module, position),
-            ambient == null
-                ? new CompletionResult(Array.Empty<CompletionItem>())
-                : FilterShadowedAmbientRoots(index, module, position, ambient));
-    }
-
-    public static CompletionResult GetMemberCompletions(
-        AuroraWorkspaceIndex index,
-        string path,
-        string ownerName,
-        TextPosition position,
-        AmbientContractCatalog? ambient = null)
-    {
-        var module = index.TryGetModule(path);
-        if (module == null)
-        {
-            return new CompletionResult(Array.Empty<CompletionItem>());
-        }
-
-        return Merge(
-            AuroraShapeQuery.GetFieldCompletionsForName(index, module, ownerName, position),
-            AuroraDefinitionResolver.GetObjectMemberCompletions(index, module, ownerName, position),
-            GetImportMemberCompletions(index, module, ownerName),
-            GetAmbientMemberCompletions(index, module, ownerName, position, ambient));
+            FilterShadowedAmbientRoots(index, module, position, ambient));
     }
 
     private static CompletionResult GetGlobalCompletions(
@@ -165,17 +115,11 @@ internal static class AuroraCompletionResolver
     }
 
     private static CompletionResult GetAmbientMemberCompletions(
-        AuroraWorkspaceIndex index,
         AuroraModuleIndex module,
         string ownerName,
         TextPosition position,
-        AmbientContractCatalog? ambient)
+        AmbientContractCatalog ambient)
     {
-        if (ambient == null)
-        {
-            return new CompletionResult(Array.Empty<CompletionItem>());
-        }
-
         var localIndex = AuroraLocalSymbolIndex.Build(module);
         if (StringComparer.Ordinal.Equals(ownerName, "global"))
         {
@@ -198,7 +142,6 @@ internal static class AuroraCompletionResolver
             return AmbientDeclarationQuery.GetMemberCompletions(ambient, className, instanceMembers: true);
         }
 
-        _ = index;
         return new CompletionResult(Array.Empty<CompletionItem>());
     }
 

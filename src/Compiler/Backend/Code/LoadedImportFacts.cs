@@ -78,6 +78,11 @@ namespace AuroraScript.Compiler.Backend.Code
         {
             kind = type == typeof(void) ? AuroraExportValueKind.Void :
                 type == typeof(double) ? AuroraExportValueKind.Number :
+                type == typeof(sbyte) ? AuroraExportValueKind.Int8 :
+                type == typeof(byte) ? AuroraExportValueKind.UInt8 :
+                type == typeof(short) ? AuroraExportValueKind.Int16 :
+                type == typeof(ushort) ? AuroraExportValueKind.UInt16 :
+                type == typeof(uint) ? AuroraExportValueKind.UInt32 :
                 type == typeof(int) ? AuroraExportValueKind.Int32 :
                 type == typeof(long) ? AuroraExportValueKind.Int64 :
                 type == typeof(ulong) ? AuroraExportValueKind.UInt64 :

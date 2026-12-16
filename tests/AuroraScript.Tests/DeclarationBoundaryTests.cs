@@ -9,6 +9,87 @@ namespace AuroraScript.Tests;
 public sealed class DeclarationBoundaryTests
 {
     [Theory]
+    [InlineData("static const int64 LARGE = 9007199254740992L;")]
+    [InlineData("static const uint64 HIGH = 18446744073709551614UL;")]
+    [InlineData("static const String EMPTY = null;")]
+    [InlineData("static const String NONE = \"\";")]
+    public async Task MismatchedNativeConstantsFailAtLinkTime(string member)
+    {
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("native.global.as", "@global(); declare type Stats { " + member + " }");
+        var error = await Assert.ThrowsAsync<AuroraCompilationException>(() =>
+            workspace.CompileModuleAsync("@module(TEST); export func run() { return 1; }", nativeTypes: true));
+        Assert.Contains("does not match the native export", error.Message);
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task NativeConstantsPreserveExactTypesThroughDirectAndDynamicAccess(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var options = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(Host.StatsSupport)));
+        var declarations = options.Compiler.GenerateNativeDeclarations();
+        Assert.Contains("static const int8 SBYTE = -128;", declarations);
+        Assert.Contains("static const uint8 BYTE = 255;", declarations);
+        Assert.Contains("static const int16 SHORT = -32768;", declarations);
+        Assert.Contains("static const uint16 USHORT = 65535;", declarations);
+        Assert.Contains("static const int32 MIN = -2147483648;", declarations);
+        Assert.Contains("static const uint32 RED = 0xFFFF0000;", declarations);
+        Assert.Contains("static const int64 LOW = -9223372036854775808L;", declarations);
+        Assert.Contains("static const int64 LARGE = 9007199254740993L;", declarations);
+        Assert.Contains("static const uint64 HIGH = 18446744073709551615UL;", declarations);
+        Assert.Contains("""static const String EMPTY = "";""", declarations);
+        Assert.Contains("static const String NONE = null;", declarations);
+        Assert.Contains("""static const String LABEL = "text \"\\\n\r\t\0\b\f\a\v中文";""", declarations);
+        workspace.WriteSource("native.global.as", declarations);
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            export func direct() {
+                return [Stats.MIN, Stats.RED, Stats.BLACK, Stats.LOW, Stats.HIGH, Stats.LARGE,
+                    Stats.BYTE, Stats.SBYTE, Stats.SHORT, Stats.USHORT, Stats.SINGLE,
+                    Stats.LABEL, Stats.EMPTY, Stats.NONE];
+            }
+            func read(o) {
+                return [o.MIN, o.RED, o.BLACK, o.LOW, o.HIGH, o.LARGE,
+                    o.BYTE, o.SBYTE, o.SHORT, o.USHORT, o.SINGLE,
+                    o.LABEL, o.EMPTY, o.NONE];
+            }
+            export func dynamicRead() { return read(Stats); }
+            export native func color() uint32 { return Stats.RED; }
+            export native func mask() uint64 { return Stats.HIGH; }
+            export native func text() String { return Stats.NONE; }
+            """, mode, nativeTypes: true);
+        using var scope = domain;
+        foreach (var method in new[] { "direct", "dynamicRead" })
+        {
+            var values = Assert.IsType<ScriptArray>(TestWorkspace.Execute(domain, method).Object);
+            ScriptAssert.Equal((double)int.MinValue, values.GetElement(0));
+            ScriptAssert.Equal((double)Host.StatsSupport.Red, values.GetElement(1));
+            ScriptAssert.Equal((double)Host.StatsSupport.Black, values.GetElement(2));
+            Assert.Equal(ValueKind.Int64, values.GetElement(3).Kind);
+            Assert.Equal(long.MinValue, values.GetElement(3).Int64);
+            Assert.Equal(ValueKind.UInt64, values.GetElement(4).Kind);
+            Assert.Equal(ulong.MaxValue, values.GetElement(4).UInt64);
+            Assert.Equal(Host.StatsSupport.Large, values.GetElement(5).Int64);
+            ScriptAssert.Equal(255, values.GetElement(6));
+            ScriptAssert.Equal(-128, values.GetElement(7));
+            ScriptAssert.Equal(-32768, values.GetElement(8));
+            ScriptAssert.Equal(65535, values.GetElement(9));
+            Assert.Equal((double)Host.StatsSupport.SingleValue, values.GetElement(10).Number);
+            ScriptAssert.Equal(Host.StatsSupport.Label, values.GetElement(11));
+            ScriptAssert.Equal("", values.GetElement(12));
+            ScriptAssert.Equal(null, values.GetElement(13));
+        }
+        ScriptAssert.Equal((double)Host.StatsSupport.Red, TestWorkspace.Execute(domain, "color"));
+        Assert.Equal(ulong.MaxValue, TestWorkspace.Execute(domain, "mask").UInt64);
+        ScriptAssert.Equal(null, TestWorkspace.Execute(domain, "text"));
+    }
+
+    [Theory]
     [InlineData(CompilationMode.Dynamic)]
     [InlineData(CompilationMode.OnlyRun)]
 #if NET9_0_OR_GREATER
@@ -88,7 +169,13 @@ public sealed class DeclarationBoundaryTests
         Assert.Contains("constructor(Number x, Number y);", source);
         Assert.Contains("var Number value;", source);
         Assert.Contains("func add(Vec2 other) Vec2;", source);
-        Assert.Contains("static const Number DIMENSIONS;", source);
+        Assert.Contains("static const Number DIMENSIONS = 2;", source);
+        Assert.Contains("static const Boolean DISABLED = false;", source);
+        Assert.Contains("static const Number OFFSET = -0.125;", source);
+        Assert.Contains("static const Number UNBOUNDED = Number.POSITIVE_INFINITY;", source);
+        Assert.Contains("static const Number UNDEFINED = Number.NaN;", source);
+        Assert.Contains("const int32 limit;", source);
+        Assert.Contains("const int32 size;", source);
         Assert.Contains("static func hasEngine() Boolean;", source);
         Assert.Contains("static func sameThis(Object other) Boolean;", source);
         Assert.Contains("static func restCount(...values) Number;", source);
@@ -106,13 +193,13 @@ public sealed class DeclarationBoundaryTests
             @module(TEST);
             export func run() {
                 const Vec2 p = new Vec2(3, 4);
-                return [p.length(), Vec2.length(3, 4), Stats.mean(1, 3)];
+                return [p.length(), Vec2.length(3, 4), Stats.mean(1, 3), Vec2.DIMENSIONS, Stats.DISABLED, Stats.OFFSET];
             }
             """);
         var engine = new AuroraEngine(options);
         await engine.BuildAsync("main.as");
         using var domain = engine.CreateDomain();
-        ScriptAssert.Equal(new object[] { 5, 5, 2 }, TestWorkspace.Execute(domain, "run"));
+        ScriptAssert.Equal(new object[] { 5, 5, 2, 2, false, -0.125 }, TestWorkspace.Execute(domain, "run"));
     }
 
     [Theory]
@@ -377,6 +464,7 @@ public sealed class DeclarationBoundaryTests
     [InlineData("func length() String;")]
     [InlineData("static func from(Number x, Number y) String;")]
     [InlineData("static const String DIMENSIONS;")]
+    [InlineData("static const Number DIMENSIONS = 3;")]
     [InlineData("static func add(Vec2 other) Vec2;")]
     public async Task NativeDeclarationsMustMatchRegisteredExports(string member)
     {

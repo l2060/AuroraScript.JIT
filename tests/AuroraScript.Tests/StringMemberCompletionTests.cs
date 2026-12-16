@@ -1,6 +1,7 @@
 using AuroraScript.Hosting;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Types;
+using AuroraScript.Runtime.Pool;
 using AuroraScript.Tests.Infrastructure;
 using System;
 using System.IO;
@@ -14,6 +15,129 @@ namespace AuroraScript.Tests;
 
 public sealed class StringMemberCompletionTests
 {
+    [Fact]
+    public void RegexCacheHitsKeepFlagsDistinctAndDoNotAllocateKeys()
+    {
+        const string pattern = "cache[a-z]+";
+        var regex = RegexManager.Resolve(pattern, "gi");
+        Assert.NotSame(regex, RegexManager.Resolve(pattern, "g"));
+        Assert.Same(regex, RegexManager.Resolve(new string(pattern.ToCharArray()), "gi"));
+        WeakReference<ScriptRegex> slot = null!;
+        Assert.Same(regex, RegexManager.ResolveLiteral(pattern, "gi", ref slot));
+        slot = new WeakReference<ScriptRegex>(null!);
+        Assert.Same(regex, RegexManager.ResolveLiteral(pattern, "gi", ref slot));
+        for (var i = 0; i < 100; i++) RegexManager.Resolve(pattern, "gi");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++) RegexManager.Resolve(pattern, "gi");
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        GC.KeepAlive(regex);
+        Assert.Equal(0, bytes);
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task RegexLiteralsAndClosuresKeepNativeStorageAndReadMutableFunctionsAtTheCall(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            func replacer(match, p1, p2, p3, offset, input) { return [p1, p2, p3].join(" - "); }
+            export func named() {
+                const newString = "abc12345#$*%".replace(/([^\d]*)(\d*)([^\w]*)/, replacer);
+                console.log(newString);
+                return newString;
+            }
+            export func direct() { return "aba".replace(/a/g, (s) => "X"); }
+            export func alias() {
+                const pattern = /a/g;
+                const fn = (s) => "X";
+                return "aba".replace(pattern, fn);
+            }
+            export func localFunction() {
+                func substitute(s) { return "X"; }
+                return "aba".replace(/a/g, substitute);
+            }
+            export func mutableFunction() {
+                func substitute(s) { return "X"; }
+                substitute = "Y";
+                return "aba".replace(/a/g, substitute);
+            }
+            export func arrayMap() { return [1,2].map((n) => n + 1); }
+            export func matches() { return "abc".match(/b/)[0]; }
+            export func allMatches() { return "aba".matchAll(/a/g).length; }
+            export func checkRegex() { return /abc/.test("abc"); }
+            export func nullableSubject(String text) { return /null/.test(text); }
+            export func nullablePattern(Regex pattern, replacement) { return "null!".replace(pattern, replacement); }
+            export func flags() { return ["aa".replace(/a/, "X"), "aa".replace(/a/g, "X")]; }
+            export func mixed(replacement) { return "aba".replace(/a/g, replacement); }
+            export func fallback(text, pattern, replacement) { return text.replace(pattern, replacement); }
+            export func joined(flag) {
+                var pattern = /a/g;
+                var fn = (s) => "X";
+                if (flag) { pattern = "a"; fn = "Y"; }
+                return "aba".replace(pattern, fn);
+            }
+            """, mode: mode);
+
+        using var scope = domain;
+        ScriptAssert.Equal("abc - 12345 - #$*%", TestWorkspace.Execute(domain, "named"));
+        domain.GetModule("TEST").Define("replacer", ScriptDatum.FromString("host"));
+        ScriptAssert.Equal("host", TestWorkspace.Execute(domain, "named"));
+        domain.GetModule("TEST").Define("replacer", ScriptDatum.FromObject(new ScriptObject()));
+        ScriptAssert.Equal("abc12345#$*%", TestWorkspace.Execute(domain, "named"));
+        ScriptAssert.Equal("XbX", TestWorkspace.Execute(domain, "direct"));
+        ScriptAssert.Equal("XbX", TestWorkspace.Execute(domain, "alias"));
+        ScriptAssert.Equal("XbX", TestWorkspace.Execute(domain, "localFunction"));
+        ScriptAssert.Equal("YbY", TestWorkspace.Execute(domain, "mutableFunction"));
+        ScriptAssert.Equal(new object[] { 2, 3 }, TestWorkspace.Execute(domain, "arrayMap"));
+        ScriptAssert.Equal("b", TestWorkspace.Execute(domain, "matches"));
+        ScriptAssert.Equal(2, TestWorkspace.Execute(domain, "allMatches"));
+        ScriptAssert.Equal(true, TestWorkspace.Execute(domain, "checkRegex"));
+        ScriptAssert.Equal(false, TestWorkspace.Execute(domain, "nullableSubject", arguments: [ScriptDatum.Null]));
+        ScriptAssert.Equal("X!", TestWorkspace.Execute(domain, "nullablePattern",
+            arguments: [ScriptDatum.Null, ScriptDatum.FromString("X")]));
+        ScriptAssert.Equal(new object[] { "Xa", "XX" }, TestWorkspace.Execute(domain, "flags"));
+        ScriptAssert.Equal("XbX", TestWorkspace.Execute(domain, "joined", arguments: [ScriptDatum.FromBoolean(false)]));
+        ScriptAssert.Equal("YbY", TestWorkspace.Execute(domain, "joined", arguments: [ScriptDatum.FromBoolean(true)]));
+        var text = ScriptDatum.FromString("aba");
+        var pattern = ScriptDatum.FromRegex(RegexManager.Resolve("a", "g"));
+        foreach (var value in new[] { default(ScriptDatum), ScriptDatum.FromString("X"), ScriptDatum.FromNumber(42.5),
+                     ScriptDatum.FromBoolean(true), ScriptDatum.FromObject(new ScriptObject()) })
+        {
+            var expected = TestWorkspace.Execute(domain, "fallback", arguments: [text, pattern, value]);
+            ScriptAssert.Equal(ScriptDatum.ToString(expected), TestWorkspace.Execute(domain, "mixed", arguments: [value]));
+        }
+#if NET9_0_OR_GREATER
+        if (mode != CompilationMode.Persistence) return;
+        var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+            .GetTypes().SelectMany(type => type.GetMethods()).ToArray();
+        MethodBase[] Calls(string name) => methods
+            .Where(m => m.Name == name || m.Name.StartsWith(name + "$", StringComparison.Ordinal))
+            .SelectMany(StringOptimizationTests.GetCalls).ToArray();
+        foreach (var (name, core, parameter) in new[] {
+            ("named", "ReplaceCore", typeof(ScriptDatum)), ("direct", "ReplaceCore", typeof(ClosureFunction)),
+            ("alias", "ReplaceCore", typeof(ClosureFunction)), ("localFunction", "ReplaceCore", typeof(ClosureFunction)),
+            ("arrayMap", "MapCore", typeof(ClosureFunction)),
+            ("matches", "MatchCore", typeof(ScriptRegex)), ("allMatches", "MatchAllCore", typeof(ScriptRegex)),
+            ("checkRegex", "Test", typeof(string)) })
+        {
+            var calls = Calls(name);
+            Assert.Contains(calls, c => c.Name == core && c.GetParameters()[^1].ParameterType == parameter);
+            Assert.DoesNotContain(calls, c => c.Name.Contains("InvokeProperty"));
+            if (name is "direct" or "alias" or "localFunction") Assert.DoesNotContain(calls, c => c.Name == "FromObject");
+        }
+        var named = Calls("named");
+        Assert.Contains(named, c => c.Name == nameof(RegexManager.ResolveLiteral));
+        Assert.Contains(named, c => c.Name == "LogCore" && c.GetParameters()[^1].ParameterType == typeof(string));
+        Assert.DoesNotContain(named, c => c.Name is "FromObject" or "RequireStringReceiver");
+        Assert.Contains(Calls("fallback"), c => c.Name.Contains("InvokeProperty"));
+#endif
+    }
+
     [Fact]
     public void UnchangedLiteralReplaceAndPaddingDoNotAllocate()
     {
@@ -224,6 +348,12 @@ public sealed class StringMemberCompletionTests
                 func replacement() { order += 'v'; return 'x'; }
                 var result = receiver().replace(search(), replacement()); return [result, order];
             }
+            export func nestedThrow() {
+                return "aa".replace(/a/g, (outer) => {
+                    try { "b".replace(/b/, () => { throw "inner"; }); } catch (e) { }
+                    return outer + "X";
+                });
+            }
             export func replacementShapes(String text) {
                 return [text.replace(/a/, 'X'), text.replace(/a/g, 'X'), text.replace(/(a)/g, '[$1]'),
                     text.replace(/z/g, 'X'), text.replace(/a/g, 42), text.replace(/a/g, null)];
@@ -244,6 +374,7 @@ public sealed class StringMemberCompletionTests
         ScriptAssert.Equal(new object[] { "ab", 0, "ab a", "a", 2, "a", 3, "ab a", "a" },
             TestWorkspace.Execute(domain, "metadata", arguments: [ScriptDatum.FromString("ab a")]));
         ScriptAssert.Equal(new object[] { "xbc", "rsv" }, TestWorkspace.Execute(domain, "ordered"));
+        ScriptAssert.Equal("aXaX", TestWorkspace.Execute(domain, "nestedThrow"));
         ScriptAssert.Equal(new object[] { "Xba", "XbX", "[a]b[a]", "aba", "42b42", "nullbnull" },
             TestWorkspace.Execute(domain, "replacementShapes", arguments: [ScriptDatum.FromString("aba")]));
     }

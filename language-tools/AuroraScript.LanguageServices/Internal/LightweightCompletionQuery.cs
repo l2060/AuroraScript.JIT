@@ -38,6 +38,15 @@ internal static class LightweightCompletionQuery
             return false;
         }
 
+        while (i >= 0 && char.IsWhiteSpace(sourceText[i]))
+        {
+            i--;
+        }
+        if (i >= 0 && sourceText[i] == '.')
+        {
+            return false;
+        }
+
         ownerName = sourceText.Substring(start, end - start);
         return true;
     }
@@ -49,6 +58,6 @@ internal static class LightweightCompletionQuery
 
     private static bool IsIdentifierPart(char ch)
     {
-        return ch == '_' || char.IsLetterOrDigit(ch);
+        return ch == '_' || ch == '$' || char.IsLetterOrDigit(ch);
     }
 }
