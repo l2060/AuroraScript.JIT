@@ -33,8 +33,18 @@
       "notes": ["Must appear at the top of the module."]
     },
     {
+      "id": "module.hot-reload",
+      "syntax": "HotPatch.incremental(patchSource) | HotPatch.replace(completeSource)",
+      "scope": "module",
+      "notes": [
+        "Modules declaring export const, export enum or export native func reject both modes. Follow includes. Importing a stable dependency keeps the caller eligible.",
+        "Incremental patches preserve omitted state and may reference existing dynamic properties by name. Reference existing module constants, enums and native functions without redeclaring them.",
+        "Replacement recompiles a dynamic module and resets its state. Preserve typed variable contracts and object layouts. Read aurora_get_document(id=hot-reload) for the patch sequence."
+      ]
+    },
+    {
       "id": "module.export",
-      "syntax": "export func name() { } | export var [Type] name = value; | export const [Type] name = value;",
+      "syntax": "export func name() { } | export var [Type] name = value; | export const [Type] name = value; | export enum E { A } | export native func f() Number { return 1; }",
       "scope": "module",
       "notes": ["Invalid outside module scope."]
     },

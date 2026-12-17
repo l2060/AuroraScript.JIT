@@ -61,7 +61,6 @@ namespace Examples
         .WithOptimization(optimization =>
         {
             optimization.StackTrace = false;
-            optimization.ModuleConstInlining = true;
             optimization.Level = OptimizeOptions.Release;
         });
 
@@ -295,7 +294,7 @@ namespace Examples
 
             if (engineOptions.Runtime.EnableHotReload)
             {
-                BenchmarkScript(domain, "UNIT_LIB", "testHotPatch");
+                BenchmarkScript(domain, "HOT_RELOAD", "testHotPatch");
             }
             else
             {

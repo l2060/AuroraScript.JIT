@@ -1396,7 +1396,19 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitVariable(VariableDeclaration variable)
         {
-            if (variable.IsDeclare) return;
+            if (_code.Closures?.Variables.TryGetValue(variable, out var closure) == true)
+            {
+                var locals = new LocalBuilder[closure.Initializers.Count];
+                (_closureCells ??= new())[closure] = locals;
+                for (int i = 0; i < locals.Length; i++)
+                {
+                    locals[i] = DeclareLocal(typeof(double));
+                    EmitCellExpression(closure, closure.Initializers[i]);
+                    _il.Emit(OpCodes.Stloc, locals[i]);
+                }
+                return;
+            }
+            if (variable.IsDeclare || _code.UnusedStores?.Contains(variable) == true) return;
             if (variable.Pattern is ObjectDestructuringPattern objectPattern)
             {
                 EmitObjectDestructuring(variable, objectPattern);
@@ -1409,6 +1421,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             var slot = _code.GetDeclarationSlot(variable);
             if (!slot.IsValid) throw new InvalidOperationException("Unbound local declaration.");
+
+            if (_code.ScalarFields?.ContainsKey(slot.Value) == true)
+            {
+                foreach (MapKeyValueExpression entry in ((MapExpression)variable.Initializer).Entries)
+                    EmitScalarDefinition(entry.Value);
+                return;
+            }
 
             if (_code.NumericArrays?.TryGetValue(slot.Value, out var element) == true)
             {
@@ -1616,6 +1635,18 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (condition is not BinaryExpression binary ||
                 !FlowValueTypeFacts.IsRelationalComparison(binary.Operator)) return null;
+            if (binary.Left is NameExpression && _code.GetExpressionType(binary.Left) == FlowValueType.Int32 &&
+                binary.Right is GetPropertyExpression { Object: NameExpression receiver } length &&
+                FlowValueTypeFacts.IsPackedArray(_code.GetExpressionType(receiver)) &&
+                TryGetStaticPropertyName(length.Property, out var key) && key == "length" &&
+                _code.GetName(receiver) is { IsLocal: true } owner &&
+                _code.WrittenLocals[owner.Local.Value] == LocalWriteKind.None && !TryGetCapturedIndex(owner.Local, out _))
+            {
+                var limit = DeclareLocal(typeof(int));
+                EmitInt32Value(length);
+                _il.Emit(OpCodes.Stloc, limit);
+                return limit;
+            }
             var numberFirst = _code.GetExpressionType(binary.Left) == FlowValueType.Number;
             var operand = numberFirst ? binary.Right : binary.Left;
             if ((!numberFirst && _code.GetExpressionType(binary.Right) != FlowValueType.Number) ||
@@ -1642,6 +1673,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return;
             }
             var binary = (BinaryExpression)condition;
+            if (bound.LocalType == typeof(int))
+            {
+                EmitInt32Value(binary.Left);
+                _il.Emit(OpCodes.Ldloc, bound);
+                EmitNativeInt32Comparison(binary.Operator);
+                return;
+            }
             if (_code.GetExpressionType(binary.Left) == FlowValueType.Number)
             {
                 EmitNumber(binary.Left);
@@ -1656,6 +1694,11 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private void EmitWhile(WhileStatement statement)
+        {
+            if (!TryEmitGuardedLoop(statement)) EmitWhileCore(statement);
+        }
+
+        private void EmitWhileCore(WhileStatement statement)
         {
             var outerView = _listView;
             BeginListView(statement, statement.Condition);
@@ -1695,7 +1738,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 EmitExpressionDiscarded(initializerExpression);
             }
+            if (!TryEmitGuardedLoop(statement)) EmitForCore(statement);
+        }
 
+        private void EmitForCore(ForStatement statement)
+        {
             var outerView = _listView;
             BeginListView(statement, statement.Condition);
             var bound = EmitLoopBound(statement.Condition);
@@ -1920,6 +1967,8 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             var materializeVoid = preferred != StackValueKind.Void;
             if (TryEmitSavedOperand(expression, out var savedKind, preferred)) return savedKind;
+            if (expression != null && _code.Constants?.TryGetValue(expression, out var folded) == true)
+                return EmitConstant(folded, _code.GetExpressionType(expression));
             if (expression != null && TryEmitGuardedExpression(expression, out var guardedKind))
                 return guardedKind;
             switch (expression)
@@ -2135,8 +2184,33 @@ namespace AuroraScript.Compiler.Backend.Emission
             return GetScalarStackKind(type);
         }
 
+        private Dictionary<Expression, (LocalBuilder Local, StackValueKind Kind)> _scalarFields;
+
+        private void EmitScalarDefinition(Expression value)
+        {
+            var kind = EmitExpression(value);
+            var local = DeclareLocal(GetStackClrType(kind));
+            _il.Emit(OpCodes.Stloc, local);
+            (_scalarFields ??= new())[value] = (local, kind);
+        }
+
+        private bool TryGetScalarDefinition(PropertyAccessExpression property, out Expression value)
+        {
+            value = null;
+            return _code.ScalarFields != null && property.Object is NameExpression name &&
+                _code.GetName(name) is { IsLocal: true } target &&
+                _code.ScalarFields.TryGetValue(target.Local.Value, out var fields) &&
+                TryGetStaticPropertyName(property.Property, out var key) && fields.TryGetValue(key, out value);
+        }
+
         private StackValueKind EmitGetProperty(GetPropertyExpression expression, StackValueKind preferred)
         {
+            if (TryGetScalarDefinition(expression, out var definition))
+            {
+                var field = _scalarFields[definition];
+                _il.Emit(OpCodes.Ldloc, field.Local);
+                return field.Kind;
+            }
             if (TryLoadNumericList(expression.Object, out var list, out var view))
             {
                 if (view) _il.Emit(OpCodes.Call, list.SpanLength);
@@ -2164,7 +2238,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (FlowValueTypeFacts.IsPackedArray(receiverType) &&
                 StringComparer.Ordinal.Equals(name, "length"))
             {
-                EmitPackedAccessStorage(expression.Object, receiverType, length: true);
+                var items = EmitPackedReceiver(expression.Object, receiverType);
+                if (items != null) _il.Emit(OpCodes.Ldfld, items);
                 _il.Emit(OpCodes.Ldlen);
                 return StackValueKind.Int32;
             }
@@ -2453,8 +2528,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             FlowValueType arrayType)
         {
             _observer?.Site(_function, EmissionSite.PackedRead, receiver.Parent ?? receiver);
-            EmitPackedAccessStorage(receiver, arrayType);
-            EmitPackedIndex(index);
+            var items = EmitPackedReceiver(receiver, arrayType);
+            EmitArrayIndex(index);
+            EmitDeferredPackedStorage(items);
             return EmitPackedElementLoad(arrayType);
         }
 
@@ -2515,51 +2591,35 @@ namespace AuroraScript.Compiler.Backend.Emission
             LocalBuilder cachedNumber = null;
             if (UsesNumericArrayCoercion(arrayType))
                 TryGetCachedParameter(expression.Value, out cachedNumber, out _);
-            if (!materializeValue &&
-                CanEmitDirectStackOperand(expression.Object) &&
-                CanEmitDirectStackOperand(expression.Index) &&
-                CanEmitDirectStackOperand(expression.Value) &&
-                cachedNumber == null)
+            var items = EmitPackedReceiver(expression.Object, arrayType);
+            var indexKind = EmitExpression(expression.Index);
+            var valueKind = EmitExpression(expression.Value);
+            // A checked 64-bit conversion can throw. Resolve the element address
+            // after evaluating the RHS but before converting it, even for null buffers.
+            bool byAddress = arrayType is FlowValueType.Int64Array or FlowValueType.UInt64Array &&
+                !MatchesExact64(valueKind, FlowValueTypeFacts.GetPackedElementType(arrayType));
+            if (items == null && indexKind == StackValueKind.Int32 && !materializeValue && cachedNumber == null && !byAddress)
             {
-                EmitPackedAccessStorage(expression.Object, arrayType);
-                EmitPackedIndex(expression.Index);
-                var directKind = EmitExpression(expression.Value);
-                EmitPackedElementStore(arrayType, directKind);
+                EmitPackedElementStore(arrayType, valueKind);
                 return StackValueKind.Void;
             }
 
-            var receiver = DeclareLocal(TypedRuntimeMetadata.PackedArray(arrayType).Items.FieldType);
-            EmitPackedAccessStorage(expression.Object, arrayType);
-            _il.Emit(OpCodes.Stloc, receiver);
-
-            var index = DeclareLocal(typeof(int));
-            EmitPackedIndex(expression.Index);
-            _il.Emit(OpCodes.Stloc, index);
-
-            var valueKind = EmitExpression(expression.Value);
             var value = DeclareLocal(GetStackClrType(valueKind));
             _il.Emit(OpCodes.Stloc, value);
+            EmitIndexConversion(indexKind);
+            EmitDeferredPackedStorage(items);
+            if (byAddress)
+                _il.Emit(OpCodes.Ldelema, TypedRuntimeMetadata.PackedArray(arrayType).Items.FieldType.GetElementType());
+            bool useNumber = valueKind == StackValueKind.Datum && cachedNumber != null;
+            _il.Emit(OpCodes.Ldloc, useNumber ? cachedNumber : value);
+            EmitPackedElementStore(arrayType, useNumber ? StackValueKind.Number : valueKind, byAddress);
 
-            // A numeric shadow already holds ToArithmeticNumber of the datum, so
-            // the element store must read it instead of coercing a second time.
-            var stored = value;
-            var storedKind = valueKind;
-            if (valueKind == StackValueKind.Datum && cachedNumber != null)
-            {
-                stored = cachedNumber;
-                storedKind = StackValueKind.Number;
-            }
-
-            _il.Emit(OpCodes.Ldloc, receiver);
-            _il.Emit(OpCodes.Ldloc, index);
-            _il.Emit(OpCodes.Ldloc, stored);
-            EmitPackedElementStore(arrayType, storedKind);
-
+            if (!materializeValue) return StackValueKind.Void;
             _il.Emit(OpCodes.Ldloc, value);
             return valueKind;
         }
 
-        private void EmitPackedElementStore(FlowValueType arrayType, StackValueKind storedKind)
+        private void EmitPackedElementStore(FlowValueType arrayType, StackValueKind storedKind, bool byAddress = false)
         {
             if (arrayType == FlowValueType.Float32Array)
             {
@@ -2587,7 +2647,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     ConvertStackToUInt64(storedKind);
                 }
-                _il.Emit(OpCodes.Stelem_I8);
+                _il.Emit(byAddress ? OpCodes.Stind_I8 : OpCodes.Stelem_I8);
             }
             else
             {
@@ -2602,34 +2662,47 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
-        private void EmitPackedIndex(Expression expression)
+        private void EmitArrayIndex(Expression expression)
         {
-            // In this range, narrowing an out-of-range positive integer makes
-            // it negative. CLR array bounds still reject it, so no floating
-            // conversion is needed. Values outside this range could wrap into
-            // a valid index (e.g. 2^32 -> 0) and retain the normal conversion.
-            if (_code.GetExpressionType(expression) == FlowValueType.Number &&
-                _code.TryGetIntegerRange(expression, out var range) &&
-                range.Min >= int.MinValue && range.Max <= uint.MaxValue)
+            var type = _code.GetExpressionType(expression);
+            if (type == FlowValueType.Int32 ||
+                (_code.TryGetIntegerRange(expression, out var range) &&
+                 range.Min >= int.MinValue && range.Max <= int.MaxValue))
             {
-                if (TryEmitSavedOperand(expression, out var savedKind))
-                {
-                    if (savedKind == StackValueKind.NumberInt64) _il.Emit(OpCodes.Conv_I4);
-                    else ConvertStackToInt32(savedKind);
-                    return;
-                }
-                if (expression is NameExpression name && _code.GetName(name) is var binding && binding.IsLocal &&
-                    _integerReadLocals?[binding.Local.Value] is { } integerView)
-                {
-                    _il.Emit(OpCodes.Ldloc, integerView);
-                    return;
-                }
-                var kind = EmitExpression(expression);
-                if (kind == StackValueKind.NumberInt64) _il.Emit(OpCodes.Conv_I4);
-                else ConvertStackToInt32(kind);
+                EmitInt32Value(expression);
                 return;
             }
-            EmitInt32Value(expression);
+            EmitIndexConversion(EmitExpression(expression));
+        }
+
+        // A simple write evaluates its RHS before the indexer runs. Store
+        // unproven indices at their original precision until that point.
+        private LocalBuilder SaveIndex(Expression expression, out StackValueKind kind)
+        {
+            kind = EmitExpression(expression);
+            var index = DeclareLocal(GetStackClrType(kind));
+            _il.Emit(OpCodes.Stloc, index);
+            return index;
+        }
+
+        private void EmitIndexConversion(StackValueKind kind)
+        {
+            string method;
+            switch (kind)
+            {
+                case StackValueKind.Int32: return;
+                case StackValueKind.UInt32:
+                    _il.Emit(OpCodes.Conv_U8);
+                    goto case StackValueKind.UInt64;
+                case StackValueKind.UInt64: method = nameof(ObjectOps.UnsignedIndex); break;
+                case StackValueKind.NumberInt64:
+                case StackValueKind.Int64: method = nameof(ObjectOps.SignedIndex); break;
+                default:
+                    ConvertStackToNumber(kind);
+                    method = nameof(ObjectOps.NumberIndex);
+                    break;
+            }
+            _il.Emit(OpCodes.Call, typeof(ObjectOps).GetMethod(method));
         }
 
         private StackValueKind EmitArrayLiteral(ArrayLiteralExpression expression)
@@ -3483,6 +3556,12 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitExpressionDiscarded(Expression expression)
         {
+            if (_code.UnusedStores?.Contains(expression) == true) return;
+            if (expression is SetPropertyExpression set && TryGetScalarDefinition(set, out var value))
+            {
+                EmitScalarDefinition(value);
+                return;
+            }
             if (expression != null && EmitExpression(expression, StackValueKind.Void) != StackValueKind.Void)
                 _il.Emit(OpCodes.Pop);
         }
@@ -3848,9 +3927,40 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
+        private Dictionary<LocalClosurePlan.Instance, LocalBuilder[]> _closureCells;
+
+        private void EmitCellExpression(LocalClosurePlan.Instance closure, Expression expression)
+        {
+            switch (expression)
+            {
+                case NameExpression name:
+                    _il.Emit(OpCodes.Ldloc, _closureCells[closure][closure.Cells[name]]);
+                    break;
+                case LiteralExpression { Token: NumberToken number }:
+                    _il.Emit(OpCodes.Ldc_R8, number.NumberValue);
+                    break;
+                case BinaryExpression binary:
+                    EmitCellExpression(closure, binary.Left);
+                    EmitCellExpression(closure, binary.Right);
+                    EmitArithmeticOperator(binary.Operator);
+                    break;
+                default: throw new InvalidOperationException("Invalid closure expression.");
+            }
+        }
+
         private StackValueKind EmitCall(FunctionCallExpression call, bool materializeVoid = true, bool fixedClosure = false,
             FunctionTypeDeclaration contract = null)
         {
+            if (_code.Closures?.Calls.TryGetValue(call, out var closure) == true)
+            {
+                foreach (var (cell, value) in closure.Body)
+                {
+                    EmitCellExpression(closure, value);
+                    _il.Emit(OpCodes.Stloc, _closureCells[closure][cell]);
+                }
+                EmitCellExpression(closure, closure.Result);
+                return StackValueKind.Number;
+            }
             if (TryGetValueFactoryCall(call, out var factory)) return EmitHostExportCall(call, null, factory, materializeVoid);
 
             var callTarget = call.Target;
@@ -4553,7 +4663,8 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitFunctionDeclaration(FunctionDeclaration declaration)
         {
-            if (declaration == null || declaration.Flags == FunctionFlags.Declare) return;
+            if (declaration == null || declaration.Flags == FunctionFlags.Declare ||
+                _code.Closures?.Factories.Contains(declaration) == true) return;
             if (!_module.TryGetFunction(declaration, out var function) ||
                 !ClosureMaterializer.CanMaterialize(function, requireName: false))
             {
@@ -6379,11 +6490,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             out LocalBuilder receiver, out LocalBuilder index)
         {
             receiver = DeclareLocal(TypedRuntimeMetadata.PackedArray(arrayType).Items.FieldType);
-            EmitPackedAccessStorage(element.Object, arrayType);
-            _il.Emit(OpCodes.Stloc, receiver);
+            var items = EmitPackedReceiver(element.Object, arrayType);
             index = DeclareLocal(typeof(int));
-            EmitPackedIndex(element.Index);
+            EmitArrayIndex(element.Index);
             _il.Emit(OpCodes.Stloc, index);
+            if (items != null) _il.Emit(OpCodes.Ldfld, items);
+            _il.Emit(OpCodes.Stloc, receiver);
             _il.Emit(OpCodes.Ldloc, receiver);
             _il.Emit(OpCodes.Ldloc, index);
             return EmitPackedElementLoad(arrayType);

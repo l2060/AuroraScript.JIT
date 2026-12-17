@@ -67,7 +67,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if ((_patchType & HotPatchType.Replace) != 0)
             {
                 il.Emit(OpCodes.Dup);
-                il.Emit(OpCodes.Callvirt, TypedRuntimeMetadata.ScriptObjectClearProperties);
+                il.Emit(OpCodes.Callvirt, TypedRuntimeMetadata.ScriptModulePrepareReplacement);
             }
             il.Emit(OpCodes.Pop);
         }

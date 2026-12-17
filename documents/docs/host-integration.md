@@ -1184,11 +1184,21 @@ await domain.ReplacePatchAsync(
     """);
 ```
 
-Patch types:
+### Patch boundaries
 
-- `Replace`: replaces matching module members.
-- `Incremental`: adds new members and updates matching members.
-- `IgnoreDepends`: skips dependencies that are already loaded.
+Use the [hot reload example](hot-reload.md) to verify state across an incremental patch and a full replacement in the same domain.
+
+A module with any `export const`, `export enum` or `export native func` is stable. Both patch modes reject the entire module, even when the patch only edits an ordinary function. An `include` brings the exported declarations into the including module. An `import` leaves the importing module's classification unchanged. Patches cannot introduce stable exports. Rebuild and create a new domain to change a stable module.
+
+Stable modules still allow writes to mutable state. Runtime properties do not affect patch eligibility. An incremental patch can use an existing dynamic module property by name. Its current value supplies no type guarantee.
+
+| Mode | Effect on a dynamic module |
+| --- | --- |
+| `Incremental` | Retains omitted members and adds new ones. Update ordinary functions and writable variables. Reference existing module constants, enums and native functions by name without repeating their declarations. An existing import alias must keep its target. |
+| `Replace` | Recompiles the module, clears its properties and initializes the new source. This can change or remove non-exported constants, enums and native functions. Recreate any dynamic properties the new version needs. |
+| `IgnoreDepends` | Reuses all loaded dependencies. Both patch modes always reuse loaded stable dependencies. |
+
+Preserve existing typed variable contracts, visibility and script type layouts. A retained function reference still executes its original code and reads live module state. The compiler checks declarations across participating modules before running initializers. A conflict raises `AuroraCompilationException`. Script exceptions during initialization can leave earlier writes in place.
 
 ## MCP workflow
 

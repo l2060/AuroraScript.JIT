@@ -45,7 +45,6 @@ internal sealed class TestWorkspace : IDisposable
         int maxDegreeOfParallelism = 4,
         string? assemblyOut = null,
         TextWriter? output = null,
-        bool enableModuleConstInlining = false,
         bool stackTrace = true,
         string? dateTimeFormat = null,
         bool nativeTypes = false,
@@ -56,7 +55,6 @@ internal sealed class TestWorkspace : IDisposable
             .WithCompiler(compiler => compiler.Mode = mode)
             .WithOptimization(optimization => optimization.Level = OptimizeOptions.Release)
             .WithRuntime(runtime => runtime.HotReload = enableHotReload)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = enableModuleConstInlining)
             .WithOptimization(optimization => optimization.StackTrace = stackTrace)
             .WithOutput(output => output.Confused = enableConfused)
             .WithCompiler(compiler => compiler.MaxDegreeOfParallelism = maxDegreeOfParallelism)
@@ -98,8 +96,7 @@ internal sealed class TestWorkspace : IDisposable
         int maxDegreeOfParallelism = 4,
         CancellationToken cancellationToken = default,
         string? dateTimeFormat = null,
-        bool nativeTypes = false,
-        bool enableModuleConstInlining = false)
+        bool nativeTypes = false)
     {
         var assemblyOut = mode == CompilationMode.Persistence ? Path.Combine(Root, "test-output.dll") : null;
         var engine = CreateEngine(
@@ -108,7 +105,6 @@ internal sealed class TestWorkspace : IDisposable
             enableConfused,
             maxDegreeOfParallelism,
             assemblyOut,
-            enableModuleConstInlining: enableModuleConstInlining,
             dateTimeFormat: dateTimeFormat,
             nativeTypes: nativeTypes);
         WriteSource("main.as", source);

@@ -1,7 +1,6 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
-using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime.Types;
 using System.Collections.Generic;
 
@@ -25,9 +24,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 return true;
             }
 
-            private bool IsBoundedArrayRead(GetElementExpression element, int slot)
+            private bool IsBoundedIndex(Expression expression, int slot)
             {
-                if (_indexBounds == null || element.Index is not NameExpression index ||
+                if (_indexBounds == null || expression is not NameExpression index ||
                     GetExpressionType(index) != FlowValueType.Int32 ||
                     !TryGetIntegerRange(index, out var min, out _) || min < 0 ||
                     !_names.TryGetValue(index, out var binding) || !binding.IsLocal) return false;

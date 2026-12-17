@@ -175,8 +175,9 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo New2 = Method(typeof(CallOps), nameof(CallOps.New2), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo NewMany = Method(typeof(CallOps), nameof(CallOps.NewMany), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum[]), typeof(int));
 
-        public static readonly MethodInfo SetBindingContract = InstanceMethod(typeof(ScriptModule), nameof(ScriptModule.SetBindingContract), typeof(string), typeof(CheckedType), typeof(ScriptFunctionDelegate1));
+        public static readonly MethodInfo SetBindingContract = InstanceMethod(typeof(ScriptModule), nameof(ScriptModule.SetBindingContract), typeof(string), typeof(string), typeof(CheckedType), typeof(ScriptFunctionDelegate1));
         public static readonly MethodInfo GetModule = Method(typeof(ScopeOps), nameof(ScopeOps.GetModule), typeof(ScriptContext), typeof(string), typeof(int).MakeByRefType());
+        public static readonly MethodInfo SetExistingModule = Method(typeof(ScopeOps), nameof(ScopeOps.SetExistingModule), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo SetModule = Method(typeof(ScopeOps), nameof(ScopeOps.SetModule), typeof(ScriptContext), typeof(string), typeof(ScriptDatum), typeof(int).MakeByRefType());
         public static readonly MethodInfo GetGlobal = Method(typeof(ScopeOps), nameof(ScopeOps.GetGlobal), typeof(ScriptContext), typeof(string));
         public static readonly MethodInfo SetGlobal = Method(typeof(ScopeOps), nameof(ScopeOps.SetGlobal), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
@@ -239,7 +240,11 @@ namespace AuroraScript.Compiler.Backend.Code
                 typeof(bool),
                 typeof(bool),
                 typeof(bool));
-        public static readonly MethodInfo ScriptObjectClearProperties = InstanceMethod(typeof(ScriptObject), nameof(ScriptObject.ClearProperties));
+        public static readonly FieldInfo ModuleStableExport = Field(typeof(ScriptModule), nameof(ScriptModule.StableExport));
+        public static readonly MethodInfo ScriptModulePrepareReplacement = InstanceMethod(typeof(ScriptModule), nameof(ScriptModule.PrepareReplacement));
+        public static readonly MethodInfo ScriptModuleDefineConstant = InstanceMethod(typeof(ScriptModule), nameof(ScriptModule.DefineConstant),
+            typeof(string), typeof(ScriptDatum), typeof(bool), typeof(AuroraScript.Runtime.Property.PropertyFlags));
+        public static readonly MethodInfo FreezeObject = InstanceMethod(typeof(ScriptObject), nameof(ScriptObject.Frozen));
 
         public static readonly MethodInfo ValidatePackedArrayLength = Method(typeof(ScriptPackedArray), nameof(ScriptPackedArray.ValidateLength), typeof(double));
         public static readonly ConstructorInfo ScriptDateTicksConstructor = Constructor(typeof(ScriptDate), typeof(long));

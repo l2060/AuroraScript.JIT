@@ -136,8 +136,7 @@ public sealed class PerfBenchExampleTests
             ReadExample(controlledClock: true), mode,
             configureGlobal: global => DefineTestClock(global, ScriptDatum.FromBonding(
                 (ScriptContext ctx, ScriptObject self, Span<ScriptDatum> args, ref ScriptDatum result) =>
-                    ScriptDatum.WriteAsNumber(ref result, clockCalls++ * 100.0))),
-            enableModuleConstInlining: true);
+                    ScriptDatum.WriteAsNumber(ref result, clockCalls++ * 100.0))));
         using var domainScope = domain;
 
         var result = TestWorkspace.Execute(domain, "run", "PERF_BENCH").Object;

@@ -4,6 +4,7 @@ Start with a concrete input, expected result, data size, mutation rules and the 
 
 ## Choose the entry
 
+- For [hot reload](hot-reload.md), read `aurora_get_document(id=hot-reload)` before choosing a patch mode. A single `export const`, `export enum` or `export native func` in the module or its includes blocks both patch modes. Import stable dependencies. Check the live state and verify patches in a host with hot reload enabled.
 - For named execution use `@module(TEST);` and `export func run(input) { ... }`. Imports and includes precede declarations. For a block provide only the function body and name the parameters in the request.
 - Look up APIs with `aurora_search_runtime_api` and verify the signature with `aurora_get_runtime_api`. Use `access` to distinguish a receiver member such as `items.push(value)` from a static call such as `Array.withCapacity(8)`. Signatures describe parameter metadata. Call arguments are positional. Confirm that the target host registers any required packages. A declaration describes a host capability. The host supplies the implementation.
 - For C# host work, use `aurora_get_guidance(topic=ScriptDoc)` or read [the NativeType example](script-doc.md). Document exports with `[ScriptDoc]` and generate `native.global.as` from the host compiler options.

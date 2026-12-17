@@ -1,7 +1,11 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Ast.Statements;
+using AuroraScript.Compiler.Backend.Traversal;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Runtime;
+using AuroraScript.Runtime.Types;
+using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
@@ -40,6 +44,122 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             _il.Emit(OpCodes.Ldloc, saved.Local);
             kind = saved.Kind;
+            return true;
+        }
+
+        // Version only small, straight-line loops. The guard is after the
+        // initializer and only reads a local. A replacement module can return
+        // any value, including null, without changing the fallback semantics.
+        private struct LoopAccess(TypedCilEmitter emitter, Statement loop) : IAstChildVisitor
+        {
+            private int _budget = 36;
+            public LocalBuilder Receiver;
+            public FlowValueType Type;
+            public Dictionary<Expression, FlowValueType> Types;
+            public bool Eligible => _budget >= 0 && Receiver != null;
+
+            private bool Stable(LocalSlotId slot)
+            {
+                if (!slot.IsValid || emitter._code.WrittenLocals[slot.Value] != LocalWriteKind.None ||
+                    emitter.TryGetCapturedIndex(slot, out _)) return false;
+                for (var node = emitter._function.LocalSlots[slot.Value].Declaration; node != null; node = node.Parent)
+                    if (node == loop) return false;
+                return true;
+            }
+
+            public void Scan()
+            {
+                if (loop is ForStatement counted)
+                {
+                    Visit(counted.Body);
+                    Visit(counted.Condition);
+                    Visit(counted.Incrementor);
+                }
+                else
+                {
+                    var repeated = (WhileStatement)loop;
+                    Visit(repeated.Condition);
+                    Visit(repeated.Body);
+                }
+            }
+
+            public void Visit(AstNode node)
+            {
+                if (node == null || --_budget < 0) return;
+                switch (node)
+                {
+                    case BlockStatement or ExpressionStatement or VariableDeclaration { Pattern: null, DeclaredType: null }
+                        or BinaryExpression or GroupExpression or LiteralExpression or NameExpression: break;
+                    case AssignmentExpression { Left: NameExpression }:
+                    case UnaryExpression { Expression: NameExpression }: break;
+                    case GetElementExpression { Object: NameExpression read } element:
+                        Access(read, element);
+                        break;
+                    default: _budget = -1; return;
+                }
+                AstTraversal.VisitChildren(node, ref this);
+            }
+
+            private void Access(NameExpression name, GetElementExpression read)
+            {
+                var code = emitter._code;
+                var binding = code.GetName(name);
+                var type = code.Prediction.Value.GetExpressionType(name);
+                if (!binding.IsLocal || code.GetExpressionType(name) != FlowValueType.Dynamic ||
+                    !FlowValueTypeFacts.IsPackedArray(type) || !FlowValueTypeFacts.IsNumeric(code.GetExpressionType(read.Index)) ||
+                    !Stable(binding.Local) || emitter._locals[binding.Local.Value] is not { } local ||
+                    local.LocalType != typeof(ScriptDatum) || Receiver != null && (Receiver != local || Type != type))
+                {
+                    _budget = -1;
+                    return;
+                }
+                Receiver = local;
+                Type = type;
+                (Types ??= new())[read] = FlowValueTypeFacts.GetPackedElementType(type);
+                Types[name] = type;
+            }
+        }
+
+        private bool TryEmitGuardedLoop(Statement loop)
+        {
+            if (_code.Prediction?.Types == null) return false;
+            var reads = new LoopAccess(this, loop);
+            reads.Scan();
+            if (!reads.Eligible) return false;
+            void EmitBody()
+            {
+                if (loop is ForStatement statement) EmitForCore(statement);
+                else EmitWhileCore((WhileStatement)loop);
+            }
+
+            var packed = TypedRuntimeMetadata.PackedArray(reads.Type);
+            var fallback = _il.DefineLabel();
+            var done = _il.DefineLabel();
+            var wrapper = DeclareLocal(packed.Items.DeclaringType);
+            var storage = DeclareLocal(packed.Items.FieldType);
+            _il.Emit(OpCodes.Ldloca, reads.Receiver);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumReference);
+            _il.Emit(OpCodes.Isinst, wrapper.LocalType);
+            _il.Emit(OpCodes.Stloc, wrapper);
+            _il.Emit(OpCodes.Ldloc, wrapper);
+            _il.Emit(OpCodes.Brfalse, fallback);
+            _il.Emit(OpCodes.Ldloc, wrapper);
+            _il.Emit(OpCodes.Ldfld, packed.Items);
+            _il.Emit(OpCodes.Stloc, storage);
+
+            var original = _code;
+            foreach (var read in reads.Types.Keys)
+                if (read is NameExpression) _savedOperands.Add(read, (storage, packed.BufferKind));
+            _code = original.WithGuardedTypes(reads.Types, null);
+            EmitBody();
+            foreach (var read in reads.Types.Keys)
+                if (read is NameExpression) _savedOperands.Remove(read);
+            _il.Emit(OpCodes.Br, done);
+            _il.MarkLabel(fallback);
+            _code = original.WithGuardedTypes(null, null);
+            EmitBody();
+            _code = original;
+            _il.MarkLabel(done);
             return true;
         }
 

@@ -40,6 +40,27 @@ public sealed class ObjectOpsOptimizationTests
     }
 
     [Fact]
+    public void DynamicArrayKeysRetainIndexPropertyAndFreezeSemantics()
+    {
+        var array = new ScriptArray(2);
+        var receiver = ScriptDatum.FromArray(array);
+        var last = ScriptDatum.FromNumber(-1.75);
+        var key = ScriptDatum.FromString("tag");
+        var exact = ScriptDatum.FromUInt64(ulong.MaxValue);
+        Assert.True(ObjectOps.SetElement(receiver, last, exact).SameBits(exact));
+        Assert.True(ObjectOps.GetElement(receiver, ScriptDatum.FromInt64(1)).SameBits(exact));
+        ObjectOps.SetElement(receiver, key, ScriptDatum.True);
+        Assert.True(ObjectOps.GetElement(receiver, key).Boolean);
+        Assert.Equal(2, array.Length);
+
+        array.Frozen();
+        Assert.Throws<AuroraRuntimeException>(() => ObjectOps.SetElement(receiver, last, default));
+        Assert.Throws<AuroraRuntimeException>(() => ObjectOps.SetElement(receiver, key, default));
+        Assert.True(ObjectOps.GetElement(receiver, last).SameBits(exact));
+        Assert.True(ObjectOps.GetElement(receiver, key).Boolean);
+    }
+
+    [Fact]
     public void ImpossibleArrayIndexLeavesLengthAndContentsIntact()
     {
         var array = new ScriptArray(1);
@@ -71,6 +92,14 @@ public sealed class ObjectOpsOptimizationTests
             var current = CreateReceiver(indexed);
             var oldDatum = ScriptDatum.FromObject(old);
             var currentDatum = ScriptDatum.FromObject(current);
+            if (indexed && (index.Kind is ValueKind.Int64 or ValueKind.UInt64 ||
+                index.Kind == ValueKind.Number && (!double.IsFinite(index.Number) || index.Number > int.MaxValue)))
+            {
+                Assert.Throws<AuroraRuntimeException>(() => ObjectOps.GetElement(currentDatum, index));
+                Assert.Throws<AuroraRuntimeException>(() => ObjectOps.SetElement(currentDatum, index, 42));
+                Assert.Empty(current.Calls);
+                continue;
+            }
             AssertSameResult(() => LegacyGet(oldDatum, index), () => ObjectOps.GetElement(currentDatum, index));
             AssertSameResult(() => LegacySet(oldDatum, index, 42), () => ObjectOps.SetElement(currentDatum, index, 42));
             Assert.Equal(old.Calls, current.Calls);
@@ -96,6 +125,13 @@ public sealed class ObjectOpsOptimizationTests
                     var current = CreateReceiver(indexed);
                     var oldDatum = ScriptDatum.FromObject(old);
                     var currentDatum = ScriptDatum.FromObject(current);
+                    if (indexed && (!double.IsFinite(index) || index < int.MinValue || index > int.MaxValue))
+                    {
+                        Assert.Throws<AuroraRuntimeException>(() => ObjectOps.GetElementNumber(currentDatum, index));
+                        Assert.Throws<AuroraRuntimeException>(() => ObjectOps.SetElementNumber(currentDatum, index, 42));
+                        Assert.Empty(current.Calls);
+                        continue;
+                    }
                     AssertSameResult(() => LegacyGetNumber(oldDatum, index), () => ObjectOps.GetElementNumber(currentDatum, index));
                     AssertSameResult(() => LegacySetNumber(oldDatum, index, 42), () => ObjectOps.SetElementNumber(currentDatum, index, 42));
                     Assert.Equal(old.Calls, current.Calls);

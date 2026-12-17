@@ -77,6 +77,8 @@ public sealed class TextMateGrammarTests
         AssertPattern(repository, "punctuation", "punctuation.section.bracket.aurora", "]");
         AssertPattern(repository, "punctuation", "punctuation.section.parenthesis.aurora", "(");
         AssertBlockStringPattern(repository, "  |> text", "  |>错误");
+        AssertBlockStringPattern(repository, "\t|>\t\treturn \"origin\";", "|>return");
+        AssertBlockStringPattern(repository, "\t|> \treturn \"origin\";", "|>");
         AssertBeginPattern(repository, "strings", "meta.string.template.aurora", "`hello ${abc()}`");
         AssertNestedBeginPattern(repository, "strings", "meta.embedded.expression.aurora", "${abc()}");
 
@@ -228,6 +230,9 @@ public sealed class TextMateGrammarTests
         Assert.True(Regex.Match(validSample, beginPattern, RegexOptions.CultureInvariant).Success);
         Assert.False(Regex.Match(invalidSample, beginPattern, RegexOptions.CultureInvariant).Success);
 
+        var endPattern = blockPattern.GetProperty("end").GetString()!;
+        Assert.False(Regex.IsMatch(validSample, endPattern));
+        Assert.True(Regex.IsMatch(invalidSample, endPattern));
         var captures = blockPattern.GetProperty("beginCaptures");
         Assert.Equal("keyword.operator.block-string.aurora", captures.GetProperty("2").GetProperty("name").GetString());
 

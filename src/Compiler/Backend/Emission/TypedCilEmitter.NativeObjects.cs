@@ -24,10 +24,10 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitNativeIndexRead(Expression receiver, Expression index, HostNativeObjectDescriptor owner)
         {
-            if (owner.ClrType == typeof(ScriptArray) || _code.Expressions.IsNonNull(receiver))
+            if (_code.Expressions.IsNonNull(receiver))
             {
                 EmitNativeReceiver(receiver, owner);
-                EmitInt32Value(index);
+                EmitArrayIndex(index);
             }
             else
             {
@@ -47,7 +47,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             index = DeclareLocal(typeof(int));
             EmitNativeReceiver(receiverExpression, owner);
             _il.Emit(OpCodes.Stloc, receiver);
-            EmitInt32Value(indexExpression);
+            EmitArrayIndex(indexExpression);
             _il.Emit(OpCodes.Stloc, index);
         }
 
@@ -56,22 +56,29 @@ namespace AuroraScript.Compiler.Backend.Emission
             HostNativeObjectDescriptor owner,
             bool materializeValue)
         {
-            if (owner.ClrType == typeof(ScriptArray) && !materializeValue &&
+            if (owner.ClrType == typeof(ScriptArray) && _code.Expressions.IsNonNull(expression.Object) && !materializeValue &&
                 CanEmitDirectStackOperand(expression.Object) &&
-                CanEmitDirectStackOperand(expression.Index) &&
+                IsNativeIndex(expression.Index) && CanEmitDirectStackOperand(expression.Index) &&
                 CanEmitDirectStackOperand(expression.Value))
             {
                 EmitNativeReceiver(expression.Object, owner);
-                EmitInt32Value(expression.Index);
+                EmitArrayIndex(expression.Index);
                 EmitDirectDatumOperand(expression.Value);
                 _il.Emit(OpCodes.Callvirt, owner.IndexSetter);
                 return StackValueKind.Void;
             }
 
-            EmitNativeIndexTarget(expression.Object, expression.Index, owner, out var receiver, out var index);
+            var receiver = DeclareLocal(owner.ClrType);
+            EmitNativeReceiver(expression.Object, owner);
+            _il.Emit(OpCodes.Stloc, receiver);
+            var raw = SaveIndex(expression.Index, out var kind);
             var value = DeclareLocal(typeof(Runtime.ScriptDatum));
             EmitDatum(expression.Value);
             _il.Emit(OpCodes.Stloc, value);
+            var index = DeclareLocal(typeof(int));
+            _il.Emit(OpCodes.Ldloc, raw);
+            EmitIndexConversion(kind);
+            _il.Emit(OpCodes.Stloc, index);
             EmitNativeIndexStore(owner, receiver, index, value, _code.Expressions.IsNonNull(expression.Object));
             _il.Emit(OpCodes.Ldloc, value);
             return StackValueKind.Datum;
@@ -128,7 +135,6 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitNativeIndexCheck(LocalBuilder receiver, LocalBuilder index, bool write)
         {
-            if (receiver.LocalType == typeof(ScriptArray)) return;
             _il.Emit(OpCodes.Ldloc, receiver);
             _il.Emit(OpCodes.Ldloc, index);
             EmitInt32(write ? 1 : 0);

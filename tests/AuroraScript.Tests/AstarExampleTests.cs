@@ -159,8 +159,7 @@ public sealed class AstarExampleTests
         var assemblyPath = Path.Combine(workspace.Root, "test-output.dll");
         var engine = workspace.CreateEngine(
             CompilationMode.Persistence,
-            assemblyOut: assemblyPath,
-            enableModuleConstInlining: true);
+            assemblyOut: assemblyPath);
         workspace.WriteSource("main.as", source);
         await engine.BuildAsync(["main.as"]);
 

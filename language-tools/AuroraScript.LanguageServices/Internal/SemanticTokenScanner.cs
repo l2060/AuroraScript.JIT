@@ -3,6 +3,7 @@ using AuroraScript.Compiler.Analyzer;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
+using AuroraScript.Compiler.Syntax;
 using AuroraScript.Core;
 using AuroraScript.LanguageServices.Builtins;
 using AuroraScript.LanguageServices.Features.SemanticTokens;
@@ -174,9 +175,7 @@ internal static class SemanticTokenScanner
         if (token.Range.Length < 3 ||
             token.Range.Offset < 0 ||
             token.Range.Offset + token.Range.Length > sourceText.Length ||
-            sourceText[token.Range.Offset] != '|' ||
-            sourceText[token.Range.Offset + 1] != '>' ||
-            sourceText[token.Range.Offset + 2] != ' ')
+            !BlockStringSyntax.HasPrefix(sourceText.AsSpan(token.Range.Offset, token.Range.Length)))
         {
             return false;
         }
@@ -228,10 +227,7 @@ internal static class SemanticTokenScanner
         int character,
         SemanticTokenBuilder builder)
     {
-        if (lineEnd - lineStart < 3 ||
-            sourceText[lineStart] != '|' ||
-            sourceText[lineStart + 1] != '>' ||
-            sourceText[lineStart + 2] != ' ')
+        if (!BlockStringSyntax.HasPrefix(sourceText.AsSpan(lineStart, lineEnd - lineStart)))
         {
             return;
         }

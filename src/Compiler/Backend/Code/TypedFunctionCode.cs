@@ -654,6 +654,10 @@ namespace AuroraScript.Compiler.Backend.Code
         public FunctionPlan Function { get; }
         public FlowValueType[] LocalTypes { get; }
         public HostNativeObjectDescriptor[] LocalNativeObjectTypes { get; }
+        internal LocalClosurePlan Closures { get; init; }
+        internal Dictionary<int, Dictionary<string, Expression>> ScalarFields { get; init; }
+        internal Dictionary<Expression, ScriptDatum> Constants { get; init; }
+        internal HashSet<AstNode> UnusedStores { get; init; }
         internal Dictionary<int, FlowValueType> NumericArrays { get; init; }
         public LocalWriteKind[] WrittenLocals { get; }
         public FlowValueType ReturnType { get; private set; }
@@ -794,6 +798,10 @@ namespace AuroraScript.Compiler.Backend.Code
             // every guarded operation in a large function.
             // Call selections belong to the operand types that selected them.
             // Resolve guarded calls afresh instead of inheriting the ordinary target.
+            Closures = original.Closures;
+            ScalarFields = original.ScalarFields;
+            Constants = original.Constants;
+            UnusedStores = original.UnusedStores;
             NumericArrays = original.NumericArrays;
             _guardedTypes = guardedTypes;
             _guardedNativeTypes = guardedNativeTypes;

@@ -765,12 +765,6 @@ namespace AuroraScript
         public OptimizeOptions Level { get; init; } = OptimizeOptions.Release;
 
         /// <summary>
-        /// Gets a value indicating whether the compiler may inline proven module-level
-        /// const and enum values. Only side-effect-free primitive expressions are eligible.
-        /// </summary>
-        public bool EnableModuleConstInlining { get; init; }
-
-        /// <summary>
         /// Gets a value indicating whether generated code records source line locations
         /// used to build script stack traces. Disabling this in release builds removes
         /// those runtime location writes. Debug builds always keep stack trace locations.
@@ -791,7 +785,6 @@ namespace AuroraScript
             if (options == null) throw new ArgumentNullException(nameof(options));
 
             Level = options.Level;
-            ModuleConstInlining = options.EnableModuleConstInlining;
             StackTrace = options.StackTrace;
         }
 
@@ -799,11 +792,6 @@ namespace AuroraScript
         /// Gets or sets the optimization level used during code generation.
         /// </summary>
         public OptimizeOptions Level { get; set; }
-
-        /// <summary>
-        /// Gets or sets whether eligible module-level const reads may be inlined.
-        /// </summary>
-        public bool ModuleConstInlining { get; set; }
 
         /// <summary>
         /// Gets or sets whether generated code records source line locations used to build script stack traces.
@@ -821,15 +809,6 @@ namespace AuroraScript
         }
 
         /// <summary>
-        /// Sets whether eligible module-level const reads may be inlined.
-        /// </summary>
-        public OptimizationOptionsBuilder WithModuleConstInlining(bool value)
-        {
-            ModuleConstInlining = value;
-            return this;
-        }
-
-        /// <summary>
         /// Sets whether generated code records source line locations used to build script stack traces.
         /// </summary>
         public OptimizationOptionsBuilder WithStackTrace(bool value)
@@ -843,7 +822,6 @@ namespace AuroraScript
             return new OptimizationOptions
             {
                 Level = Level,
-                EnableModuleConstInlining = ModuleConstInlining,
                 StackTrace = StackTrace
             };
         }

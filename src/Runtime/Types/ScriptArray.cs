@@ -352,6 +352,7 @@ namespace AuroraScript.Runtime.Types
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Push(ScriptDatum datum)
         {
+            EnsureWritable();
             var index = _count;
             if ((uint)index < (uint)_items.Length)
             {
@@ -369,13 +370,14 @@ namespace AuroraScript.Runtime.Types
             _items[_count++] = datum;
         }
 
-        internal int AddRange(Span<ScriptDatum> items)
+        internal int AddRange(ReadOnlySpan<ScriptDatum> items)
         {
             if (items.Length == 0)
             {
                 return _count;
             }
 
+            EnsureWritable();
             var count = checked(_count + items.Length);
             EnsureCapacity(count);
             items.CopyTo(_items.AsSpan(_count));
@@ -391,8 +393,8 @@ namespace AuroraScript.Runtime.Types
             _items[index] = default;
         }
 
-        /// <summary> Returns a span of the active elements in the array. </summary>
-        public Span<ScriptDatum> Values()
+        /// <summary>Returns a read-only view of the active elements.</summary>
+        public ReadOnlySpan<ScriptDatum> Values()
         {
             return _items.AsSpan(0, _count);
         }
@@ -443,6 +445,7 @@ namespace AuroraScript.Runtime.Types
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void SetLength(int length)
         {
+            EnsureWritable();
             if ((uint)length > Array.MaxLength)
             {
                 throw new AuroraRuntimeException("Invalid array length.");
@@ -460,12 +463,15 @@ namespace AuroraScript.Runtime.Types
         }
 
         /// <summary> Removes the last element and writes it to the provided datum. </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void PopTo(ref ScriptDatum datum)
         {
+            EnsureWritable();
             if (_count > 0)
             {
-                datum = _items[--_count];
-                ScriptDatum.MarkAsNull(ref _items[_count]);
+                ref var last = ref _items[--_count];
+                datum = last;
+                ScriptDatum.MarkAsNull(ref last);
             }
         }
 

@@ -36,7 +36,7 @@ namespace AuroraScript
 
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void ThrowFrozen() => throw new AuroraRuntimeException("You cannot modify this object");
+        internal static AuroraRuntimeException Frozen() => new AuroraRuntimeException("You cannot modify this object");
 
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -5,6 +5,7 @@ Start with the [AI programming guide](docs/ai-programming-guide.md). Select a [t
 | Question | Resource |
 |---|---|
 | What should the host call? | [Module and block patterns](docs/script-authoring-best-practices.md) |
+| Can I hot reload this module? | [Patch rules and verification](docs/hot-reload.md) and [runnable baseline](examples/valid/hot-reload.as) |
 | How do I preserve a type contract? | [Typed patterns](docs/typed-patterns.md) and [language principles](docs/language-design.md) |
 | What syntax and behavior are defined? | [Quick reference](docs/aurora-script-ai.md), [language reference](docs/language-reference.md), [grammar](schema/aurora-script.ebnf) |
 | Which optimizations apply? | [Performance guide](docs/performance-best-practices.md) |

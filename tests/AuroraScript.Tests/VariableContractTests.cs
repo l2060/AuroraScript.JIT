@@ -71,7 +71,7 @@ public sealed class VariableContractTests
                 y = 1.5;
                 return [name, a[0], packed[0], n == 9007199254740994L, x, y, captured() == 3L];
             }
-            """, mode, enableModuleConstInlining: true);
+            """, mode);
         using var scope = domain;
         ScriptAssert.Equal(new object?[] { null, 2.25, 5, true, 3.25, 1.5, true },
             TestWorkspace.Execute(domain, "run", arguments: [2.25]));
@@ -106,7 +106,7 @@ public sealed class VariableContractTests
                 rate++;
                 return [failures, x, rate, weak + 1, scale * total];
             }
-            """, mode, enableModuleConstInlining: true);
+            """, mode);
         using var scope = domain;
         ScriptAssert.Equal(3, TestWorkspace.Execute(domain, "price", arguments: [2]));
         ScriptAssert.Equal(1.75, TestWorkspace.Execute(domain, "increase", arguments: [0.25]));
@@ -169,6 +169,6 @@ public sealed class VariableContractTests
     {
         using var workspace = new TestWorkspace();
         await Assert.ThrowsAsync<AuroraCompilationException>(() =>
-            workspace.CompileModuleAsync("@module(TEST); " + source, enableModuleConstInlining: true));
+            workspace.CompileModuleAsync("@module(TEST); " + source));
     }
 }

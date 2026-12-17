@@ -99,6 +99,10 @@ settings.retries = 3; // allowed
 // settings = {};     // compilation error
 ```
 
+Enum members are read-only. An incremental patch can reference existing module constants and enums by name. A replacement initializes them again. A module containing `export const`, `export enum` or `export native func` rejects both patch modes. See [patch boundaries](host-integration.md#patch-boundaries).
+
+Runtime properties retain dynamic behavior. For example, after a method sets `m.RATE = 1.5` on its module, a later incremental patch can read `RATE` directly. If the property subsequently contains the string `"2"`, the expression `RATE + 1` evaluates to `"21"`.
+
 Optional annotations go between the keyword and the name. A typed local or module variable requires an initializer. A typed iteration variable receives its value from the iterator on each step.
 
 ```as
@@ -234,10 +238,10 @@ only as an ordinary/native function or callable return contract, not on paramete
 
 Native functions may use trailing primitive defaults that the compiler can evaluate as constants,
 but the default must exactly match an explicit `Number`, `Boolean`, `String`, or
-`Null` parameter type. They cannot use rest parameters and cannot be assigned. Apply
-them only through a normal build: neither incremental nor replacement hot
-patches may add, replace, or redefine a native function. The emitted native
-method contains the function body directly; it does not enter a script frame
+`Null` parameter type. They cannot use rest parameters and cannot be assigned. In a dynamic
+module, an incremental patch may add a non-exported native function. Use a full
+replacement to change its implementation. The emitted native
+method contains the function body directly. It does not enter a script frame
 or add an exception wrapper. Runtime error conversion derives native function
 names from the CLR exception stack and combines them with recorded source
 locations.
@@ -256,13 +260,13 @@ The source-level primitive and collection forms are:
 | `int64` | `1L`, `9223372036854775807L`, `func id(int64 v) int64` | First-class signed 64-bit integer. `typeof` is `"int64"`; `new int64` is invalid. Same-kind arithmetic wraps like CLR `long`. |
 | `uint64` | `1UL`, `18446744073709551615UL`, `func id(uint64 v) uint64` | First-class unsigned 64-bit integer. `typeof` is `"uint64"`; `new uint64` is invalid. Same-kind arithmetic wraps like CLR `ulong`. |
 | integer hex | `0xFFFF`, `0xD76AA478u`, `0x100000000L`, `0x8000000000000000UL` | Unsuffixed hexadecimal literals also have Number semantics. The suffixes `L`, `I`, `U` and `UL`/`LU` select `Int64`, `Int32`, `UInt32` and `UInt64` respectively. Suffixes ignore case. `D` is a hex digit. |
-| `string` | `'text'`, `"text"`, `` `value=${expr}` ``, `|> line` | Immutable UTF-16 text; templates interpolate expressions and block strings preserve physical newlines. |
+| `string` | `'text'`, `"text"`, `` `value=${expr}` ``, `\|> line` | Immutable UTF-16 text. Templates interpolate expressions. A block string consumes one space or tab after each marker and preserves subsequent whitespace and line breaks. |
 | `boolean` | `true`, `false` | Boolean value. |
 | `null` | `null` | Missing value. |
 | general `array` | `[1, "two", null]`, `new Array(n)` | Growable and heterogeneous; `new Array(n)` creates `n` null slots. |
 | plain `object` | `{ name: "Aurora", ...other }` | Mutable property map. |
 | `function` | `func f() {}`, `x => x` | Runtime `typeof` name for callable values/closures; named callable contracts use `type Name(...);`. |
-| `regex` | `/pattern/flags`, `new Regex(pattern, flags)` | Literal flags are `g`, `i`, `m`, `u`, and `y`. |
+| `regex` | `/pattern/flags`, `new Regex(pattern, flags)` | Regex values are immutable. Literal flags are `g`, `i`, `m`, `u`, and `y`. |
 | `enum` | `enum Mode { Read, Write = 4 }` | Object whose members are 32-bit integer numbers. |
 
 A script object type declares permanent field contracts. Construct it explicitly.
@@ -484,6 +488,19 @@ var flags = new BooleanArray(size);
 ```
 
 Each constructor accepts an optional non-negative length and zero-initializes contiguous primitive storage. `length` is read-only; `push`, `pop`, and element deletion are not supported. A general `Array` has writable `length`: shortening clears removed elements, while growing appends `null` slots. Use a general `Array` when the collection must grow or contain mixed values. `Int64Array` and `UInt64Array` reads produce exact `int64` and `uint64` values, respectively; they do not round through Number.
+
+Numeric array indices truncate toward zero. The result must fit a signed 32-bit
+integer. Non-finite indices and values outside that range raise a script error.
+A negative index on an ordinary array counts from the end. Packed arrays require
+an index in the range 0 through `length - 1`. Out-of-range access raises a
+catchable error. The runtime supplies the error text, which can vary by platform
+and locale.
+
+For an ordinary `Array`, `Object.freeze(array)` prevents changes to elements,
+length and order through any script alias. Packed arrays share mutable CLR
+storage. Calling `Object.freeze` on a packed array raises a script error and
+leaves the array writable. Freezing a containing object protects the property
+binding. Its packed array elements remain writable.
 
 Writes to 8-, 16- and 32-bit integer arrays truncate the Number toward zero and
 keep the low bits of the element width. NaN and infinities store zero. This

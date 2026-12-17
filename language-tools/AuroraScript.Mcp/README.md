@@ -23,7 +23,7 @@ enabled = true
 ## AI 工作流程
 
 1. 读取 `aurora_get_document(id=guide)`。需要完整示例时，调用 `aurora_design_script` 并提供 `task`，通过 `pattern` 选择下列主题。也可使用 `jobs` 和 `packed`。省略时只加载核心编程指南。
-2. 用 `aurora_get_guidance` 获取某个决策的适用条件、示例源码、参数和预期结果。`topic` 支持 `types`、`inference`、`module-variable`、`script-object`、`native-object`、`callable`、`numeric`、`integer`、`packed-array`、`loop`、`allocation`、`string`、`interop`、`error-handling`、`scratch`、`xml` 和 `astar`。
+2. 用 `aurora_get_guidance` 获取某个决策的适用条件、示例源码、参数和预期结果。`topic` 支持 `types`、`inference`、`module-variable`、`hot-reload`、`script-object`、`native-object`、`callable`、`numeric`、`integer`、`packed-array`、`loop`、`allocation`、`string`、`interop`、`error-handling`、`scratch`、`xml` 和 `astar`。
 3. 通过 `aurora_search_runtime_api` 和 `aurora_get_runtime_api` 核对宿主 API。应用程序专有的 Native 类型和包需要在目标宿主验证。`@global()` 声明描述外部契约，实际能力由宿主注册。
 4. 对内存源码使用 `aurora_check_script` 或 `aurora_analyze_script`。工作区使用 `aurora_check_file` 或 `aurora_build_workspace`。用 `aurora_explain_diagnostic(code=AS2101)` 等编号查询规则和处理方式。
 5. 用 `aurora_run_script` 或 `aurora_run_file` 执行可信脚本，用相同输入比较结果和副作用。性能结论需要在目标环境中测量耗时与分配。
@@ -38,6 +38,14 @@ enabled = true
 ```json
 {"rootDirectory":"D:/SourceCode/AuroraScript.JIT/examples/tests","entryPath":"pcplay.as","packages":["http"]}
 ```
+
+## 热更新
+
+用 `aurora_get_guidance(topic=hot-reload)` 获取可执行的初始模块。用 `aurora_get_document(id=hot-reload)` 或 `aurora://docs/hot-reload` 读取完整契约和两种补丁源码。`aurora_design_script` 的 `pattern` 可选 `hot-reload`。
+
+编写补丁前检查目标模块和 `include` 引入的导出。存在 `export const`、`export enum` 或 `export native func` 时，整个模块禁止补丁。用 `import` 引用稳定模块，调用方仍可保持动态。增量补丁直接引用已有模块级常量、枚举和 Native 函数，保留未涉及的状态。全量替换使用完整源码并重新初始化状态。增量补丁可直接引用已有动态属性，不能根据当前值固定其类型。
+
+MCP 执行工具关闭热更新。用启用 `HotReload` 的宿主在同一测试域依次运行初始模块、增量补丁、全量替换，每一步调用一次 `TEST.run(10)`，预期依次得到 `16`、`22`、`26`。
 
 ## XML 文档
 

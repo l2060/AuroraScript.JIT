@@ -606,7 +606,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             var current = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
 
-            if (TryGetBlockStringLine(text, i, out var contentStart, out var contentEnd, out var nextLineStart))
+            if (BlockStringLine.TryRead(text, i, out var contentStart, out var contentEnd, out var nextLineStart))
             {
                 if (TryCreateSpan(snapshot, spans, contentStart, contentEnd - contentStart, AuroraSyntaxClassificationTypes.String, out var blockStringTag))
                 {
@@ -844,7 +844,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             var current = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
 
-            if (TryGetBlockStringLine(text, i, out _, out _, out var nextLineStart))
+            if (BlockStringLine.TryRead(text, i, out _, out _, out var nextLineStart))
             {
                 i = nextLineStart;
                 continue;
@@ -924,7 +924,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             var current = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
 
-            if (TryGetBlockStringLine(text, i, out _, out _, out var nextLineStart))
+            if (BlockStringLine.TryRead(text, i, out _, out _, out var nextLineStart))
             {
                 i = nextLineStart;
                 continue;
@@ -1725,7 +1725,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             var current = text[i];
             var next = i + 1 < text.Length ? text[i + 1] : '\0';
 
-            if (TryGetBlockStringLine(text, i, out _, out _, out var nextLineStart))
+            if (BlockStringLine.TryRead(text, i, out _, out _, out var nextLineStart))
             {
                 i = nextLineStart;
                 continue;
@@ -2113,65 +2113,6 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         }
 
         return -1;
-    }
-
-    private static bool TryGetBlockStringLine(
-        string text,
-        int start,
-        out int contentStart,
-        out int contentEnd,
-        out int nextLineStart)
-    {
-        contentStart = 0;
-        contentEnd = 0;
-        nextLineStart = start;
-
-        if (!IsLineStart(text, start))
-        {
-            return false;
-        }
-
-        var markerStart = start;
-        while (markerStart < text.Length && (text[markerStart] == ' ' || text[markerStart] == '\t'))
-        {
-            markerStart++;
-        }
-
-        if (markerStart + 2 >= text.Length ||
-            text[markerStart] != '|' ||
-            text[markerStart + 1] != '>' ||
-            text[markerStart + 2] != ' ')
-        {
-            return false;
-        }
-
-        contentStart = markerStart + 3;
-        contentEnd = contentStart;
-        while (contentEnd < text.Length && text[contentEnd] != '\r' && text[contentEnd] != '\n')
-        {
-            contentEnd++;
-        }
-
-        nextLineStart = contentEnd;
-        if (nextLineStart < text.Length)
-        {
-            if (text[nextLineStart] == '\r' && nextLineStart + 1 < text.Length && text[nextLineStart + 1] == '\n')
-            {
-                nextLineStart += 2;
-            }
-            else
-            {
-                nextLineStart++;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool IsLineStart(string text, int position)
-    {
-        return position == 0 ||
-            (position > 0 && (text[position - 1] == '\n' || text[position - 1] == '\r'));
     }
 
     private static int ScanNumber(string text, int start)

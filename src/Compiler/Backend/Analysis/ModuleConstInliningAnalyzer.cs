@@ -5,6 +5,7 @@ using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
+using AuroraScript.Runtime.Property;
 using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
@@ -35,11 +36,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
         {
             ArgumentNullException.ThrowIfNull(session);
             ArgumentNullException.ThrowIfNull(modulePlan);
-
-            if (!session.Options.Optimization.EnableModuleConstInlining)
-            {
-                return;
-            }
 
             var evaluator = new Evaluator(session, modulePlan);
             for (var i = 0; i < modulePlan.Declaration.Statements.Count; i++)
@@ -156,6 +152,35 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 ReferenceEquals(symbol.Declaration, declaration);
         }
 
+        internal static bool TryFoldArithmetic(Operator op, ScriptDatum left, ScriptDatum right, ref ScriptDatum value)
+        {
+            if (op == Operator.Add)
+            {
+                value = ValueOps.Add(left, right);
+                return true;
+            }
+            if (op == Operator.Subtract)
+            {
+                value = ValueOps.Subtract(left, right);
+                return true;
+            }
+            if (op == Operator.Multiply)
+            {
+                value = ValueOps.Multiply(left, right);
+                return true;
+            }
+            if (op == Operator.Divide)
+            {
+                value = ValueOps.Divide(left, right);
+                return true;
+            }
+            if (op == Operator.Modulo)
+            {
+                value = ValueOps.Modulo(left, right);
+                return true;
+            }
+            return false;
+        }
         private readonly struct Evaluator
         {
             private readonly CompileSession _session;
@@ -203,8 +228,9 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         if (!TypedDocumentLiteralConstants.TryGetUInt64(tdoc.Value, out var unsigned)) return false;
                         value = ScriptDatum.FromUInt64(unsigned);
                         return true;
-                    case TypedDocumentExpression tdoc:
-                        return TryEvaluate(tdoc.Value, ref value);
+                    case TypedDocumentExpression:
+                        // The payload alone does not represent the constructed document.
+                        return false;
                     case CheckExpression:
                         // Runtime assertions must not disappear during constant
                         // inlining, including mismatches that are required to throw.
@@ -212,7 +238,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     case GroupExpression group:
                         return TryEvaluate(group.Expression, ref value);
                     case LiteralExpression literal:
-                        return TryEvaluateLiteral(literal, ref value);
+                        return literal.TryEvalConst(null, ref value);
                     case TemplateStringExpression template:
                         return TryEvaluateTemplateString(template, ref value);
                     case NameExpression name:
@@ -231,39 +257,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 }
             }
 
-            private static bool TryEvaluateLiteral(LiteralExpression literal, ref ScriptDatum value)
-            {
-                switch (literal.Token)
-                {
-                    case NumberToken number:
-                        if (number.Suffix == NumericLiteralSuffix.Int64 &&
-                            number.TryGetInt64(out var int64))
-                        {
-                            value = ScriptDatum.FromInt64(int64);
-                        }
-                        else if (number.Suffix == NumericLiteralSuffix.UInt64 &&
-                            number.TryGetUInt64(out var uint64))
-                        {
-                            value = ScriptDatum.FromUInt64(uint64);
-                        }
-                        else
-                        {
-                            value = ScriptDatum.FromNumber(number.NumberValue);
-                        }
-                        return true;
-                    case StringToken text:
-                        value = ScriptDatum.FromString(text.Value);
-                        return true;
-                    case BooleanToken boolean:
-                        value = ScriptDatum.FromBoolean(boolean.BoolValue);
-                        return true;
-                    case NullToken:
-                        value = ScriptDatum.Null;
-                        return true;
-                    default:
-                        return false;
-                }
-            }
 
             private bool TryEvaluateName(NameExpression name, ref ScriptDatum value)
             {
@@ -364,34 +357,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return false;
                 }
 
-                if (binary.Operator == Operator.Add)
-                {
-                    value = ValueOps.Add(left, right);
-                    return true;
-                }
-
-                if (binary.Operator == Operator.Subtract)
-                {
-                    value = ValueOps.Subtract(left, right);
-                    return true;
-                }
-                if (binary.Operator == Operator.Multiply)
-                {
-                    value = ValueOps.Multiply(left, right);
-                    return true;
-                }
-                if (binary.Operator == Operator.Divide)
-                {
-                    value = ValueOps.Divide(left, right);
-                    return true;
-                }
-                if (binary.Operator == Operator.Modulo)
-                {
-                    value = ValueOps.Modulo(left, right);
-                    return true;
-                }
-
-                return false;
+                return TryFoldArithmetic(binary.Operator, left, right, ref value);
             }
 
             private bool TryEvaluateTemplateString(TemplateStringExpression expression, ref ScriptDatum value)
@@ -485,11 +451,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return true;
                 }
 
-                if (!string.IsNullOrEmpty(ownerName) &&
-                    modulePlan.TryGetSymbol(ownerName, out var aliasSymbol) &&
-                    modulePlan.TryGetImportedModule(aliasSymbol, out var imported) &&
-                    imported.TryGetSymbol(member.Identifier.Value, out var symbolId))
+                if (string.IsNullOrEmpty(ownerName) || !modulePlan.TryGetSymbol(ownerName, out var aliasSymbol))
+                    return false;
+                if (modulePlan.TryGetImportedModule(aliasSymbol, out var imported))
                 {
+                    if (!imported.TryGetSymbol(member.Identifier.Value, out var symbolId)) return false;
                     var symbol = modulePlan.Symbols[symbolId];
                     return symbol.Module.Equals(imported.Id) &&
                         symbol.Kind == BackendSymbolKind.ModuleProperty &&
@@ -497,7 +463,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         symbol.HasFlag(BackendSymbolFlags.Exported) &&
                         imported.TryGetInlineConstantInfo(symbolId, out constant);
                 }
-                return false;
+                var loaded = LoadedImport(modulePlan, aliasSymbol);
+                if (loaded == null || !loaded.TryGetConstant(member.Identifier.Value, PropertyFlags.FoldedConstant, true, out var value))
+                    return false;
+                constant = new InlineConstant(value);
+                return true;
             }
 
             if (property.Object is GetPropertyExpression
@@ -506,15 +476,13 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     Property: NameExpression enumeration
                 } &&
                 alias.Identifier?.Value is string aliasName &&
-                modulePlan.TryGetSymbol(aliasName, out var enumAlias) &&
-                modulePlan.TryGetImportedModule(enumAlias, out var enumModule))
+                modulePlan.TryGetSymbol(aliasName, out var enumAlias))
             {
-                if (TryResolveEnumMember(
-                    enumModule,
-                    enumeration.Identifier?.Value,
-                    member.Identifier.Value,
-                    requireExport: true,
-                    out var enumValue))
+                var enumName = enumeration.Identifier.Value;
+                var memberName = member.Identifier.Value;
+                if (modulePlan.TryGetImportedModule(enumAlias, out var enumModule)
+                    ? TryResolveEnumMember(enumModule, enumName, memberName, true, out var enumValue)
+                    : TryLoadedEnum(LoadedImport(modulePlan, enumAlias), enumName, memberName, true, out enumValue))
                 {
                     constant = new InlineConstant(enumValue);
                     return true;
@@ -522,6 +490,25 @@ namespace AuroraScript.Compiler.Backend.Analysis
             }
 
             return false;
+        }
+
+        // A partial patch can omit the alias declaration or skip the dependency entirely.
+        // Only reuse constants with a stable runtime binding, never a general read-only export.
+        private static ScriptModule LoadedImport(ModulePlan plan, SymbolId id)
+        {
+            var symbol = plan.Symbols[id];
+            if (symbol.Declaration is ImportDeclaration import) return import.LoadedModule;
+            if (ReferenceEquals(symbol.Declaration, plan.Declaration) && plan.LoadedModule != null &&
+                plan.LoadedModule.TryGetConstant(symbol.Name, PropertyFlags.ImportAlias, false, out var target))
+                return target.Reference as ScriptModule;
+            return null;
+        }
+
+        private static bool TryLoadedEnum(ScriptModule module, string name, string member, bool requireExport, out ScriptDatum value)
+        {
+            value = default;
+            return module != null && module.TryGetConstant(name, PropertyFlags.ModuleEnum, requireExport, out var enumeration) &&
+                enumeration.Object.TryGetOwnDataProperty(member, out value);
         }
 
         private static bool TryResolveEnumMember(
@@ -539,6 +526,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
             }
 
             var symbol = modulePlan.Symbols[symbolId];
+            if (ReferenceEquals(symbol.Declaration, modulePlan.Declaration))
+                return TryLoadedEnum(modulePlan.LoadedModule, enumName, memberName, requireExport, out value);
             if (!symbol.Module.Equals(modulePlan.Id) ||
                 symbol.Kind != BackendSymbolKind.Enum ||
                 requireExport && !symbol.HasFlag(BackendSymbolFlags.Exported) ||

@@ -415,15 +415,12 @@ public sealed class Int64PrimitiveTests
     }
 
     [Theory]
-    [InlineData(CompilationMode.Dynamic, false)]
-    [InlineData(CompilationMode.Dynamic, true)]
-    [InlineData(CompilationMode.OnlyRun, false)]
-    [InlineData(CompilationMode.OnlyRun, true)]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
 #if NET9_0_OR_GREATER
-    [InlineData(CompilationMode.Persistence, false)]
-    [InlineData(CompilationMode.Persistence, true)]
+    [InlineData(CompilationMode.Persistence)]
 #endif
-    public async Task TypedIntegerConstantsKeepTheirAnnotations(CompilationMode mode, bool inline)
+    public async Task TypedIntegerConstantsKeepTheirAnnotations(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync(
@@ -438,7 +435,7 @@ public sealed class Int64PrimitiveTests
             native func defaultSigned(int64 value = tdoc Int64 9007199254740993) int64 { return value; }
             native func defaultUnsigned(uint64 value = tdoc UInt64 18446744073709551615) uint64 { return value; }
             export func run() { return [signed, unsigned, small, minimum, alias, next, defaultSigned(), defaultUnsigned()]; }
-            """, mode, enableModuleConstInlining: inline);
+            """, mode);
 
         var values = Assert.IsType<ScriptArray>(TestWorkspace.Execute(domain, "run").Object);
         AssertInt64(9007199254740993L, values.GetElement(0));

@@ -51,7 +51,7 @@ namespace AuroraScript.Runtime.Types
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected internal void EnsureWritable()
         {
-            if (IsFrozen) ThrowHelper.ThrowFrozen();
+            if (IsFrozen) throw ThrowHelper.Frozen();
         }
 
         internal bool TryGetOwnDataProperty(string name, out ScriptDatum value)
@@ -130,10 +130,13 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>
         /// Freezes the object, preventing any further changes to its properties.
+        /// Packed arrays share mutable CLR storage and cannot be frozen.
         /// </summary>
         [DebuggerHidden]
         public void Frozen()
         {
+            if (this is ScriptPackedArray)
+                throw new AuroraRuntimeException("Packed arrays cannot be frozen.");
             flags |= ObjectFlags.Frozen;
         }
 
@@ -463,7 +466,8 @@ namespace AuroraScript.Runtime.Types
 
             if (hiddenClass.TryGet(key, out var meta))
             {
-                if (!force && !meta.Writable) ThrowHelper.ThrowDisableWritable();
+                if (!meta.Writable && (!force || meta.ModuleConstant))
+                    ThrowHelper.ThrowDisableWritable();
                 propertyFlags |= meta.Flags & preserve;
                 if (hiddenClass.DeclaredType is { } type && meta.Slot < type.Count)
                 {
@@ -786,13 +790,13 @@ namespace AuroraScript.Runtime.Types
                     }
                     if (targetMeta.Writable || force)
                     {
-                        target.InternalDefine(key, property, meta.Flags, force);
+                        target.InternalDefine(key, property, meta.Flags & ~PropertyFlags.ModuleConstant, force);
                         target.SetPropertyAccessors(targetMeta.Slot, descriptor.Getter, descriptor.Setter);
                     }
                 }
                 else
                 {
-                    target.InternalDefine(key, property, meta.Flags, force);
+                    target.InternalDefine(key, property, meta.Flags & ~PropertyFlags.ModuleConstant, force);
                     if (target.hiddenClass.TryGet(key, out targetMeta))
                     {
                         target.SetPropertyAccessors(targetMeta.Slot, descriptor.Getter, descriptor.Setter);

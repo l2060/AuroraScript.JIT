@@ -51,6 +51,7 @@ Rules:
 - Put exported API near the bottom after private helpers.
 - Export only values the host or other modules need.
 - Use a stable explicit name such as `MAIN` or a domain name from the user only for modules addressed by host APIs or script `global.getModule`.
+- Use module `const` for bindings that stay fixed until the module is replaced. Keep adjustable settings in typed variables such as `var Number rate = 1.5;`.
 - Keep module initialization cheap. Put work inside exported functions unless a module-level constant is enough.
 
 Imported dependencies normally remain anonymous:
@@ -405,8 +406,12 @@ export func run(items) {
 
 ## Hot Patch Friendly Code
 
-If a module may be patched:
+Use the [hot reload guide](hot-reload.md) to choose a mode and test the patch against loaded state.
 
+Check the module and its includes for `export const`, `export enum` and `export native func`. Any of these declarations makes the entire module stable. Keep such exports in a separate module and use `import` when a caller needs hot updates.
+
+- In an incremental patch, reference existing module constants, enums and native functions directly. Use a full replacement to change their definitions or reset state.
+- Dynamic properties already present on the module are available by name to the incremental patch. Read them as dynamic values unless a declaration supplies a type.
 - Keep exported function names stable.
 - Prefer small functions over large monolithic functions.
 - Keep module-level mutable state minimal and explicit.

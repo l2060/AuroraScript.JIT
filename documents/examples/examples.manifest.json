@@ -4,6 +4,14 @@
   "versionTarget": "4.0.0",
   "valid": [
     {
+      "path": "valid/hot-reload.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "arguments": [10],
+      "expected": 16,
+      "features": ["module.hot-reload", "module.export", "declaration.var"]
+    },
+    {
       "path": "valid/xml.as",
       "moduleName": "TEST",
       "entry": "run",

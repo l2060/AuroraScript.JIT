@@ -294,10 +294,10 @@ public sealed class HotReloadTests
     }
 
     [Fact]
-    public async Task IncrementalPatchCanCreateNewModuleWithNonExportedFunctionWhenConstInliningIsEnabled()
+    public async Task IncrementalPatchCanCreateNewModuleWithNonExportedFunction()
     {
         using var workspace = new TestWorkspace();
-        var engine = workspace.CreateEngine(enableHotReload: true, enableModuleConstInlining: true);
+        var engine = workspace.CreateEngine(enableHotReload: true);
         var dependency = workspace.WriteSource("l123.as", "@module(l123); export const value = 1;");
         await engine.BuildAsync(dependency);
         var domain = engine.CreateDomain();

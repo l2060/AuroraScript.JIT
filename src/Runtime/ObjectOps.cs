@@ -11,6 +11,34 @@ namespace AuroraScript.Runtime
     /// </summary>
     internal static class ObjectOps
     {
+        // Array indices truncate toward zero. A bitwise cast could turn 2^32
+        // into element zero, so check the original precision before narrowing.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int NumberIndex(double value) =>
+            value > -2147483649d && value < 2147483648d ? (int)value : InvalidIndex();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int SignedIndex(long value) => value == (int)value ? (int)value : InvalidIndex();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int UnsignedIndex(ulong value) => value <= int.MaxValue ? (int)value : InvalidIndex();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int InvalidIndex() => throw new AuroraRuntimeException("Array index is outside the Int32 range.");
+
+        private static bool TryIndex(ScriptDatum value, out int index)
+        {
+            if (value.IsDouble) index = NumberIndex(value.Number);
+            else if (value.Kind == ValueKind.UInt64) index = UnsignedIndex(value.UInt64);
+            else if (ScriptDatum.TryToInteger(in value, out var integer)) index = SignedIndex(integer);
+            else
+            {
+                index = default;
+                return false;
+            }
+            return true;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetProperty(ScriptDatum receiver, string name)
         {
@@ -94,16 +122,22 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context)
         {
-            if (receiver.Reference is IAuroraNativeIndexer indexed &&
-                ScriptDatum.TryToInteger(in index, out var numericIndex))
+            if (receiver.Reference is ScriptArray array)
             {
-                return indexed[(int)numericIndex];
+                return TryIndex(index, out var offset)
+                    ? array[offset]
+                    : array.GetPropertyDatum(context, ScriptDatum.ToString(index));
+            }
+            if (receiver.Reference is IAuroraNativeIndexer indexed &&
+                TryIndex(index, out var numericIndex))
+            {
+                return indexed[numericIndex];
             }
 
             if (receiver.Reference is ScriptPackedArray packedArray &&
-                ScriptDatum.TryToInteger(in index, out numericIndex))
+                TryIndex(index, out numericIndex))
             {
-                return packedArray.GetElementDatum((int)numericIndex);
+                return packedArray.GetElementDatum(numericIndex);
             }
 
             var instance = ScriptDatum.ToObject(receiver);
@@ -113,14 +147,14 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementNumber(ScriptDatum receiver, double index)
         {
-            if (receiver.Reference is ScriptArray array) return array[(int)index];
+            if (receiver.Reference is ScriptArray array) return array[NumberIndex(index)];
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
-                return packedArray.GetElementDatum((int)index);
+                return packedArray.GetElementDatum(NumberIndex(index));
             }
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
-                return indexed[(int)index];
+                return indexed[NumberIndex(index)];
             }
             return GetNumericProperty(receiver, index);
         }
@@ -133,10 +167,7 @@ namespace AuroraScript.Runtime
         public static ScriptDatum GetElementIndex(ScriptDatum receiver, int index)
         {
             if (receiver.Reference is ScriptArray array) return array[index];
-            if (receiver.Reference is ScriptPackedArray packedArray)
-            {
-                return packedArray.GetElementDatum(index);
-            }
+            if (ScriptPackedArray.TryRead(receiver.Reference, index, out var element)) return element;
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
                 return indexed[index];
@@ -151,15 +182,21 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum SetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context, ScriptDatum value)
         {
-            if (receiver.Reference is IAuroraNativeIndexer indexed && ScriptDatum.TryToInteger(in index, out var numericIndex))
+            if (receiver.Reference is ScriptArray array)
+            {
+                if (TryIndex(index, out var offset)) array.SetElement(offset, in value);
+                else array.SetPropertyDatum(context, ScriptDatum.ToString(index), value);
+                return value;
+            }
+            if (receiver.Reference is IAuroraNativeIndexer indexed && TryIndex(index, out var numericIndex))
             {
                 ((ScriptObject)indexed).EnsureWritable();
-                indexed[(int)numericIndex] = value;
+                indexed[numericIndex] = value;
             }
             else if (receiver.Reference is ScriptPackedArray packedArray &&
-                ScriptDatum.TryToInteger(in index, out numericIndex))
+                TryIndex(index, out numericIndex))
             {
-                packedArray.SetElementDatum((int)numericIndex, value);
+                packedArray.SetElementDatum(numericIndex, value);
             }
             else
             {
@@ -174,18 +211,18 @@ namespace AuroraScript.Runtime
             // ScriptArray checks writability itself. Host indexers still need the boundary check.
             if (receiver.Reference is ScriptArray array)
             {
-                array.SetElement((int)index, in value);
+                array.SetElement(NumberIndex(index), in value);
                 return value;
             }
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
-                packedArray.SetElementDatum((int)index, value);
+                packedArray.SetElementDatum(NumberIndex(index), value);
                 return value;
             }
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
                 ((ScriptObject)indexed).EnsureWritable();
-                indexed[(int)index] = value;
+                indexed[NumberIndex(index)] = value;
                 return value;
             }
             return SetNumericProperty(receiver, index, value);
@@ -218,7 +255,7 @@ namespace AuroraScript.Runtime
         }
 
         // Numeric property keys use Number formatting, including culture and negative zero.
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum GetNumericProperty(ScriptDatum receiver, double index)
         {
             return ScriptDatum.ToObject(receiver).GetPropertyDatum(null, index.ToString());
@@ -232,7 +269,7 @@ namespace AuroraScript.Runtime
         }
 
         // Int32 and its exact Number value have the same General format; integer formatting avoids widening.
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum GetNumericProperty(ScriptDatum receiver, int index)
         {
             return ScriptDatum.ToObject(receiver).GetPropertyDatum(null, index.ToString());
@@ -442,11 +479,11 @@ namespace AuroraScript.Runtime
         public static void DeleteElement(ScriptContext context, ScriptDatum receiver, ScriptDatum index)
         {
             var instance = ScriptDatum.ToObject(receiver);
-            if (instance is ScriptArray array && ScriptDatum.TryToInteger(in index, out var numericIndex))
+            if (instance is ScriptArray array && TryIndex(index, out var numericIndex))
             {
-                array.Remove((int)numericIndex);
+                array.Remove(numericIndex);
             }
-            else if (instance is ScriptPackedArray && ScriptDatum.TryToInteger(in index, out _))
+            else if (instance is ScriptPackedArray && TryIndex(index, out _))
             {
                 ScriptPackedArray.ThrowDeleteNotSupported();
             }

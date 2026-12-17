@@ -22,6 +22,7 @@ namespace AuroraScript.Runtime.Types
         [Export("push", DynamicAdapter = nameof(PUSH))]
         public int PushCore(ScriptDatum first, ScriptDatum second)
         {
+            EnsureWritable();
             var index = _count;
             EnsureCapacity(checked(index + 2));
             _items[index] = first;
@@ -33,6 +34,7 @@ namespace AuroraScript.Runtime.Types
         [Export("push", DynamicAdapter = nameof(PUSH))]
         public int PushCore(ScriptDatum first, ScriptDatum second, ScriptDatum third)
         {
+            EnsureWritable();
             var index = _count;
             EnsureCapacity(checked(index + 3));
             _items[index] = first;
@@ -45,6 +47,7 @@ namespace AuroraScript.Runtime.Types
         [Export("push", DynamicAdapter = nameof(PUSH))]
         public int PushCore(ScriptDatum first, ScriptDatum second, ScriptDatum third, ScriptDatum fourth)
         {
+            EnsureWritable();
             var index = _count;
             EnsureCapacity(checked(index + 4));
             _items[index] = first;
@@ -80,6 +83,7 @@ namespace AuroraScript.Runtime.Types
         [Export("reverse", DynamicAdapter = nameof(REVERSE))]
         public ScriptArray ReverseCore()
         {
+            EnsureWritable();
             Array.Reverse(_items, 0, _count);
             return this;
         }
@@ -88,6 +92,7 @@ namespace AuroraScript.Runtime.Types
         [Export("sort", DynamicAdapter = nameof(SORT))]
         public ScriptArray SortCore()
         {
+            EnsureWritable();
             Array.Sort(_items, 0, _count, CompareDatumForSort);
             return this;
         }
@@ -96,6 +101,7 @@ namespace AuroraScript.Runtime.Types
         [Export("shift", DynamicAdapter = nameof(SHIFT))]
         public ScriptDatum ShiftCore()
         {
+            EnsureWritable();
             if (_count == 0) return default;
             var result = _items[0];
             Array.Copy(_items, 1, _items, 0, --_count);
@@ -203,6 +209,7 @@ namespace AuroraScript.Runtime.Types
 
         private int UnshiftValues(Span<ScriptDatum> values)
         {
+            EnsureWritable();
             var count = values.Length;
             EnsureCapacity(_count + count);
             Array.Copy(_items, 0, _items, count, _count);

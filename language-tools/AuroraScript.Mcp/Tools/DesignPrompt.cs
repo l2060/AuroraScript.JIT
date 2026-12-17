@@ -12,7 +12,7 @@ internal sealed partial class AuroraMcpServer
             ["description"] = "Design and validate an AuroraScript module or function body with a tested example.",
             ["arguments"] = new JsonArray(
                 new JsonObject { ["name"] = "task", ["description"] = "Goal, inputs, outputs and host constraints", ["required"] = true },
-                new JsonObject { ["name"] = "pattern", ["description"] = "Optional guidance topic, ScriptDoc for C# NativeTypes, jobs for callbacks or packed for numeric buffers" })
+                new JsonObject { ["name"] = "pattern", ["description"] = "Optional guidance topic, hot-reload for patch design, ScriptDoc for C# NativeTypes, jobs for callbacks or packed for numeric buffers" })
         })
     };
 
@@ -30,8 +30,14 @@ internal sealed partial class AuroraMcpServer
         };
         var reference = topic == null ? null : _catalog.Guidance(topic);
         var host = reference?["language"]?.ToString() == "csharp";
-        var guide = host ? reference!["source"]!.ToString() : _catalog.Find("guide").ReadText();
-        var example = host || reference == null ? "" : $"""
+        var topicGuide = topic switch
+        {
+            "hot-reload" => _catalog.Find(topic).ReadText(),
+            _ when host => reference!["source"]!.ToString(),
+            _ => null
+        };
+        var guide = topicGuide ?? _catalog.Find("guide").ReadText();
+        var example = topicGuide != null || reference == null ? "" : $"""
             Example from {reference["example"]}
             {reference["rule"]} {reference["condition"]}
             ```as

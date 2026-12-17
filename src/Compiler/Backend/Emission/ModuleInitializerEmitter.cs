@@ -5,6 +5,7 @@ using AuroraScript.Compiler.Backend.Analysis;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime.Types;
+using AuroraScript.Runtime.Property;
 using System;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -61,6 +62,13 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitBody()
         {
+            if (ModulePatchRules.StableExport(_module.Declaration) is { } reason)
+            {
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
+                _session.Builder.LoadStringConstant(_il, reason);
+                _il.Emit(OpCodes.Stfld, TypedRuntimeMetadata.ModuleStableExport);
+            }
             for (var i = 0; i < _module.Declaration.Imports.Count; i++)
             {
                 var import = _module.Declaration.Imports[i];
@@ -123,7 +131,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitImportAlias(ImportDeclaration import)
         {
-            if (import.Name == null)
+            if (import.Name == null || import.ReuseAlias)
             {
                 return;
             }
@@ -136,12 +144,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _session.Builder.LoadStringConstant(_il, import.Reference.FullPath);
             _il.Emit(OpCodes.Callvirt, TypedRuntimeMetadata.ScriptGlobalGetModuleByPath);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
-            _il.Emit(OpCodes.Ldc_I4_0);
-            _il.Emit(OpCodes.Ldc_I4_0);
-            _il.Emit(_session.ForceModuleDefinitions ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-            _il.Emit(
-                OpCodes.Callvirt,
-                TypedRuntimeMetadata.ScriptModuleDefineInternal);
+            EmitDefineConstant(false, PropertyFlags.ImportAlias);
         }
 
         private void EmitInclude(ImportDeclaration import)
@@ -198,44 +201,33 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitVariableDeclaration(VariableDeclaration variable)
         {
-            if (variable.Name != null)
-            {
-                EmitDefineDatum(
-                    variable,
-                    variable.Name.Value,
-                    exported: variable.Access == MemberAccess.Export,
-                    writable: !variable.IsConst);
-                return;
-            }
-
-            throw new NotSupportedException("Module destructuring declaration");
-        }
-
-        private void EmitDefineDatum(
-            VariableDeclaration declaration,
-            string name,
-            bool exported,
-            bool writable)
-        {
+            if (variable.Name == null) throw new NotSupportedException("Module destructuring declaration");
+            var name = variable.Name.Value;
+            var exported = variable.Access == MemberAccess.Export;
             _il.Emit(OpCodes.Ldarg_0);
             _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
             _session.Builder.LoadStringConstant(_il, name);
-            if (_module.TryGetSymbol(name, out var symbolId) &&
-                ReferenceEquals(_session.CompileSession.Symbols[symbolId].Declaration, declaration) &&
-                _module.TryGetInlineConstantInfo(symbolId, out var constant))
+            _module.TryGetSymbol(name, out var symbolId);
+            var folded = _module.TryGetInlineConstantInfo(symbolId, out var constant);
+            if (folded)
             {
                 EmitLiteral(ModuleConstInliningAnalyzer.CreateLiteralExpression(constant, SourceSpan.None));
             }
             else
             {
-                _typed.EmitInitializerVariable(declaration);
+                _typed.EmitInitializerVariable(variable);
             }
-            _il.Emit(writable ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            if (variable.IsConst)
+            {
+                EmitDefineConstant(exported, folded ? PropertyFlags.FoldedConstant : PropertyFlags.RuntimeConstant);
+                return;
+            }
+            _il.Emit(OpCodes.Ldc_I4_1);
             _il.Emit(OpCodes.Ldc_I4_0);
             _il.Emit(_session.ForceModuleDefinitions ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
             _il.Emit(OpCodes.Callvirt, GetModuleDefineMethod(exported));
-            if (writable && declaration.DeclaredType != null)
-                _typed.EmitModuleContract(name, declaration.DeclaredType);
+            if (variable.DeclaredType != null)
+                _typed.EmitModuleContract(name, variable.DeclaredType);
         }
 
         private void EmitEnum(EnumDeclaration enumDeclaration)
@@ -262,18 +254,21 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Callvirt, TypedRuntimeMetadata.ScriptObjectDefineDatum);
             }
 
+            _il.Emit(OpCodes.Ldloc, enumLocal);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.FreezeObject);
             _il.Emit(OpCodes.Ldarg_0);
             _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
             _session.Builder.LoadStringConstant(_il, enumDeclaration.Identifier.Value);
             _il.Emit(OpCodes.Ldloc, enumLocal);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromObject);
-            _il.Emit(OpCodes.Ldc_I4_0);
-            _il.Emit(OpCodes.Ldc_I4_0);
-            _il.Emit(_session.ForceModuleDefinitions ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-            _il.Emit(
-                OpCodes.Callvirt,
-                GetModuleDefineMethod(
-                    enumDeclaration.Access == MemberAccess.Export));
+            EmitDefineConstant(enumDeclaration.Access == MemberAccess.Export, PropertyFlags.ModuleEnum);
+        }
+
+        private void EmitDefineConstant(bool exported, PropertyFlags kind)
+        {
+            _il.Emit(exported ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            _il.Emit(OpCodes.Ldc_I4, (int)kind);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.ScriptModuleDefineConstant);
         }
 
         private static MethodInfo GetModuleDefineMethod(bool exported)

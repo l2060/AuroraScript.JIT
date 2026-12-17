@@ -32,12 +32,43 @@ namespace AuroraScript.Runtime
         protected internal override ScriptDatum GetPropertyDatum(ScriptContext context, string name) =>
             CanRead(context, name) ? base.GetPropertyDatum(context, name) : ScriptDatum.Null;
 
-        // Property writes through an import, a computed key or a host do not
-        // have the compiler's lexical binding. Only typed modules need this map.
-        private Dictionary<string, (CheckedType Type, ScriptFunctionDelegate1 Check)> _contracts;
+        // Recorded from declarations when the module is built. Runtime property changes
+        // must never change which modules can be patched.
+        internal string StableExport = null;
 
-        internal void SetBindingContract(string name, CheckedType type, ScriptFunctionDelegate1 check) =>
-            (_contracts ??= new())[name] = (type, check);
+        private Dictionary<string, (string DeclaredType, CheckedType Type, ScriptFunctionDelegate1 Check)> _contracts;
+
+        internal string GetDeclaredType(string name) =>
+            _contracts != null && _contracts.TryGetValue(name, out var contract) ? contract.DeclaredType : null;
+
+        internal bool TryGetConstant(string name, PropertyFlags kind, bool requireExport, out ScriptDatum value)
+        {
+            value = default;
+            return hiddenClass.TryGet(name, out var meta) && (meta.Flags & kind) != 0 &&
+                (!requireExport || meta.ModuleExport) && TryGetOwnDataProperty(name, out value);
+        }
+
+        internal void SetBindingContract(string name, string declaredType, CheckedType type, ScriptFunctionDelegate1 check) =>
+            (_contracts ??= new())[name] = (declaredType, type, check);
+
+        internal void DefineConstant(string name, ScriptDatum value, bool exported, PropertyFlags kind)
+        {
+            var flags = kind | (exported ? PropertyFlags.Enumerable | PropertyFlags.ModuleExport : 0);
+            InternalDefine(name, value, flags, force: false);
+        }
+
+        internal void PrepareReplacement()
+        {
+            ClearProperties();
+            _contracts?.Clear();
+        }
+
+        /// <inheritdoc />
+        protected internal override bool DeletePropertyValue(ScriptContext ctx, string key)
+        {
+            if (_contracts?.ContainsKey(key) == true) ThrowHelper.ThrowDisableWritable();
+            return base.DeletePropertyValue(ctx, key);
+        }
 
         /// <inheritdoc />
         protected internal override void SetPropertyDatum(ScriptContext context, string name, ScriptDatum value)
@@ -112,18 +143,6 @@ namespace AuroraScript.Runtime
                 meta.NativeFunction;
         }
 
-        [EditorBrowsable(EditorBrowsableState.Never)]
-        internal string[] GetOwnMemberNames()
-        {
-            var properties = OwnProperties;
-            var names = new string[properties.Length];
-            for (var i = 0; i < properties.Length; i++)
-            {
-                names[i] = properties[i].Name;
-            }
-            return names;
-        }
-
         private void DefineMember(
             string name,
             ScriptDatum value,
@@ -138,7 +157,6 @@ namespace AuroraScript.Runtime
                     : 0)
                 | (nativeFunction ? PropertyFlags.NativeFunction : 0);
             InternalDefine(name, value, propertyFlags, force);
-            _contracts?.Remove(name);
         }
 
         /// <summary>

@@ -1321,7 +1321,7 @@
           "returns": "null",
           "notes": {
             "en": [
-              "Freezes an object to prevent mutation."
+              "Freezes an object or an ordinary Array. Packed arrays share writable CLR storage and reject freezing."
             ],
             "zh-CN": [
               "冻结对象以防止修改。"
@@ -3107,13 +3107,13 @@
           "returns": "null",
           "notes": {
             "en": [
-              "Replaces a module using the supplied script source.",
+              "Recompiles a dynamic module and resets its state. This permits changing non-exported constants, enums and native functions.",
               "Passing only script patches the current module.",
               "Relative modulePath values resolve from the current module Source.FullPath directory.",
               "The resolved full path selects the target; @module name does not. A patch cannot rename a loaded module, while omitting @module preserves its existing explicit name. A new path creates a new named or anonymous module."
             ],
             "zh-CN": [
-              "使用提供的脚本源码替换模块。",
+              "重新编译动态模块并重置状态，可以更改未导出的模块级常量、枚举和 Native 函数。",
               "只传 script 时会修补当前模块。",
               "相对 modulePath 会从当前模块 Source.FullPath 所在目录解析。",
               "解析后的完整路径用于选择目标，@module 名称不参与定位。补丁不能重命名已加载模块；省略 @module 时会保留已有显式名称。新路径会创建新的命名或匿名模块。"
@@ -3135,13 +3135,13 @@
           "returns": "null",
           "notes": {
             "en": [
-              "Applies an incremental module hot patch.",
+              "Updates a dynamic module. Reference existing module constants, enums and native functions by name without redeclaring them. Existing dynamic properties retain dynamic behavior.",
               "Passing only script patches the current module.",
               "Relative modulePath values resolve from the current module Source.FullPath directory.",
               "The resolved full path selects the target; @module name does not. A patch cannot rename a loaded module, while omitting @module preserves its existing explicit name. A new path creates a new named or anonymous module."
             ],
             "zh-CN": [
-              "应用增量模块热更新。",
+              "增量更新动态模块。已有模块级常量、枚举和 Native 函数直接按名称引用，不能重复声明。运行时已有的动态属性可直接引用并保留动态语义。",
               "只传 script 时会修补当前模块。",
               "相对 modulePath 会从当前模块 Source.FullPath 所在目录解析。",
               "解析后的完整路径用于选择目标，@module 名称不参与定位。补丁不能重命名已加载模块；省略 @module 时会保留已有显式名称。新路径会创建新的命名或匿名模块。"
@@ -3151,10 +3151,10 @@
       },
       "notes": {
         "en": [
-          "Runtime hot patch API for replacing or incrementally updating modules."
+          "Modules containing export const, export enum or export native func reject both patch modes. Patches cannot introduce these declarations. Includes bring in exports. Imports reuse loaded stable modules."
         ],
         "zh-CN": [
-          "运行时热更新 API，用于替换或增量更新模块。"
+          "包含 export const、export enum 或 export native func 的模块禁止增量和全量补丁。补丁不能引入这些声明。include 引入的导出参与判定，import 复用已加载的稳定模块。"
         ]
       }
     },

@@ -8,6 +8,8 @@ using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Compiler.GlobalDeclarations;
 using AuroraScript.Core;
 using AuroraScript.Tokens;
+using AuroraScript.Runtime;
+using AuroraScript.Runtime.Property;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -121,7 +123,8 @@ namespace AuroraScript.Compiler.Backend
         public CompileSession CreateHotPatchPlans(
             ModuleDeclaration mainModule,
             ModuleDeclaration[] dependencies,
-            IReadOnlyCollection<string> existingMainModuleSymbols,
+            ScriptGlobal global,
+            HotPatchType patchType,
             out ModulePlan mainModulePlan,
             CancellationToken cancellationToken = default)
         {
@@ -140,10 +143,16 @@ namespace AuroraScript.Compiler.Backend
                 var modulePlan = new ModulePlan(session, new ModuleId(i), modules[i]);
                 plans[i] = modulePlan;
                 PredefineModule(session, modulePlan, _globalDeclarations);
+                if (global.TryGetModuleByPath(modulePlan.Source.FullPath, out var existing))
+                {
+                    modulePlan.LoadedModule = existing;
+                    ModulePatchRules.Validate(modulePlan, existing, patchType);
+                    if ((patchType & HotPatchType.Replace) == 0)
+                        AddExistingModuleSymbols(session, modulePlan, existing);
+                }
             }
 
             mainModulePlan = plans[^1];
-            AddExistingModuleSymbols(session, mainModulePlan, existingMainModuleSymbols);
             session.SetModules(plans);
             AnalyzeModuleConstants(session, plans, cancellationToken);
 
@@ -157,11 +166,6 @@ namespace AuroraScript.Compiler.Backend
             ModulePlan[] plans,
             CancellationToken cancellationToken)
         {
-            if (!session.Options.Optimization.EnableModuleConstInlining)
-            {
-                return;
-            }
-
             for (var i = 0; i < plans.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -386,30 +390,22 @@ namespace AuroraScript.Compiler.Backend
         private static void AddExistingModuleSymbols(
             CompileSession session,
             ModulePlan modulePlan,
-            IReadOnlyCollection<string> existingSymbols)
+            ScriptModule existing)
         {
-            if (existingSymbols == null || existingSymbols.Count == 0)
+            foreach (var property in existing.OwnProperties)
             {
-                return;
-            }
+                var name = property.Name;
+                if (string.IsNullOrEmpty(name) || modulePlan.TryGetSymbol(name, out _)) continue;
 
-            var moduleScope = modulePlan.ModuleScope;
-            foreach (var name in existingSymbols)
-            {
-                if (string.IsNullOrEmpty(name) ||
-                    modulePlan.TryGetSymbol(name, out _))
-                {
-                    continue;
-                }
-
-                AddModuleSymbol(
-                    session,
-                    modulePlan,
-                    moduleScope,
-                    name,
-                    BackendSymbolKind.ModuleProperty,
-                    BackendSymbolFlags.ModuleVisible,
-                    modulePlan.Declaration);
+                var flags = BackendSymbolFlags.ModuleVisible;
+                // Dynamic properties are visible by name but their current values carry no type proof.
+                if (property.Meta.ModuleConstant || property.Meta.NativeFunction) flags |= BackendSymbolFlags.Const;
+                if (property.Meta.ModuleExport) flags |= BackendSymbolFlags.Exported;
+                AddModuleSymbol(session, modulePlan, modulePlan.ModuleScope, name,
+                    BackendSymbolKind.ModuleProperty, flags, modulePlan.Declaration);
+                if ((property.Meta.Flags & PropertyFlags.FoldedConstant) != 0 && modulePlan.TryGetSymbol(name, out var id) &&
+                    existing.TryGetOwnDataProperty(name, out var value))
+                    modulePlan.SetInlineConstant(id, value);
             }
         }
 

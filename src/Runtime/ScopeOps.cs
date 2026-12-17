@@ -40,6 +40,12 @@ namespace AuroraScript.Runtime
             return value;
         }
 
+        public static ScriptDatum SetExistingModule(ScriptContext context, string name, ScriptDatum value)
+        {
+            context.Module.SetPropertyDatum(context, name, value);
+            return value;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetGlobal(ScriptContext context, string name) =>
             context.Global.GetPropertyDatum(context, name);

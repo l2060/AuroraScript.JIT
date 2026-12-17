@@ -17,6 +17,13 @@
     "document": "language",
     "example": "valid/compatible-types.as"
   },
+  "hot-reload": {
+    "rule": "Check the target and its includes for export const, export enum or export native func. Any one makes the whole module stable. Use import for stable dependencies. Patches cannot add stable exports.",
+    "condition": "For a dynamic module, send only changes in an incremental patch. Use existing module constants, enums, native functions and dynamic properties by name. Replace the complete module to change non-exported module constants, enums or native functions and reset state. Keep typed variable contracts and script layouts.",
+    "document": "hot-reload",
+    "example": "valid/hot-reload.as",
+    "verification": "Run the initial example in MCP. Read aurora_get_document(id=hot-reload) for both patch sources. Test the sequence in one host domain with HotReload enabled. TEST.run(10) returns 16, 22, then 26."
+  },
   "module-variable": {
     "rule": "Declare a stable mutable binding once, such as var Number rate = 1.5.",
     "condition": "Ensure the initializer and every writer including the host satisfy the contract.",

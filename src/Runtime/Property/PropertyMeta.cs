@@ -22,6 +22,7 @@ namespace AuroraScript.Runtime.Property
         public bool Enumerable => (Flags & PropertyFlags.Enumerable) == PropertyFlags.Enumerable;
         public bool Configurable => (Flags & PropertyFlags.Configurable) == PropertyFlags.Configurable;
         public bool ModuleExport => (Flags & PropertyFlags.ModuleExport) != 0;
+        public bool ModuleConstant => (Flags & PropertyFlags.ModuleConstant) != 0;
         public bool NativeFunction => (Flags & PropertyFlags.NativeFunction) != 0;
 
     }

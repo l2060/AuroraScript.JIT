@@ -115,7 +115,7 @@ public sealed class NativeEntryContractTests
             }
             """);
         var path = Path.Combine(workspace.Root, "result.dll");
-        var engine = workspace.CreateEngine(mode, assemblyOut: path, enableModuleConstInlining: true);
+        var engine = workspace.CreateEngine(mode, assemblyOut: path);
         await engine.BuildAsync(["main.as"]);
         using var domain = engine.CreateDomain();
         ScriptAssert.Equal(new object[] { new object[] { 23, 37 }, 22 }, TestWorkspace.Execute(domain, "run"));

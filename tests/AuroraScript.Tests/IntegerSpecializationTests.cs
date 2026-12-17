@@ -665,8 +665,7 @@ public sealed class IntegerSpecializationTests
                 return values[0];
             }
             """,
-            CompilationMode.Persistence,
-            enableModuleConstInlining: true);
+            CompilationMode.Persistence);
 
         using var stream = File.OpenRead(Path.Combine(workspace.Root, "test-output.dll"));
         using var peReader = new PEReader(stream);

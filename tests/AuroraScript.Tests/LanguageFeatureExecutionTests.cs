@@ -44,7 +44,7 @@ public sealed class LanguageFeatureExecutionTests
                 return [value, constant.Mode.Four, constant.Mode.Five];
             }
             """);
-        var engine = workspace.CreateEngine(enableModuleConstInlining: true);
+        var engine = workspace.CreateEngine();
 
         await engine.BuildAsync(["main.as"]);
         var domain = engine.CreateDomain();
@@ -112,10 +112,10 @@ public sealed class LanguageFeatureExecutionTests
     }
 
     [Fact]
-    public async Task ModuleConstInliningPreservesRuntimeResultsWhenEnabled()
+    public async Task ModuleConstantFoldingPreservesRuntimeResults()
     {
         using var workspace = new TestWorkspace();
-        var engine = workspace.CreateEngine(enableModuleConstInlining: true);
+        var engine = workspace.CreateEngine();
         await engine.BuildAsync(workspace.MemorySource(
             "main.as",
             """

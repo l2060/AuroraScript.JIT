@@ -33,36 +33,57 @@ namespace AuroraScript.Runtime.Types
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal ScriptDatum GetElementDatum(int index)
         {
-            // Dynamic element access has already established that the receiver is a
-            // packed array. Dispatch once here so a read does not pay two abstract
-            // calls (Length and GetElementDatumUnchecked) on every iteration.
-            switch (this)
+            TryRead(this, index, out var value);
+            return value;
+        }
+
+        // Check the sealed wrapper types directly. An integer-indexed read
+        // needs no separate base-class test before this dispatch.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryRead(object receiver, int index, out ScriptDatum value)
+        {
+            switch (receiver)
             {
                 case ScriptInt32Array int32:
-                    return ScriptDatum.FromNumber(ElementAt(int32._items, index));
+                    value = int32.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptInt8Array int8:
-                    return ScriptDatum.FromNumber(ElementAt(int8._items, index));
+                    value = int8.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptFloat32Array float32:
-                    return ScriptDatum.FromNumber(ElementAt(float32._items, index));
+                    value = float32.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptFloat64Array float64:
-                    return ScriptDatum.FromNumber(ElementAt(float64._items, index));
+                    value = float64.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptBooleanArray boolean:
-                    return ScriptDatum.FromBoolean(ElementAt(boolean._items, index));
+                    value = boolean.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptUInt8Array uint8:
-                    return ScriptDatum.FromNumber(ElementAt(uint8._items, index));
+                    value = uint8.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptInt16Array int16:
-                    return ScriptDatum.FromNumber(ElementAt(int16._items, index));
+                    value = int16.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptUInt16Array uint16:
-                    return ScriptDatum.FromNumber(ElementAt(uint16._items, index));
+                    value = uint16.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptUInt32Array uint32:
-                    return ScriptDatum.FromNumber(ElementAt(uint32._items, index));
+                    value = uint32.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptInt64Array int64:
-                    return ScriptDatum.FromInt64(ElementAt(int64._items, index));
+                    value = int64.GetElementDatumUnchecked(index);
+                    return true;
                 case ScriptUInt64Array uint64:
-                    return ScriptDatum.FromUInt64(ElementAt(uint64._items, index));
+                    value = uint64.GetElementDatumUnchecked(index);
+                    return true;
+                case ScriptPackedArray packed:
+                    if ((uint)index >= (uint)packed.Length) throw IndexOutOfRange(index, packed.Length);
+                    value = packed.GetElementDatumUnchecked(index);
+                    return true;
                 default:
-                    if ((uint)index >= (uint)Length) ThrowIndexOutOfRange(index, Length);
-                    return GetElementDatumUnchecked(index);
+                    value = default;
+                    return false;
             }
         }
 
@@ -85,17 +106,10 @@ namespace AuroraScript.Runtime.Types
                 case ScriptInt64Array a: a.StoreElement(index, value); return;
                 case ScriptUInt64Array a: a.StoreElement(index, value); return;
                 default:
-                    if ((uint)index >= (uint)Length) ThrowIndexOutOfRange(index, Length);
+                    if ((uint)index >= (uint)Length) throw IndexOutOfRange(index, Length);
                     StoreElement(index, value);
                     return;
             }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private protected static ref T ElementAt<T>(T[] items, int index)
-        {
-            if ((uint)index >= (uint)items.Length) ThrowIndexOutOfRange(index, items.Length);
-            return ref items[index];
         }
 
         /// <summary>
@@ -130,9 +144,9 @@ namespace AuroraScript.Runtime.Types
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void ThrowIndexOutOfRange(int index, int length)
+        private static AuroraRuntimeException IndexOutOfRange(int index, int length)
         {
-            throw new AuroraRuntimeException(
+            return new AuroraRuntimeException(
                 "Packed-array index " + index + " is outside the valid range [0, " + length + ").");
         }
 
@@ -260,11 +274,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, int value) => _items[index] = value;
+        public void SetElement(int index, int value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value));
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value));
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
@@ -299,11 +316,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, sbyte value) => _items[index] = value;
+        public void SetElement(int index, sbyte value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((sbyte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((sbyte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((sbyte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
@@ -338,11 +358,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, float value) => _items[index] = value;
+        public void SetElement(int index, float value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = (float)ValueOps.ToArithmeticNumber(value);
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = (float)ValueOps.ToArithmeticNumber(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, (float)ValueOps.ToArithmeticNumber(value));
 
@@ -377,11 +400,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, double value) => _items[index] = value;
+        public void SetElement(int index, double value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = ValueOps.ToArithmeticNumber(value);
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = ValueOps.ToArithmeticNumber(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, ValueOps.ToArithmeticNumber(value));
 
@@ -416,11 +442,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, bool value) => _items[index] = value;
+        public void SetElement(int index, bool value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromBoolean(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = ValueOps.ToBoolean(value);
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = ValueOps.ToBoolean(value);
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, ValueOps.ToBoolean(value));
 
@@ -449,11 +478,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, byte value) => _items[index] = value;
+        public void SetElement(int index, byte value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((byte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((byte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((byte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
@@ -482,11 +514,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, short value) => _items[index] = value;
+        public void SetElement(int index, short value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((short)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((short)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((short)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
@@ -515,11 +550,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, ushort value) => _items[index] = value;
+        public void SetElement(int index, ushort value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((ushort)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((ushort)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((ushort)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
@@ -548,11 +586,14 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, uint value) => _items[index] = value;
+        public void SetElement(int index, uint value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = unchecked((uint)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
+        internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((uint)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, unchecked((uint)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value))));
 
@@ -581,11 +622,18 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, long value) => _items[index] = value;
+        public void SetElement(int index, long value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt64(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = TypeCheckOps.CheckInt64Value(value);
+        internal override void StoreElement(int index, ScriptDatum value)
+        {
+            ref var element = ref _items[index];
+            element = TypeCheckOps.CheckInt64Value(value);
+        }
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, TypeCheckOps.CheckInt64Value(value));
 
@@ -614,11 +662,18 @@ namespace AuroraScript.Runtime.Types
 
         /// <summary>Sets an element without dynamic value conversion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SetElement(int index, ulong value) => _items[index] = value;
+        public void SetElement(int index, ulong value)
+        {
+            _items[index] = value;
+        }
 
         internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromUInt64(_items[index]);
 
-        internal override void StoreElement(int index, ScriptDatum value) => ElementAt(_items, index) = TypeCheckOps.CheckUInt64Value(value);
+        internal override void StoreElement(int index, ScriptDatum value)
+        {
+            ref var element = ref _items[index];
+            element = TypeCheckOps.CheckUInt64Value(value);
+        }
 
         internal override void FillDatum(ScriptDatum value) => Array.Fill(_items, TypeCheckOps.CheckUInt64Value(value));
 

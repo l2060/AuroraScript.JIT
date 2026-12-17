@@ -227,8 +227,20 @@ public sealed class LexerTests
         Assert.True(template.Range.EndColumn > 1);
     }
 
+    [Theory]
+    [InlineData(" ", "\r\n")]
+    [InlineData("\t", "\n")]
+    public void StringBlockConsumesOnlyOneSeparator(string separator, string newline)
+    {
+        using var lexer = CreateLexer("|>" + separator + "first" + newline + "\t|>" + separator + "\treturn \"origin\";" + newline + ";");
+
+        var block = Assert.IsType<StringToken>(lexer.Next());
+        Assert.Equal("first" + Environment.NewLine + "\treturn \"origin\";" + Environment.NewLine, block.Value);
+        Assert.Equal(";", lexer.Next().Value);
+    }
+
     [Fact]
-    public void StringBlockRequiresSpaceAfterPrefix()
+    public void StringBlockAcceptsSpaceAfterPrefix()
     {
         using var lexer = CreateLexer("|> line\n|> next\n;");
 

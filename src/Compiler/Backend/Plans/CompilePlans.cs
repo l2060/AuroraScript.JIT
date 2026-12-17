@@ -279,12 +279,10 @@ namespace AuroraScript.Compiler.Backend.Plans
 
         private Dictionary<SymbolId, ModulePlan> _importedModules;
         public SymbolTable Symbols { get; }
-        public bool InlineModuleConstants { get; }
 
         public ModulePlan(CompileSession session, ModuleId id, ModuleDeclaration declaration)
         {
             Symbols = session.Symbols;
-            InlineModuleConstants = session.Options.Optimization.EnableModuleConstInlining;
             Id = id;
             Declaration = declaration ?? throw new ArgumentNullException(nameof(declaration));
             _functions = new List<FunctionPlan>(Math.Max(4, declaration.Functions.Count));
@@ -311,6 +309,7 @@ namespace AuroraScript.Compiler.Backend.Plans
 
         public ModuleId Id { get; }
         public ModuleDeclaration Declaration { get; }
+        internal ScriptModule LoadedModule { get; set; }
         public string Name { get; }
         public ScriptSourceReference Source { get; }
         public int PathHash { get; }

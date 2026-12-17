@@ -58,8 +58,7 @@ public sealed class CompilerBackendPlanTests
     [InlineData("const", "const", true)]
     public void ModuleArrayChecksRefineTheAliasButNotItsElements(string moduleKind, string localKind, bool check)
     {
-        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic)
-            .WithOptimization(o => o.ModuleConstInlining = true);
+        var options = EngineOptions.Default.WithCompiler(c => c.Mode = CompilationMode.Dynamic);
         var module = Parse($$"""
             @module(TEST);
             {{moduleKind}} _testCases = [];
@@ -805,8 +804,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var module = Parse(
             """
             @module(TEST);
@@ -835,8 +833,7 @@ public sealed class CompilerBackendPlanTests
     {
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = true)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = true);
 
         var capabilities = CompilationModeCapabilities.FromOptions(options);
 
@@ -1214,8 +1211,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1246,8 +1242,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([first, second]);
@@ -1537,7 +1532,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningIsDisabledByDefault()
+    public void ModuleConstantsAreInlinedByDefault()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1561,14 +1556,13 @@ public sealed class CompilerBackendPlanTests
         var run = Assert.Single(modulePlan.Functions, function => function.Name == "run");
         var binding = TypedFunctionBuilder.Build(modulePlan, run).GetName(name);
 
-        Assert.False(modulePlan.HasInlineConstants);
-        Assert.Equal("a5", binding.Name);
-        Assert.True(binding.ModuleSymbol.IsValid);
-        Assert.False(binding.HasConstant);
+        Assert.True(modulePlan.HasInlineConstants);
+        Assert.True(binding.HasConstant);
+        Assert.Equal(5, binding.Constant.Number);
     }
 
     [Fact]
-    public void ModuleConstInliningFoldsChainedConstantsWhenEnabled()
+    public void ModuleEvaluatorFoldsChainedConstants()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1582,8 +1576,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = true)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithRuntime(runtime => runtime.HotReload = true);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1603,7 +1596,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningPreservesNumericLiteralStorageHints()
+    public void ModuleConstantFoldingPreservesNumericLiteralStorageHints()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1617,8 +1610,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1634,7 +1626,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningFoldsPrimitiveAndMixedStringConstants()
+    public void ModuleEvaluatorFoldsPrimitiveAndMixedStringConstants()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1652,8 +1644,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
         var expectedNum = 3.141592678987654321d;
 
@@ -1680,7 +1671,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public async Task ModuleConstInliningEmitsFoldedValuesInModuleInitializer()
+    public async Task ModuleConstantFoldingEmitsFoldedValuesInModuleInitializer()
     {
         using var workspace = new TestWorkspace();
 #if NET9_0_OR_GREATER
@@ -1698,7 +1689,7 @@ public sealed class CompilerBackendPlanTests
             export const TAG = BASE + '_' + 1;
             export const TEMPLATE = STR + BASE + '_' + TAG;
             export func values() { return [COMPLEX, TAG, TEMPLATE, BOOL]; }
-            """, mode, enableModuleConstInlining: true);
+            """, mode);
         using (domain)
             ScriptAssert.Equal(new object[] { 10 * 3.141592678987654321d + 5,
                 "10_1", "this is string10_10_1", true }, TestWorkspace.Execute(domain, "values"));
@@ -1712,7 +1703,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningDoesNotFoldRuntimeCallConstants()
+    public void ModuleConstantFoldingDoesNotFoldRuntimeCallConstants()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1726,8 +1717,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1745,7 +1735,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningDoesNotFoldForwardReferences()
+    public void ModuleConstantFoldingDoesNotFoldForwardReferences()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1758,8 +1748,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1779,7 +1768,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningRejectsConstMutationTargets()
+    public void ModuleConstantFoldingRejectsConstMutationTargets()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1795,8 +1784,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var error = Assert.Throws<AuroraCompilationException>(() => backend.CreateModulePlans([module]));
@@ -1805,7 +1793,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningKeepsMutableMutationTargetsAsNames()
+    public void ModuleConstantFoldingKeepsMutableMutationTargetsAsNames()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1822,8 +1810,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1848,7 +1835,7 @@ public sealed class CompilerBackendPlanTests
     }
 
     [Fact]
-    public void ModuleConstInliningDoesNotFoldDotPropertyNamesButKeepsElementIndexes()
+    public void ModuleConstantFoldingDoesNotFoldDotPropertyNamesButKeepsElementIndexes()
     {
         var root = Path.GetTempPath();
         var module = Parse(
@@ -1862,8 +1849,7 @@ public sealed class CompilerBackendPlanTests
             root);
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
-            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = true);
+            .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -1899,8 +1885,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -2196,8 +2181,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2480,8 +2464,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2516,8 +2499,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2737,8 +2719,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2790,8 +2771,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2836,8 +2816,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2879,8 +2858,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2913,8 +2891,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2954,8 +2931,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -2987,8 +2963,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3018,8 +2993,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3060,8 +3034,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3105,8 +3078,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3155,8 +3127,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3202,8 +3173,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
         var receiver = new ScriptObject();
@@ -3234,8 +3204,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3265,8 +3234,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
         var receiver = new ScriptObject();
@@ -3299,8 +3267,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3333,8 +3300,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3365,8 +3331,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3398,8 +3363,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3430,8 +3394,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3460,8 +3423,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3491,8 +3453,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3523,8 +3484,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3554,8 +3514,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3587,8 +3546,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3620,8 +3578,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3659,8 +3616,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3695,8 +3651,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3732,8 +3687,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3763,8 +3717,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3825,7 +3778,9 @@ public sealed class CompilerBackendPlanTests
             .WithRuntime(runtime => runtime.HotReload = true);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
-        var session = backend.CreateHotPatchPlans(patch, [], ["oldValue"], out var mainModule);
+        var global = new ScriptGlobal(new AuroraEngine(options));
+        global.EnsureModule("TEST", patch.Source).Define("oldValue", ScriptDatum.FromNumber(1));
+        var session = backend.CreateHotPatchPlans(patch, [], global, HotPatchType.Incremental, out var mainModule);
         var version = Assert.Single(mainModule.Functions, function => function.Name == "version");
         var binary = Assert.IsType<BinaryExpression>(GetSingleReturnExpression(mainModule, "version"));
         var oldValue = Assert.IsType<NameExpression>(binary.Left);
@@ -3852,8 +3807,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var builder = new DynamicBuilder(options);
         var backend = new BackendCompiler(builder, options);
 
@@ -3909,8 +3863,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -3935,8 +3888,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -3961,8 +3913,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -3986,8 +3937,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);
@@ -4014,8 +3964,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default
             .WithCompiler(compiler => compiler.SourceResolver = AuroraScript.Core.ScriptSources.FileSystem(root))
             .WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic)
-            .WithRuntime(runtime => runtime.HotReload = false)
-            .WithOptimization(optimization => optimization.ModuleConstInlining = false);
+            .WithRuntime(runtime => runtime.HotReload = false);
         var backend = new BackendCompiler(new DynamicBuilder(options), options);
 
         var session = backend.CreateModulePlans([module]);

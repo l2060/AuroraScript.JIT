@@ -490,12 +490,12 @@
     "strings": {
       "patterns": [
         {
-          "begin": "^([ \\t]*)(\\|>)( )",
+          "begin": "^([ \\t]*)(\\|>)([ \\t])",
           "beginCaptures": {
             "2": { "name": "keyword.operator.block-string.aurora" },
             "3": { "name": "punctuation.whitespace.string.block.aurora" }
           },
-          "end": "^(?![ \\t]*\\|> )",
+          "end": "^(?![ \\t]*\\|>[ \\t])",
           "patterns": [
             {
               "match": "^[ \\t]*(\\|>)",
@@ -505,7 +505,7 @@
             },
             {
               "name": "string.quoted.block.aurora",
-              "match": "(?<=\\|> ).*$"
+              "match": "(?<=\\|>[ \\t]).*$"
             }
           ]
         },

@@ -4,6 +4,8 @@ using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Compiler.Backend.Traversal;
 using AuroraScript.Tokens;
+using AuroraScript.Runtime;
+using AuroraScript.Compiler.Backend.Analysis;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -24,6 +26,10 @@ namespace AuroraScript.Compiler.Backend.Code
         internal sealed class FunctionLocalDefinitions
         {
             private readonly FunctionBinding _binding;
+            private bool[] _read;
+            private int _foldedCharacters;
+            internal Dictionary<Expression, ScriptDatum> Constants { get; private set; }
+            internal HashSet<AstNode> UnusedStores { get; private set; }
             private enum Capture : byte { None, Pending, Initialized, Unstable }
             private readonly Capture[] _captured;
             private bool[] _writtenUpvalues;
@@ -53,7 +59,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 Definitions = new List<LocalDefinition>[slots.Length];
                 Candidates = new bool[slots.Length];
                 WrittenLocals = new LocalWriteKind[slots.Length];
-                if (slots.Length == 0 && binding.Function.UpvalueSlots.Length == 0) return;
+
                 if (binding.Function.CapturedLocalSlots.Length != 0)
                 {
                     _captured = new Capture[slots.Length];
@@ -71,7 +77,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     Definitions[i] = new(1);
                     if (slot.Declaration is VariableDeclaration { Initializer: null })
                         (UnobservedInitialNulls ??= new bool[slots.Length])[i] = true;
-                    if (slot.Declaration is VariableDeclaration { Initializer: MapExpression map } &&
+                    if (!binding.Function.IsModuleInitializer && slot.Declaration is VariableDeclaration { DeclaredType: null, Initializer: MapExpression { ConstructedType: null } map } &&
                         IndexFields(map) is { } fields)
                         (_fields ??= new())[i] = fields;
                 }
@@ -81,6 +87,52 @@ namespace AuroraScript.Compiler.Backend.Code
                         VisitOptional(parameter.Initializer);
                 Visit(binding.Function.Declaration?.Body);
                 _assigned = _spare = null;
+                if (binding.Function.IsModuleInitializer) return;
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    if (!Candidates[i] || _read?[i] == true || WrittenLocals[i] == LocalWriteKind.Other ||
+                        slots[i].Declaration is not VariableDeclaration { DeclaredType: null, Parent: BlockStatement }) continue;
+                    foreach (var definition in Definitions[i])
+                    {
+                        if (definition.Write is not (VariableDeclaration or AssignmentExpression { Parent: ExpressionStatement })) continue;
+                        if (definition.Value == null || TryPrimitive(definition.Value, out _))
+                            (UnusedStores ??= new()).Add(definition.Write);
+                    }
+                }
+                _read = null;
+            }
+
+            private bool TryPrimitive(Expression expression, out ScriptDatum value)
+            {
+                value = default;
+                expression = UnwrapGroups(expression);
+                return expression is LiteralExpression literal
+                    ? literal.TryEvalConst(null, ref value)
+                    : Constants != null && Constants.TryGetValue(expression, out value);
+            }
+
+            // Run in the existing postorder walk. Bound total folded text per
+            // function so long left-associated chains cannot grow quadratically.
+            private void Fold(BinaryExpression binary)
+            {
+                if (!TryPrimitive(binary.Left, out var left) || !TryPrimitive(binary.Right, out var right) ||
+                    left.Kind != right.Kind) return;
+                ScriptDatum result = default;
+                var op = binary.Operator;
+                if (left.Kind == ValueKind.Boolean && (op == Operator.LogicalAnd || op == Operator.LogicalOr))
+                    result = op == Operator.LogicalAnd ? (left.Boolean ? right : left) : (left.Boolean ? left : right);
+                else
+                {
+                    if (left.Kind == ValueKind.String && op == Operator.Add)
+                    {
+                        var size = (long)left.StringText.Length + right.StringText.Length;
+                        if (size > 65536 - _foldedCharacters) return;
+                        _foldedCharacters += (int)size;
+                    }
+                    else if (left.Kind != ValueKind.Number || op == Operator.Modulo && right.Number == 0) return;
+                    if (!ModuleConstInliningAnalyzer.TryFoldArithmetic(op, left, right, ref result)) return;
+                }
+                (Constants ??= new())[binary] = result;
             }
 
             private static Dictionary<string, Expression> IndexFields(MapExpression map)
@@ -88,16 +140,18 @@ namespace AuroraScript.Compiler.Backend.Code
                 var result = new Dictionary<string, Expression>(StringComparer.Ordinal);
                 foreach (var item in map.Entries)
                 {
-                    if (item is not MapKeyValueExpression entry || string.IsNullOrEmpty(entry.Key?.Value)) return null;
-                    result[entry.Key.Value] = entry.Value;
+                    if (item is not MapKeyValueExpression { ReadOnly: false } entry ||
+                        string.IsNullOrEmpty(entry.Key?.Value) || !result.TryAdd(entry.Key.Value, entry.Value)) return null;
                 }
                 return result;
             }
 
-            private static bool IsFieldRead(NameExpression name)
+            private static bool IsFieldRead(NameExpression name, out string field)
             {
-                if (name.Parent is not GetPropertyExpression { Property: NameExpression } property ||
+                field = null;
+                if (name.Parent is not GetPropertyExpression { Property: NameExpression key } property ||
                     !ReferenceEquals(property.Object, name)) return false;
+                field = key.Identifier.Value;
                 AstNode access = property;
                 while (access.Parent is GroupExpression group) access = group;
                 return access.Parent switch
@@ -108,6 +162,28 @@ namespace AuroraScript.Compiler.Backend.Code
                     FunctionCallExpression call when ReferenceEquals(call.Target, access) => false,
                     _ => true
                 };
+            }
+
+            public bool HasFieldCandidates => _fields?.Count > 0;
+
+            public Dictionary<int, Dictionary<string, Expression>> ScalarFields(Func<Expression, FlowValueType> getType)
+            {
+                if (_fields == null) return null;
+                Dictionary<int, Dictionary<string, Expression>> result = null;
+                foreach (var (slot, fields) in _fields)
+                {
+                    if (!Candidates[slot] || WrittenLocals[slot] != LocalWriteKind.None || fields.Count == 0) continue;
+                    bool eligible = true;
+                    foreach (var value in fields.Values)
+                    {
+                        var type = getType(value);
+                        if (FlowValueTypeFacts.IsNumeric(type) || type is FlowValueType.Boolean or FlowValueType.String) continue;
+                        eligible = false;
+                        break;
+                    }
+                    if (eligible) (result ??= new()).Add(slot, fields);
+                }
+                return result;
             }
 
             public bool TryGetFieldInitializer(LocalSlotId slot, string name, out Expression value)
@@ -147,10 +223,20 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (_binding.Names.TryGetValue(use, out var read) && read.IsLocal)
                     {
                         var local = read.Local.Value;
+                        if (Candidates[local])
+                        {
+                            (_read ??= new bool[Candidates.Length])[local] = true;
+                            if (Definitions[local].Count == 1 &&
+                                Definitions[local][0].Write is VariableDeclaration
+                                    { IsConst: true, DeclaredType: null, Initializer: { } init, Parent: BlockStatement } &&
+                                TryPrimitive(init, out var constant))
+                                (Constants ??= new())[use] = constant;
+                        }
                         // The declaration becomes a definition only after its initializer.
                         if (Candidates[local] && Definitions[local].Count == 0) Candidates[local] = false;
                         if (_assigned != null && !_assigned[local]) UnobservedInitialNulls[local] = false;
-                        if (_fields != null && _fields.ContainsKey(local) && !IsFieldRead(use))
+                        if (_fields != null && _fields.TryGetValue(local, out var fields) &&
+                            (!IsFieldRead(use, out var field) || !fields.ContainsKey(field)))
                             _fields.Remove(local);
                     }
                     return;
@@ -169,7 +255,21 @@ namespace AuroraScript.Compiler.Backend.Code
                     }
                 }
 
-                if (node is AssignmentExpression store && target is NameExpression)
+                // A new field is a definition only after evaluating its RHS.
+                // It must dominate subsequent reads in the declaration block.
+                if (_fields != null && node is SetPropertyExpression
+                    { Object: NameExpression receiverName, Property: NameExpression key, Parent: ExpressionStatement statement } set &&
+                    statement.Parent is BlockStatement blockOwner &&
+                    _binding.Names.TryGetValue(receiverName, out var destination) && destination.IsLocal &&
+                    Candidates[destination.Local.Value] && Definitions[destination.Local.Value].Count == 1 &&
+                    _fields.TryGetValue(destination.Local.Value, out var members) &&
+                    _binding.Function.LocalSlots[destination.Local.Value].Declaration.Parent == blockOwner &&
+                    Definitions[destination.Local.Value].Count == 1)
+                {
+                    Visit(set.Value);
+                    if (!members.TryAdd(key.Identifier.Value, set.Value)) _fields.Remove(destination.Local.Value);
+                }
+                else if (node is AssignmentExpression store && target is NameExpression)
                 {
                     // A simple assignment reads only its RHS. Commit the write afterwards.
                     Visit(store.Right);
@@ -190,6 +290,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     var visitor = new ChildVisitor(this);
                     AstTraversal.VisitChildren(node, ref visitor);
                 }
+                if (node is BinaryExpression binary) Fold(binary);
                 if (node is VariableDeclaration { Pattern: null } declaration &&
                     _binding.Declarations.TryGetValue(declaration, out var slot))
                 {

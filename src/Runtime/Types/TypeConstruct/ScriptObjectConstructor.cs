@@ -368,7 +368,7 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
             }
         }
 
-        /// <summary> Native implementation for Object.freeze(). Freezes an object so that it can no longer be changed. </summary>
+        /// <summary> Object.freeze protects an object or ordinary array and rejects packed arrays. </summary>
         internal static void FREEZE(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
             if (args.TryGetObject(0, out var prototype))

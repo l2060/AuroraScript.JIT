@@ -33,6 +33,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (IsModuleBinding(binding))
             {
                 _usesModuleState = true;
+                // A partial patch may bind a name without its original type declaration.
+                if (write && _session.ForceModuleDefinitions &&
+                    ReferenceEquals(_module.Symbols[binding.ModuleSymbol].Declaration, _module.Declaration))
+                {
+                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetExistingModule);
+                    return;
+                }
                 _modulePositions ??= new();
                 if (!_modulePositions.TryGetValue(binding.ModuleSymbol, out var position))
                     _modulePositions.Add(binding.ModuleSymbol, position = DeclareLocal(typeof(int)));

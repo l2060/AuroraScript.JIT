@@ -94,7 +94,7 @@ internal sealed partial class AuroraMcpServer
             a => Text(_catalog.Find(ReadRequiredString(a, "id"))));
         yield return new("aurora_list_documents", "List available programming resources.",
             Input(new() { ["prefix"] = String("Relative path prefix") }), a => Json(_catalog.ListDocuments(a)));
-        yield return new("aurora_get_guidance", "Get script guidance with a runnable example, including xml for XML documents. Use ScriptDoc, NativeType or Export for a documented C# host implementation.",
+        yield return new("aurora_get_guidance", "Get script guidance with a runnable example, including hot-reload for patch boundaries and xml for XML documents. Use ScriptDoc, NativeType or Export for a documented C# host implementation.",
             Input(new() { ["topic"] = new JsonObject { ["type"] = "string", ["enum"] = _catalog.Topics() } }, "topic"),
             a => Json(_catalog.Guidance(ReadRequiredString(a, "topic"))));
         yield return new("aurora_list_features", "List language features and syntax.", Input(new()),

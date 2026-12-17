@@ -30,6 +30,7 @@ namespace AuroraScript.Compiler.Ast
 
         public ModuleDeclaration Module { get; set; }
         internal ScriptModule LoadedModule { get; set; }
+        internal bool ReuseAlias { get; set; }
         internal Dictionary<string, ScriptDatum> StaticMembers { get; set; }
         public Boolean Include { get; set; }
 

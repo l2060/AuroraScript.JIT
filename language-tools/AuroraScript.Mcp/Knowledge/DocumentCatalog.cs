@@ -19,6 +19,7 @@ internal sealed class DocumentCatalog
         Add("language-design", "docs/language-design.md", "aurora://docs/language-design", "AuroraScript language design principles", "Dynamic and typed bindings, assertion boundaries and optimization rules (Chinese).");
         Add("performance", "docs/performance-best-practices.md", "aurora://docs/performance", "AuroraScript performance best practices", "Performance guidance for compiler and runtime usage.");
         Add("host-integration", "docs/host-integration.md", "aurora://docs/host-integration", "AuroraScript host integration guide", "Host-side .NET API guide, including resolver, execution, CLR interop, native host exports, and advanced source loading patterns.");
+        Add("hot-reload", "docs/hot-reload.md", "aurora://docs/hot-reload", "Hot reload and patch eligibility", "Classify the module, choose incremental or replacement source, preserve dynamic behavior and verify state in a live domain.");
         Add("xml", "docs/xml.md", "aurora://docs/xml", "XML, XmlDocument and XmlElement", "Parse, traverse, edit and serialize XML with namespaces, mixed content and host resource limits.");
         _byId.Add("XmlDocument", _byId["xml"]);
         _byId.Add("XmlElement", _byId["xml"]);

@@ -112,11 +112,14 @@ public sealed class CompileBlockImportTests
     public async Task RejectsChangedStaticExportsAndOtherDomains()
     {
         using var workspace = new TestWorkspace();
-        var (engine, domain) = await workspace.CompileModuleAsync("@module(TEST); export const value = 1;");
+        var (engine, domain) = await workspace.CompileModuleAsync("@module(TEST);");
+        Assert.True(domain.Global.TryGetModule("TEST", out var module));
+        // A host-defined read-only property can be replaced by its owner.
+        module.DefineExport("value", ScriptDatum.FromNumber(1), false, false, false);
         using var block = engine.CompileBlock("import m from './main'; return m.value;", new CompileBlockOptions { Domain = domain });
+        ScriptAssert.Equal(1, block.Invoke(Array.Empty<ScriptDatum>()));
         using var other = engine.CreateDomain();
         Assert.Throws<AuroraException>(() => block.Invoke(other));
-        Assert.True(domain.Global.TryGetModule("TEST", out var module));
         module.DefineExport("value", ScriptDatum.FromNumber(2), false, false, true);
         Assert.Throws<AuroraException>(() => block.Invoke(Array.Empty<ScriptDatum>()));
     }

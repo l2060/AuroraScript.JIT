@@ -125,30 +125,6 @@ export func testIssue1() {
 }
 
 
-export func patchFunc() {
-	return "origin";
-}
-
-
-export func testHotPatch() {
-	if (!ENABLE_HOT_RELOAD) {
-		console.log("Skip script hot patch test: hot reload disabled");
-		return true;
-	}
-	var newCode =
-	|> @module(UNIT_LIB);
-	|> export func patchFunc() {
-	|>  return "fixed";
-	|> }
-	;
-	console.log("patchFunc result", patchFunc());
-	HotPatch.incremental(Path.baseModule('unit.as'), newCode);
-	console.log("patchFunc result", patchFunc());
-}
-
-
-
-
 export func testIssue2() {
 	var i = 655;
 }

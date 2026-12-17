@@ -11,6 +11,9 @@ namespace AuroraScript.Runtime.Pool
     internal class RegexManager
     {
 
+        internal const int Capacity = 256;
+        internal static int CachedCount => _cache.Count;
+        private static readonly Queue<(string Pattern, string Flags)> Order = new();
         private static readonly ConcurrentDictionary<(string Pattern, string Flags), WeakReference<ScriptRegex>> _cache = new();
 
         /// <summary>
@@ -39,11 +42,23 @@ namespace AuroraScript.Runtime.Pool
             if (_cache.TryGetValue(key, out weak) && weak.TryGetTarget(out var cached)) return cached;
 
             var target = Build(key.Pattern, key.Flags);
-            if (weak == null)
-                weak = _cache.GetOrAdd(key, new WeakReference<ScriptRegex>(target));
-            if (weak.TryGetTarget(out cached)) return cached;
-            weak.SetTarget(target);
-            return target;
+            // Serialize only publication. A literal can retain its own weak
+            // handle after eviction, so never recycle it for another key.
+            lock (Order)
+            {
+                if (_cache.TryGetValue(key, out weak))
+                {
+                    if (weak.TryGetTarget(out cached)) return cached;
+                    weak.SetTarget(target);
+                }
+                else
+                {
+                    if (Order.Count == Capacity) _cache.TryRemove(Order.Dequeue(), out _);
+                    Order.Enqueue(key);
+                    _cache[key] = weak = new WeakReference<ScriptRegex>(target);
+                }
+                return target;
+            }
         }
 
         private static ScriptRegex Build(string pattern, string flags)

@@ -96,19 +96,39 @@ public class AnalysisTests(McpHost host)
             export func run(int32 count) {
                 var p = new Row {x:1};
                 var alias = p as Row;
+                var records = [];
                 for (var i=0;i<count;i++) {
                     var item = {value:alias.x*rate};
+                    records.push(item);
                 }
-                return p.x;
+                return records;
             }
             """ });
         var findings = report["warnings"]!.AsArray();
         Assert.Contains(findings, f => f!["code"]!.ToString() == "module.dynamic-binding");
         Assert.Contains(findings, f => f!["code"]!.ToString() == "type.proven-assertion");
         var construction = Assert.Single(findings, f => f!["code"]!.ToString() == "loop.construction");
-        Assert.Equal(8, construction!["lineNumber"]!.GetValue<int>());
+        Assert.Equal(9, construction!["lineNumber"]!.GetValue<int>());
         var run = report["functions"]!.AsArray().Single(f => f!["name"]!.ToString() == "run");
         Assert.Contains(run!["bindings"]!.AsArray(), b => b!["initialShape"]?.ToString() == "Row");
+    }
+
+    [Fact]
+    public async Task LoopAdviceOmitsScalarReplacedObjects()
+    {
+        var report = await host.Tool("analyze_script", new { source = """
+            @module(TEST);
+            export func run(int32 count) {
+                var total=0;
+                for (var i=0;i<count;i++) {
+                    var item={value:i, weight:2};
+                    total=total+item.value*item.weight;
+                }
+                return total;
+            }
+            """ });
+        Assert.True(report["valid"]!.GetValue<bool>(), report.ToString());
+        Assert.DoesNotContain(report["warnings"]!.AsArray(), f => f!["code"]!.ToString() == "loop.construction");
     }
 
     [Fact]

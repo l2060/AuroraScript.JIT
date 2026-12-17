@@ -1,3 +1,5 @@
+using AuroraScript.Core;
+using AuroraScript.Runtime;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -90,6 +92,39 @@ public class KnowledgeTests(McpHost host)
     }
 
     [Fact]
+    public async Task HotReloadGuideAppliesPublishedPatchesToOneLoadedModule()
+    {
+        var example = await host.Tool("get_guidance", new { topic = "hot-reload" });
+        var guide = await host.Text("get_document", new { id = "hot-reload" });
+        Assert.Equal(guide, await host.Text("get_document", new { id = "aurora://docs/hot-reload" }));
+        Assert.Equal("hot-reload", example["document"]!.ToString());
+        var sources = Regex.Matches(guide.ReplaceLineEndings("\n"), @"```as\n(.*?)\n```", RegexOptions.Singleline)
+            .Select(match => match.Groups[1].Value).ToArray();
+        Assert.Equal(3, sources.Length);
+        Assert.Equal(example["source"]!.ToString().Trim().ReplaceLineEndings("\n"), sources[0]);
+
+        var files = ScriptSources.Memory("mem://reload/");
+        files.Add("main.as", sources[0]);
+        var engine = new AuroraEngine(EngineOptions.Default
+            .WithCompiler(c => c.SourceResolver = files)
+            .WithRuntime(r => r.HotReload = true));
+        await engine.BuildAsync("main.as");
+        using var domain = engine.CreateDomain();
+        var name = example["moduleName"]!.ToString();
+        var path = Assert.IsType<ScriptModule>(domain.GetModule(name)).Source.FullPath;
+        var input = ScriptDatum.FromNumber(example["arguments"]![0]!.GetValue<double>());
+        double Run() => domain.Execute(name, example["methodName"]!.ToString(), input).Number;
+
+        Assert.Equal(example["expected"]!.GetValue<double>(), Run());
+        domain.IncrementalPatch(path, sources[1]);
+        Assert.Equal(22, Run());
+        domain.ReplacePatch(path, sources[2]);
+        Assert.Equal(26, Run());
+        Assert.Throws<AuroraCompilationException>(() => domain.IncrementalPatch(path, "const RATE = 2.0;"));
+        Assert.Equal(27, Run());
+    }
+
+    [Fact]
     public async Task XmlGuidanceMatchesTheRuntimeAndTheDocumentResource()
     {
         var example = await host.Tool("get_guidance", new { topic = "xml" });
@@ -151,6 +186,8 @@ public class KnowledgeTests(McpHost host)
         var native = await Prompt("NativeType");
         Assert.Contains("[return: ScriptDoc(", native);
         Assert.DoesNotContain("Example from", native);
+        var reload = await Prompt("hot-reload");
+        Assert.Contains(await host.Text("get_document", new { id = "hot-reload" }), reload);
         var example = await Prompt("types");
         Assert.Contains("valid/dynamic-input.as", example);
         Assert.DoesNotContain("valid/packed-scale.as", example);

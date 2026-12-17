@@ -3,6 +3,7 @@
 Read the [programming guide](docs/ai-programming-guide.md). Choose a [topic](schema/guidance.json) and use the [reference index](README.md) for details.
 
 - Use aurora_get_guidance for a decision and a tested example.
+- For hot reload use aurora_get_guidance(topic=hot-reload) and the [patch guide](docs/hot-reload.md). Classify the module and verify changes in a single hot-reload-enabled host domain.
 - Use aurora_get_guidance(topic=xml) and the [XML API](docs/xml.md) for XmlDocument and XmlElement navigation, namespaces and safe edits.
 - Look up signatures with aurora_search_runtime_api and aurora_get_runtime_api.
 - For C# NativeType and Export examples use aurora_get_guidance(topic=ScriptDoc). Generate native.global.as with CompilerOptions.GenerateNativeDeclarations(). Query project types with aurora_get_native_type(rootDirectory=...) and verify signatures with aurora_validate_native_declarations.

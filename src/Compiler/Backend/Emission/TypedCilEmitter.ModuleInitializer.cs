@@ -31,6 +31,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldarg_0);
             _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
             _session.Builder.LoadStringConstant(_il, name);
+            _session.Builder.LoadStringConstant(_il, type.DisplayName);
             if (FlowValueTypeFacts.TryGetCheckedType(type.Name, out var builtin))
             {
                 EmitInt32((int)builtin);

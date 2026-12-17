@@ -68,7 +68,9 @@ internal static class AuroraDocumentFormatter
 
                 if (token.Kind == SyntaxTokenKind.StringBlock)
                 {
-                    MarkProtectedLines(blockStringLines, token.StartLine, token.EndLine);
+                    // A block that stops before EOF includes the indentation on the next code line.
+                    var lastBlockLine = token.Offset + token.Length < sourceText.Length ? token.EndLine - 1 : token.EndLine;
+                    MarkProtectedLines(blockStringLines, token.StartLine, lastBlockLine);
                 }
                 else if (IsProtectedMultilineToken(token))
                 {
@@ -241,7 +243,7 @@ internal static class AuroraDocumentFormatter
                 contentStart++;
             }
 
-            while (contentEnd > contentStart && IsIndentWhiteSpace(sourceText[contentEnd - 1]))
+            while (!blockStringLines[i] && contentEnd > contentStart && IsIndentWhiteSpace(sourceText[contentEnd - 1]))
             {
                 contentEnd--;
             }

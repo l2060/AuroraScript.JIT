@@ -31,11 +31,11 @@ const prefix = "item";
 export const label = `${prefix}:42`;
 ```
 
-When module const inlining is enabled, eligible primitive `const` values and enum
-members are folded at same-module and imported-module use sites. For example,
+Eligible primitive `const` values and enum members are folded at same-module and imported-module use sites. For example,
 `constants.LIMIT + 1` loads the constant directly instead of resolving the module
 and reading a property at runtime. This also preserves the inferred primitive type
-through subsequent arithmetic.
+through subsequent arithmetic. Incremental patches retain existing module constants.
+Use a typed `var` for settings that change without replacing the module.
 
 Do not assign to `const`. The compiler rejects `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `++`, and `--` against constants.
 
@@ -82,7 +82,7 @@ native func helper(Number value) Number {
 Native parameters, locals, arithmetic, comparisons, and returns stay as CLR
 values whenever their declared and inferred types permit it. Conversion to
 `ScriptDatum` happens only at a dynamic boundary. Ordinary functions retain
-their flexible Datum calling convention and remain hot-patchable.
+their flexible Datum calling convention and can be patched in dynamic modules.
 
 Keep hot helper arguments type-stable. Reassigning a parameter is fine when every assignment preserves its proven native type; assigning unrelated dynamic values forces that parameter back to the dynamic path.
 
@@ -151,9 +151,9 @@ that does not return a value. Its native entry has a CLR `void` return and
 native-to-native statement calls do not create or discard a `ScriptDatum`;
 exported and other dynamic calls still observe `null`. Trailing defaults are supported only
 when the compiler can fold them to primitive constants; an explicitly typed
-parameter requires an exact matching default type. Native functions still reject
-rest parameters, assignment, and all hot patches. Rebuild the module
-normally when changing one.
+parameter requires an exact matching default type. Native functions reject rest parameters and assignment.
+Use a replacement patch to update a non-exported native function in a dynamic module.
+Exporting a constant, enum or native function makes the entire module stable.
 
 ## Loops And Closures
 

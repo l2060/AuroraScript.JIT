@@ -450,7 +450,7 @@ namespace AuroraScript.Compiler.Syntax
 
         private static bool ScanStringBlock(ReadOnlySpan<char> span, out ScanResult result)
         {
-            if (span.Length < 3 || span[2] != ' ')
+            if (!BlockStringSyntax.HasPrefix(span))
             {
                 result = ScanResult.Trivia(SyntaxTriviaKind.SkippedText, Math.Min(2, span.Length));
                 return true;
@@ -483,7 +483,7 @@ namespace AuroraScript.Compiler.Syntax
                         }
                     }
 
-                    if (i + 2 < span.Length && span[i] == '|' && span[i + 1] == '>' && span[i + 2] == ' ')
+                    if (BlockStringSyntax.HasPrefix(span.Slice(i)))
                     {
                         i += 3;
                         continue;

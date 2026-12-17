@@ -441,11 +441,6 @@
           "kind": "property",
           "signature": "OptimizeOptions Level"
         },
-        "EnableModuleConstInlining": {
-          "kind": "property",
-          "signature": "bool EnableModuleConstInlining",
-          "summary": "Folds primitive const and enum reads, including through import aliases."
-        },
         "StackTrace": {
           "kind": "property",
           "signature": "bool StackTrace"
@@ -465,10 +460,6 @@
           "kind": "property",
           "signature": "OptimizeOptions Level"
         },
-        "ModuleConstInlining": {
-          "kind": "property",
-          "signature": "bool ModuleConstInlining"
-        },
         "StackTrace": {
           "kind": "property",
           "signature": "bool StackTrace"
@@ -477,7 +468,6 @@
           "kind": "method",
           "overloads": [
             "OptimizationOptionsBuilder WithLevel(OptimizeOptions value)",
-            "OptimizationOptionsBuilder WithModuleConstInlining(bool value)",
             "OptimizationOptionsBuilder WithStackTrace(bool value)"
           ]
         }
@@ -974,6 +964,7 @@
           "signature": "void ReplacePatch(string modulePath, string script, bool ignoreDepends = false)",
           "summary": "Replaces the target module with in-memory patch source.",
           "notes": [
+            "Reinitialize a dynamic module and its non-exported constants, enums and native functions. Preserve typed variable contracts. Modules with export const, export enum or export native func reject all patches.",
             "modulePath must be an absolute file path or virtual full path under the current SourceResolver root.",
             "The resolved full path selects the target; an explicit name must match the module already loaded at that path."
           ]
@@ -983,6 +974,7 @@
           "signature": "void IncrementalPatch(string modulePath, string script, bool ignoreDepends = false)",
           "summary": "Adds or updates members in the target module.",
           "notes": [
+            "Only dynamic modules accept patches. Reference existing constants, enums, native functions and dynamic properties by name. Keep typed variable contracts. Patches cannot introduce export const, export enum or export native func.",
             "modulePath must be an absolute file path or virtual full path under the current SourceResolver root.",
             "The resolved full path selects the target; an explicit name must match the module already loaded at that path."
           ]
@@ -991,6 +983,7 @@
           "kind": "method",
           "signature": "Task ReplacePatchAsync(string modulePath, string script, bool ignoreDepends = false, CancellationToken cancellationToken = default)",
           "notes": [
+            "Reinitialize a dynamic module and its non-exported constants, enums and native functions. Preserve typed variable contracts. Modules with export const, export enum or export native func reject all patches.",
             "modulePath must be an absolute file path or virtual full path under the current SourceResolver root.",
             "The resolved full path selects the target; an explicit name must match the module already loaded at that path."
           ]
@@ -999,6 +992,7 @@
           "kind": "method",
           "signature": "Task IncrementalPatchAsync(string modulePath, string script, bool ignoreDepends = false, CancellationToken cancellationToken = default)",
           "notes": [
+            "Only dynamic modules accept patches. Reference existing constants, enums, native functions and dynamic properties by name. Keep typed variable contracts. Patches cannot introduce export const, export enum or export native func.",
             "modulePath must be an absolute file path or virtual full path under the current SourceResolver root.",
             "The resolved full path selects the target; an explicit name must match the module already loaded at that path."
           ]
@@ -1018,7 +1012,7 @@
       "kind": "enum",
       "namespace": "AuroraScript.Core",
       "values": ["Replace", "Incremental", "IgnoreDepends"],
-      "summary": "Flags controlling dynamic patch behavior."
+      "summary": "Patches target dynamic modules. An export const, export enum or export native func declaration makes its module stable. Loaded stable dependencies are always reused."
     },
     "CompiledBlock": {
       "kind": "class",

@@ -6,12 +6,12 @@
     public enum HotPatchType
     {
         /// <summary>
-        /// Represents a replacement patch where all members of the target module are replaced by the patch content.
+        /// Rebuilds mutable module state and functions while preserving stable bindings.
         /// </summary>
         Replace = 1,
 
         /// <summary>
-        /// Represents an incremental patch where new members are added and existing members with matching names are updated.
+        /// Adds members and updates compatible declarations, preserving omitted members.
         /// </summary>
         Incremental = 2,
 

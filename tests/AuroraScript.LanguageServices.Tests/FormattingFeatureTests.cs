@@ -134,8 +134,10 @@ public sealed class FormattingFeatureTests
             "export func run(){\n" +
             "const block=\n" +
             "|> first\n" +
-            "  |> second\n" +
-            ";\n" +
+            "  |> \tsecond\t\n" +
+            "  |>\t\tthird\n" +
+            "  |> \n" +
+            ";   \n" +
             "return block;\n" +
             "}\n";
         var service = CreateService();
@@ -143,7 +145,7 @@ public sealed class FormattingFeatureTests
         var result = service.FormatDocument("test.as", source, new FormattingOptions());
 
         var edit = Assert.Single(result.Edits);
-        Assert.Contains("    |> first\n    |> second", edit.NewText);
+        Assert.Contains("    |> first\n    |> \tsecond\t\n    |>\t\tthird\n    |> \n    ;\n", edit.NewText);
     }
 
     [Fact]

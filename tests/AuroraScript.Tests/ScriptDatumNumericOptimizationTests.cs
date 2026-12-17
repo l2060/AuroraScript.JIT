@@ -180,15 +180,12 @@ public sealed class ScriptDatumNumericOptimizationTests
     }
 
     [Theory]
-    [InlineData(CompilationMode.Dynamic, false)]
-    [InlineData(CompilationMode.Dynamic, true)]
-    [InlineData(CompilationMode.OnlyRun, false)]
-    [InlineData(CompilationMode.OnlyRun, true)]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
 #if NET9_0_OR_GREATER
-    [InlineData(CompilationMode.Persistence, false)]
-    [InlineData(CompilationMode.Persistence, true)]
+    [InlineData(CompilationMode.Persistence)]
 #endif
-    public async Task NegativeZeroConstantsSurviveDatumEmission(CompilationMode mode, bool inlineConstants)
+    public async Task NegativeZeroConstantsSurviveDatumEmission(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
@@ -200,7 +197,7 @@ public sealed class ScriptDatumNumericOptimizationTests
             export func direct() { return -0.0; }
             export func constant() { return NEGATIVE_ZERO; }
             export native func constantArray() Array { return [NEGATIVE_ZERO]; }
-            """, mode, enableModuleConstInlining: inlineConstants);
+            """, mode);
         AssertNumber(-0d, TestWorkspace.Execute(domain, "direct"));
         AssertNumber(-0d, TestWorkspace.Execute(domain, "constant"));
         foreach (var method in new[] { "moduleValue", "literal", "constantArray" })

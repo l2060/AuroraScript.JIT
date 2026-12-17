@@ -2,6 +2,7 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Backend;
 using AuroraScript.Compiler.Backend.Builders;
+using AuroraScript.Compiler.Backend.Analysis;
 using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Compiler.GlobalDeclarations;
 using AuroraScript.Core;
@@ -30,66 +31,56 @@ namespace AuroraScript.Compiler
             CancellationToken cancellationToken = default)
         {
             var sourcePath = ScriptPath.NormalizeFullPath(source.FullPath);
+            if (Domain.Global.GetModuleByPath(sourcePath)?.StableExport is { } reason)
+                throw ModulePatchRules.StableModule(sourcePath, reason);
+
             var moduleSyntaxTrees = await BuildSyntaxTreeAsync(source, cancellationToken).ConfigureAwait(false);
             var globalDeclarations = await BuildGlobalDeclarationIndexAsync(cancellationToken).ConfigureAwait(false);
             LinkModules(moduleSyntaxTrees);
-            ValidateLinkedTypeReferences(moduleSyntaxTrees, globalDeclarations);
-
             var mainModule = moduleSyntaxTrees.First(
                 module => ScriptPath.Comparer.Equals(module.Source.FullPath, sourcePath));
-            if ((patchType & HotPatchType.IgnoreDepends) != 0)
-            {
-                moduleSyntaxTrees.RemoveAll(module =>
-                    !ReferenceEquals(module, mainModule) &&
-                    Domain.Global.TryGetModuleByPath(module.Source.FullPath, out _));
-            }
-            ValidateNoNativeHotPatch(moduleSyntaxTrees);
+            SelectPatchModules(moduleSyntaxTrees, mainModule, patchType);
+            foreach (var module in moduleSyntaxTrees)
+                if (ModulePatchRules.StableExport(module) is { } export)
+                    throw ModulePatchRules.StableModule(module.Source.FullPath, export);
 
+            ValidateLinkedTypeReferences(moduleSyntaxTrees, globalDeclarations);
             ValidateExplicitModuleNames(moduleSyntaxTrees);
 
             moduleSyntaxTrees.Remove(mainModule);
             var dependencies = moduleSyntaxTrees.ToArray();
 
-            var keys = Array.Empty<string>();
-            if (Domain.Global.TryGetModuleByPath(mainModule.Source.FullPath, out var existingModule))
-            {
-                keys = existingModule.GetOwnMemberNames();
-            }
-
             var backend = new BackendCompiler(Builder, Options, globalDeclarations);
-            var session = backend.CreateHotPatchPlans(mainModule, dependencies, keys, out var mainModulePlan);
+            var session = backend.CreateHotPatchPlans(mainModule, dependencies, Domain.Global, patchType, out var mainModulePlan, cancellationToken);
             var emitter = new HotPatchEmitter(
                 new EmissionSession(session, Builder, emitExecutableCode: true, forceModuleDefinitions: true),
                 patchType);
             return emitter.Emit(mainModulePlan);
         }
 
-        private void ValidateNoNativeHotPatch(
-            IReadOnlyList<ModuleDeclaration> modules)
+        private void SelectPatchModules(List<ModuleDeclaration> modules, ModuleDeclaration main, HotPatchType patchType)
         {
-            for (var moduleIndex = 0; moduleIndex < modules.Count; moduleIndex++)
+            if (main.Imports.Count == 0) return;
+
+            // Stop at reused modules. Dependencies reachable only through them
+            // must not run their initializers as a side effect of this patch.
+            var active = new HashSet<ModuleDeclaration> { main };
+            var pending = new Queue<ModuleDeclaration>();
+            pending.Enqueue(main);
+            while (pending.TryDequeue(out var module))
             {
-                var module = modules[moduleIndex];
-                Domain.Global.TryGetModuleByPath(
-                    module.Source.FullPath,
-                    out var existing);
-                for (var functionIndex = 0;
-                    functionIndex < module.Functions.Count;
-                    functionIndex++)
+                foreach (var import in module.Imports)
                 {
-                    var function = module.Functions[functionIndex];
-                    if (!function.IsNative &&
-                        existing?.IsNativeFunction(function.Name.Value) != true)
+                    if (Domain.Global.TryGetModuleByPath(import.Reference.FullPath, out var existing) &&
+                        (existing.StableExport != null || (patchType & HotPatchType.IgnoreDepends) != 0))
                     {
+                        import.LoadedModule = existing;
                         continue;
                     }
-
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Binding,
-                        function,
-                        $"Native function '{function.Name.Value}' cannot be hot updated.");
+                    if (active.Add(import.Module)) pending.Enqueue(import.Module);
                 }
             }
+            modules.RemoveAll(module => !active.Contains(module));
         }
 
         private static void LinkModules(IReadOnlyList<ModuleDeclaration> modules)

@@ -32,6 +32,7 @@ namespace AuroraScript.Runtime.Types
             _regex = regex;
             _flags = flags;
             _groupNames = regex.GetGroupNames();
+            Frozen();
         }
 
         /// <summary>

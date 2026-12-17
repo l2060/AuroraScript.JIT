@@ -1,6 +1,7 @@
 using AuroraScript.LanguageServices;
 using AuroraScript.LanguageServices.Builtins;
 using AuroraScript.LanguageServices.Features.SemanticTokens;
+using AuroraScript.VisualStudio.Language;
 using System;
 using System.IO;
 using System.Linq;
@@ -151,6 +152,25 @@ public sealed class SemanticTokensFeatureTests : IDisposable
             result,
             "native",
             AuroraSemanticTokenTypes.Keyword);
+    }
+
+    [Theory]
+    [InlineData(" \t")]
+    [InlineData("\t\t")]
+    public void BlockStringKeepsIndentedReturnAsText(string indent)
+    {
+        var source = "var code =\r\n\t|> export func simple() {\r\n\t|>" + indent + "return \"origin\";\r\n\t|> }\r\n\t;\r\n";
+        var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+
+        Assert.Empty(service.GetDiagnostics("main.as", source));
+        var result = service.GetSemanticTokens("main.as", source);
+        AssertToken(source, result, "\treturn \"origin\";", AuroraSemanticTokenTypes.String);
+        AssertNoToken(source, result, "return", AuroraSemanticTokenTypes.Keyword);
+
+        var lineStart = source.IndexOf("\t|>" + indent, StringComparison.Ordinal);
+        Assert.True(BlockStringLine.TryRead(source, lineStart, out var start, out var end, out var next));
+        Assert.Equal("\treturn \"origin\";", source[start..end]);
+        Assert.StartsWith("\t|> }", source[next..]);
     }
 
     [Fact]

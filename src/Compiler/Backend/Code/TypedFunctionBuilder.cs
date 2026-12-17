@@ -99,6 +99,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 return id.IsValid;
             }
 
+            internal LocalClosurePlan Closures { get; set; }
             public FunctionLocalDefinitions LocalDefinitions { get; }
         }
 
@@ -158,6 +159,12 @@ namespace AuroraScript.Compiler.Backend.Code
                     module,
                     function,
                     directFunctions);
+            }
+            foreach (var function in module.Functions)
+            {
+                var owner = bindings[function.Id.Value];
+                if (owner.Calls.Count != 0)
+                    owner.Closures = LocalClosurePlan.Analyze(owner, bindings);
             }
             return Bind(module, module.InitializerFunction, directFunctions);
         }
@@ -516,7 +523,6 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private void BindConstantProperty(GetPropertyExpression property)
             {
-                if (!_module.InlineModuleConstants) return;
                 var root = property.Object is GetPropertyExpression parent ? parent.Object : property.Object;
                 if (root is NameExpression name && Names.TryGetValue(name, out var binding) &&
                     !binding.IsLocal && binding.ModuleSymbol.IsValid &&
@@ -842,7 +848,11 @@ namespace AuroraScript.Compiler.Backend.Code
                     _clrCalls,
                     _clrMembers)
                 {
+                    Constants = _binding.LocalDefinitions.Constants,
+                    UnusedStores = _binding.LocalDefinitions.UnusedStores,
                     NumericArrays = _numericArrays,
+                    Closures = _binding.Closures,
+                    ScalarFields = _binding.LocalDefinitions.HasFieldCandidates ? _binding.LocalDefinitions.ScalarFields(GetExpressionType) : null,
                     ModuleCachedReads = _moduleCachedReads,
                     ReducedDividends = _reducedDividends,
                     LocalIntegerRanges = _invariantIntegerRanges
@@ -1163,7 +1173,9 @@ namespace AuroraScript.Compiler.Backend.Code
                         for (var i = 0; i < call.Arguments.Count; i++)
                             AnalyzeExpression(call.Arguments[i]);
 
-                        if (TryBindClrCall(call, out var clrCall))
+                        if (_binding.Closures?.Calls.ContainsKey(call) == true)
+                            type = FlowValueType.Number;
+                        else if (TryBindClrCall(call, out var clrCall))
                         {
                             type = ClrTypeCatalog.GetFlowType(
                                 clrCall is MethodInfo clrMethod
@@ -1299,7 +1311,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         {
                             if (_numericArrays != null && _numericArrays.TryGetValue(arraySlot, out var itemType))
                                 type = itemType;
-                            if (IsBoundedArrayRead(element, arraySlot))
+                            if (IsBoundedIndex(element.Index, arraySlot))
                                 (_boundedArrayReads ??= new()).Add(element);
                         }
                         if (FlowValueTypeFacts.IsPackedArray(elementObjectType) &&
@@ -2480,7 +2492,9 @@ namespace AuroraScript.Compiler.Backend.Code
                     _names.TryGetValue(name, out var binding) && binding.IsLocal &&
                     TryGetStaticPropertyName(property.Property, out var field) &&
                     _binding.LocalDefinitions.TryGetFieldInitializer(binding.Local, field, out var value) &&
-                    _expressions.TryGetType(value, out type) && FlowValueTypeFacts.IsPackedArray(type);
+                    _expressions.TryGetType(value, out type) &&
+                    (FlowValueTypeFacts.IsPackedArray(type) || FlowValueTypeFacts.IsNumeric(type) ||
+                     type is FlowValueType.Boolean or FlowValueType.String);
             }
 
             private static bool TryGetStaticPropertyName(
@@ -2687,7 +2701,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     var slot = _function.LocalSlots[binding.Local.Value];
                     // Callers can override a parameter's default length.
-                    if (!slot.IsParameter && slot.Declaration is VariableDeclaration declaration)
+                    if (!slot.IsParameter && _definitionCandidates[binding.Local.Value] && slot.Declaration is VariableDeclaration declaration)
                         return UnwrapGroups(declaration.Initializer);
                 }
                 return expression;

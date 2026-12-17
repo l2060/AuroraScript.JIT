@@ -8,6 +8,7 @@ using AuroraScript.Runtime.Interop;
 using AuroraScript.Runtime.Types;
 using AuroraScript.Tokens;
 using System;
+using System.Reflection;
 using System.Reflection.Emit;
 
 namespace AuroraScript.Compiler.Backend.Emission
@@ -307,33 +308,30 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         // ldlen, ldelem and stelem never publish the buffer. Only an escaping
         // native reference needs the wrapper identity table.
-        private void EmitPackedAccessStorage(Expression receiver, FlowValueType type, bool length = false)
+        private FieldInfo EmitPackedReceiver(Expression receiver, FlowValueType type)
         {
             var packed = TypedRuntimeMetadata.PackedArray(type);
             var kind = EmitExpression(receiver, receiver is NewExpression ? packed.BufferKind : packed.WrapperKind);
-            if (kind == packed.BufferKind) return;
+            if (kind == packed.BufferKind) return null;
             if (kind != packed.WrapperKind)
             {
                 ConvertToDatum(kind);
                 _il.Emit(OpCodes.Call, GetPackedToWrapperMethod(type, typeof(ScriptDatum)));
             }
-            if (length || _code.Expressions.IsNonNull(receiver))
-            {
-                _il.Emit(OpCodes.Ldfld, packed.Items);
-                return;
-            }
-            // Delay a null receiver fault until the element instruction. Both
-            // the index and a store's RHS may still have observable effects.
-            var load = _il.DefineLabel();
-            var done = _il.DefineLabel();
-            _il.Emit(OpCodes.Dup);
-            _il.Emit(OpCodes.Brtrue, load);
-            _il.Emit(OpCodes.Pop);
-            _il.Emit(OpCodes.Ldnull);
-            _il.Emit(OpCodes.Br, done);
-            _il.MarkLabel(load);
+            // Defer a nullable wrapper's ldfld until the index and any RHS
+            // have run. The CLR faults on dereference without a per-access branch.
+            if (!_code.Expressions.IsNonNull(receiver)) return packed.Items;
             _il.Emit(OpCodes.Ldfld, packed.Items);
-            _il.MarkLabel(done);
+            return null;
+        }
+
+        private void EmitDeferredPackedStorage(FieldInfo items)
+        {
+            if (items == null) return;
+            var index = DeclareLocal(typeof(int));
+            _il.Emit(OpCodes.Stloc, index);
+            _il.Emit(OpCodes.Ldfld, items);
+            _il.Emit(OpCodes.Ldloc, index);
         }
 
         private StackValueKind EmitPackedBoundary(Expression value, FlowValueType type, StackValueKind destination)
