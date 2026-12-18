@@ -9,7 +9,7 @@
 # AuroraScript
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-4.0.0-orange.svg)](src/AuroraScript.csproj)
+[![Version](https://img.shields.io/badge/version-5.0.0-orange.svg)](src/AuroraScript.csproj)
 [![Target](https://img.shields.io/badge/.NET-8.0%20%7C%209.0%20%7C%2010.0-blueviolet.svg)](src/AuroraScript.csproj)
 
 AuroraScript 是面向 .NET 宿主程序的轻量脚本引擎。它将脚本编译为 CIL 并交给 CLR/JIT 执行，适合嵌入规则、业务逻辑、配置化流程、热修复和小型表达式。
@@ -27,7 +27,7 @@ AuroraScript 是面向 .NET 宿主程序的轻量脚本引擎。它将脚本编�
 ## 安装
 
 ```bash
-dotnet add package AuroraScript.JIT --version 4.0.0
+dotnet add package AuroraScript.JIT --version 5.0.0
 ```
 
 包支持 `net8.0`、`net9.0` 和 `net10.0`。`Dynamic` 与 `OnlyRun` 支持全部目标；`Persistence` 需要 `net9.0` 或更高版本。

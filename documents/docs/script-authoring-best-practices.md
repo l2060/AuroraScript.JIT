@@ -1,6 +1,6 @@
 # AuroraScript Script Authoring Best Practices
 
-Version target: AuroraScript.JIT 4.0.0
+Version target: AuroraScript.JIT 5.0.0
 
 Match the caller's entry point, data contract and expected side effects. See [task templates](ai-programming-guide.md) for acceptance examples.
 

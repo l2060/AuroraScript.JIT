@@ -1,7 +1,7 @@
 {
   "$schema": "runtime-api.schema.json",
   "language": "AuroraScript",
-  "versionTarget": "4.0.0",
+  "versionTarget": "5.0.0",
   "functionTypes": {
     "HttpCallback": {
       "parameters": [

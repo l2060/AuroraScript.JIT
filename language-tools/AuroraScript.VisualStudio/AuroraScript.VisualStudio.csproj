@@ -6,6 +6,7 @@
 
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
+    <Version>5.0.0</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -107,7 +108,7 @@
     <VsdConfigXmlFiles Include="Debugger\ExpressionEvaluator.vsdconfigxml" />
   </ItemGroup>
 
-  <Target Name="IncrementAuroraVsixVersion" BeforeTargets="MergeVsixManifestFile" Condition="'$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true'">
+  <Target Name="IncrementAuroraVsixVersion" BeforeTargets="MergeVsixManifestFile" Condition="'$(AuroraSkipVsixVersionBump)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true'">
     <Error Text="AuroraScript VSIX manifest was not found: $(AuroraVsixManifest)" Condition="!Exists('$(AuroraVsixManifest)')" />
     <Error Text="AuroraScript VSIX version bump script was not found: $(AuroraVsixVersionBumpScript)" Condition="!Exists('$(AuroraVsixVersionBumpScript)')" />
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(AuroraVsixVersionBumpScript)&quot; &quot;$(AuroraVsixManifest)&quot;" />

@@ -366,7 +366,7 @@ public sealed class AuroraLanguageServer : IDisposable
             ["serverInfo"] = new JsonObject
             {
                 ["name"] = "AuroraScript Language Server",
-                ["version"] = "4.0.0"
+                ["version"] = typeof(AuroraLanguageServer).Assembly.GetName().Version!.ToString(3)
             },
             ["capabilities"] = new JsonObject
             {

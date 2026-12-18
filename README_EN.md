@@ -9,7 +9,7 @@
 # AuroraScript
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-4.0.0-orange.svg)](src/AuroraScript.csproj)
+[![Version](https://img.shields.io/badge/version-5.0.0-orange.svg)](src/AuroraScript.csproj)
 [![Target](https://img.shields.io/badge/.NET-8.0%20%7C%209.0%20%7C%2010.0-blueviolet.svg)](src/AuroraScript.csproj)
 
 AuroraScript is a lightweight scripting engine for .NET hosts. It compiles scripts to CIL for CLR/JIT execution, making it suitable for embedded rules, business logic, configurable workflows, hot patches, and small expressions.
@@ -27,7 +27,7 @@ Its syntax borrows familiar JavaScript-style expressions, objects, arrays, closu
 ## Install
 
 ```bash
-dotnet add package AuroraScript.JIT --version 4.0.0
+dotnet add package AuroraScript.JIT --version 5.0.0
 ```
 
 The package targets `net8.0`, `net9.0`, and `net10.0`. `Dynamic` and `OnlyRun` work on all targets; `Persistence` requires `net9.0` or later.
