@@ -1,10 +1,10 @@
 # AuroraScript Performance Best Practices
 
-This document lists practical rules that match AuroraScript.JIT compiler and runtime behavior.
+Define the workload, baseline and acceptance target in terms of time, allocations or throughput. Preserve observable results, exceptions and side effects.
 
 ## Inspect a hot path
 
-Compile with `aurora_analyze_script`. Match the function and source span to the loop or call under study. Sites are selected static observations. A missing site alone cannot prove that an operation is absent.
+For static evidence, `aurora_analyze_script` reports selected emission sites. Match the function and source span to the loop or call under study. A missing site alone cannot prove that an operation is absent.
 
 | Observation | Decision |
 |---|---|
@@ -14,7 +14,7 @@ Compile with `aurora_analyze_script`. Match the function and source span to the 
 | `ObjectConstruction`, `ArrayConstruction`, `ClosureConstruction` inside a loop | Measure allocations. Preserve identity and capture lifetime when evaluating reuse. |
 | `ModuleRead` | Check the declared contract across every writer before making it stronger. |
 
-Use a reference implementation to compare results, exceptions and side effects. Warm both versions under identical host settings and alternate their order. Measure elapsed time and allocated bytes separately for the full workload and the kernel.
+Warm both versions under identical host settings and alternate their order. Measure elapsed time and allocated bytes separately for the full workload and the kernel.
 
 ## Compilation Mode
 

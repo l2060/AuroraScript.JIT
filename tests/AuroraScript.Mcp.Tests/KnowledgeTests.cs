@@ -170,26 +170,176 @@ public class KnowledgeTests(McpHost host)
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("[4,null,0,1,3]"), run["result"]), run.ToString());
     }
 
-    [Fact]
-    public async Task DesignPromptUsesOnlyTheRequestedExample()
-    {
-        async Task<string> Prompt(string? pattern) =>
-            (await host.Request("prompts/get", new
-            {
-                name = "aurora_design_script", arguments = new { task = "Calculate area", pattern }
-            }))["messages"]![0]!["content"]!["text"]!.ToString();
+    private async Task<string> Prompt(object arguments) =>
+        (await host.Request("prompts/get", new { name = "aurora_design_script", arguments }))
+        ["messages"]![0]!["content"]!["text"]!.ToString();
 
-        var core = await host.Text("get_document", new { id = "guide" });
-        var plain = await Prompt(null);
-        Assert.Contains(core, plain);
+    private async Task<string[]> CodeBlocks(string id, string language)
+    {
+        var guide = await host.Text("get_document", new { id });
+        return Regex.Matches(guide.ReplaceLineEndings("\n"), $@"```{language}\n(.*?)\n```", RegexOptions.Singleline)
+            .Select(m => m.Groups[1].Value).ToArray();
+    }
+
+    private async Task<JsonNode[]> Requests(string id) =>
+        (await CodeBlocks(id, "json")).Select(s => JsonNode.Parse(s)!).ToArray();
+
+    [Fact]
+    public async Task PromptSupportsShortGoalsAndThePublishedTemplates()
+    {
+        var prompts = (await host.Request("prompts/list"))["prompts"]!.AsArray();
+        var prompt = prompts.Single(p => p!["name"]!.ToString() == "aurora_design_script")!;
+        var fields = prompt["arguments"]!.AsArray().ToDictionary(a => a!["name"]!.ToString());
+        Assert.Equal("task", Assert.Single(fields, p => p.Value!["required"]?.GetValue<bool>() == true).Key);
+
+        var plain = await Prompt(new { task = "Calculate area" });
+        Assert.Contains("Calculate area", plain);
+        Assert.Contains("Deliverables", plain);
+        Assert.Contains("Acceptance criteria", plain);
+        Assert.DoesNotContain(await host.Text("get_document", new { id = "guide" }), plain);
         Assert.DoesNotContain("Example from", plain);
-        var native = await Prompt("NativeType");
-        Assert.Contains("[return: ScriptDoc(", native);
-        Assert.DoesNotContain("Example from", native);
-        var reload = await Prompt("hot-reload");
-        Assert.Contains(await host.Text("get_document", new { id = "hot-reload" }), reload);
-        var example = await Prompt("types");
-        Assert.Contains("valid/dynamic-input.as", example);
-        Assert.DoesNotContain("valid/packed-scale.as", example);
+
+        var requests = await Requests("guide");
+        Assert.NotEmpty(requests);
+        foreach (var args in requests)
+        {
+            var message = await Prompt(args);
+            foreach (var (name, value) in args.AsObject())
+            {
+                Assert.Contains(name, fields.Keys);
+                if (name != "pattern") Assert.Contains(value!.ToString(), message);
+            }
+        }
+        foreach (var args in new object[] { new { }, new { task = " " }, new { task = "x", pattern = "unknown" },
+                     new { task = "x", acceptance = 42 } })
+            await host.Request("prompts/get", new { name = "aurora_design_script", arguments = args }, expectError: true);
+    }
+
+    [Fact]
+    public async Task PromptUsesOnlyTheSelectedReference()
+    {
+        Task<string> For(string pattern) => Prompt(new { task = "Implement", pattern });
+        Assert.Equal(await For("jobs"), await For("callable"));
+        Assert.Equal(await For("packed"), await For("packed-array"));
+        Assert.Equal(await For("NativeType"), await For("script-doc"));
+        var topics = await host.Tool("get_document", new { id = "guidance" });
+        foreach (var (topic, rule) in topics.AsObject())
+        {
+            var message = await For(topic);
+            Assert.Contains(rule!["rule"]!.ToString(), message);
+            if (rule["verification"] != null) Assert.Contains(rule["verification"]!.ToString(), message);
+            if (rule["example"] != null)
+            {
+                var guidance = await host.Tool("get_guidance", new { topic });
+                Assert.Contains(guidance["source"]!.ToString(), message);
+                if (guidance["sources"] != null) Assert.Contains(guidance["sources"]!.ToJsonString(), message);
+                Assert.Contains($"returns {guidance["expected"]?.ToJsonString() ?? "null"}.", message);
+            }
+            Assert.DoesNotContain(await host.Text("get_document", new { id = rule["document"] }), message);
+        }
+        Assert.DoesNotContain("valid/packed-scale.as", await For("types"));
+    }
+
+    [Fact]
+    public async Task PublishedScriptRequestsReturnExpectedValues()
+    {
+        async Task Check(string document, params string[] expected)
+        {
+            var requests = await Requests(document);
+            Assert.Equal(expected.Length, requests.Length);
+            for (var i = 0; i < requests.Length; i++)
+            {
+                var run = await host.Tool("run_script", requests[i]);
+                Assert.True(run["success"]!.GetValue<bool>(), run.ToString());
+                Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected[i]), run["result"]), run.ToString());
+            }
+        }
+        await Check("script-best-practices", "42", "42", "10");
+        await Check("api", """["a.csv","a.csv","a.csv"]""");
+    }
+
+    [Fact]
+    public async Task ModuleTemplateAndItsDependencyWorkTogether()
+    {
+        var scripts = await CodeBlocks("script-best-practices", "as");
+        var run = await host.Tool("run_script", new
+        {
+            source = scripts[0], sources = new Dictionary<string, string> { ["util.as"] = scripts[1] },
+            moduleName = "MAIN", arguments = new[] { "  hi  " }
+        });
+        Assert.True(run["success"]!.GetValue<bool>(), run.ToString());
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"text":"hi","limit":10}"""), run["result"]), run.ToString());
+    }
+
+    [Theory]
+    [InlineData("""{"x":3,"y":4}""", "25")]
+    [InlineData("""{"x":0,"y":0}""", "0")]
+    [InlineData("null", "null")]
+    public async Task PointExampleMeetsTemplateCriteria(string input, string expected)
+    {
+        var example = await host.Tool("get_guidance", new { topic = "types" });
+        var run = await host.Tool("run_script", new
+        {
+            source = example["source"], arguments = new[] { JsonNode.Parse(input) }
+        });
+        Assert.True(run["success"]!.GetValue<bool>(), run.ToString());
+        Assert.True(run.AsObject().ContainsKey("result"));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), run["result"]), run.ToString());
+    }
+
+    [Fact]
+    public async Task SharedApiPathsExposeBothAccessForms()
+    {
+        const string path = "Path.changeExt";
+        var results = (await host.Tool("search_runtime_api", new { query = path, limit = 2 }))["results"]!.AsArray();
+        var detail = await host.Tool("get_runtime_api", new { path });
+        var instance = Assert.Single(detail["alternatives"]!.AsArray())!;
+        Assert.Equal(path, detail["access"]!.ToString());
+        Assert.Equal("receiver.changeExt", instance["access"]!.ToString());
+        Assert.Equal("string", detail["returns"]!.ToString());
+        Assert.Equal("Path", instance["returns"]!.ToString());
+        Assert.Equal(2, results.Count);
+        Assert.Equal(detail["signature"]!.ToString(), results[0]!["signature"]!.ToString());
+        Assert.Equal(instance["access"]!.ToString(), results[1]!["access"]!.ToString());
+        Assert.Equal(instance["signature"]!.ToString(), results[1]!["signature"]!.ToString());
+    }
+
+    [Fact]
+    public async Task HostApiPathsResolveToPublicMembersAndDocumentedPatterns()
+    {
+        var catalog = await host.Tool("get_document", new { id = "host-api" });
+        var types = catalog["types"]!.AsObject();
+        var list = await host.Tool("get_host_api", new { });
+        Assert.Equal(types.Select(t => t.Key).Order(StringComparer.Ordinal), list["types"]!.AsArray().Select(t => t!.ToString()));
+        foreach (var (name, item) in types)
+        {
+            var type = typeof(AuroraEngine).Assembly.GetType($"{item!["namespace"]}.{name}", throwOnError: true)!;
+            Assert.True(type.IsVisible, name);
+            if (type.IsEnum && item["values"] is JsonArray values)
+                Assert.Equal(type.GetEnumNames().Order(), values.Select(v => v!.ToString()).Order());
+            if (item["members"] is not JsonObject members) continue;
+            foreach (var (member, definition) in members)
+            {
+                var kind = definition!["kind"]!.ToString() switch
+                {
+                    "factory" or "overload" => "method",
+                    var value => value
+                };
+                var clrName = kind == "constructor" ? ".ctor" : member;
+                Assert.True(type.GetMember(clrName).Any(m => m.MemberType.ToString().Equals(kind, StringComparison.OrdinalIgnoreCase)),
+                    $"{name}.{member} should resolve to a public {kind}.");
+            }
+        }
+        foreach (var path in catalog["patterns"]!.AsArray().SelectMany(p => p!["apis"]!.AsArray())
+                     .Select(a => a!.ToString()).Append("AuroraEngine.BuildAsync").Distinct())
+        {
+            var parts = path.Split('.');
+            var response = await host.Tool("get_host_api", new { path });
+            var type = types[parts[0]]!;
+            Assert.Equal(type["namespace"]!.ToString(), response["namespace"]!.ToString());
+            Assert.True(JsonNode.DeepEquals(parts.Length == 1 ? type : type["members"]![parts[1]], response["definition"]), path);
+        }
+        foreach (var path in new[] { "Missing", "AuroraEngine.missing" })
+            await host.Request("tools/call", new { name = "aurora_get_host_api", arguments = new { path } }, expectError: true);
     }
 }

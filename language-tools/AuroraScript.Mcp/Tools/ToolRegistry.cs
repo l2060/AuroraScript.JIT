@@ -25,6 +25,7 @@ internal sealed partial class AuroraMcpServer
     private IEnumerable<Tool> RegisterTools()
     {
         var api = new Lazy<ApiCatalog>(() => new ApiCatalog(_catalog));
+        var hostTypes = new Lazy<JsonObject>(() => _catalog.Load("host-api")["types"]!.AsObject());
         static Task<JsonObject> Json(JsonObject item) => Task.FromResult(ToolJson(item));
         static Task<JsonObject> Text(DocumentCatalog.Resource item) => Task.FromResult(ToolResource(item));
         static JsonObject String(string description) => new() { ["type"] = "string", ["description"] = description };
@@ -89,7 +90,7 @@ internal sealed partial class AuroraMcpServer
             return input;
         }
 
-        yield return new("aurora_get_document", "Read a guide, reference or schema. Start with guide.",
+        yield return new("aurora_get_document", "Read a task template (guide), reference or schema by ID, URI or path.",
             Input(new() { ["id"] = String("ID, URI or path from aurora_list_documents") }, "id"),
             a => Text(_catalog.Find(ReadRequiredString(a, "id"))));
         yield return new("aurora_list_documents", "List available programming resources.",
@@ -99,11 +100,14 @@ internal sealed partial class AuroraMcpServer
             a => Json(_catalog.Guidance(ReadRequiredString(a, "topic"))));
         yield return new("aurora_list_features", "List language features and syntax.", Input(new()),
             _ => Text(_catalog.Find("features")));
-        yield return new("aurora_search_runtime_api", "Find runtime members and signatures.",
-            Input(new() { ["query"] = String("API name or text"), ["limit"] = new JsonObject { ["type"] = "integer" } }, "query"),
+        yield return new("aurora_search_runtime_api", "Find script built-ins by name or text. Results include signatures and member access.",
+            Input(new() { ["query"] = String("API name or text"), ["limit"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 100, ["default"] = 20 } }, "query"),
             a => Json(api.Value.SearchRuntimeApi(a)));
-        yield return new("aurora_get_runtime_api", "Look up a runtime signature by path.",
+        yield return new("aurora_get_runtime_api", "Get a script API definition by path. Same-name signatures with different access appear in alternatives.",
             Input(new() { ["path"] = String("Example: Array.push") }, "path"), a => Json(api.Value.GetRuntimeApi(a)));
+        yield return new("aurora_get_host_api", "Look up a .NET host type or member, including overloads. Omit path to list types.",
+            Input(new() { ["path"] = String("Case-sensitive Type or Type.Member, e.g. AuroraEngine.BuildAsync") }),
+            a => Json(ApiCatalog.GetHostApi(hostTypes.Value, a)));
         yield return new("aurora_generate_native_declarations", "Extract native type declarations and ScriptDoc comments from @global() source. For C# export use CompilerOptions.GenerateNativeDeclarations(). Returns plain text by default. Supply outputPath to write a file and receive a JSON receipt.",
             NativeInput(new()
             {
@@ -139,11 +143,11 @@ internal sealed partial class AuroraMcpServer
             Input(Compile(Invocation(Source())), "source"), async a => ToolJson(await ScriptCompilerService.CompileAsync(a, analyze: true, compact: true)));
         yield return new("aurora_check_file", "Compile a workspace entry with optional source overlays.",
             Input(Compile(FileEntry()), "rootDirectory", "entryPath"), async a => ToolJson(await ScriptCompilerService.CompileAsync(a, file: true)));
-        yield return new("aurora_build_workspace", "Compile every script in a workspace.", Input(Compile(Workspace()), "rootDirectory"),
+        yield return new("aurora_build_workspace", "Compile the workspace and return success and diagnostics.", Input(Compile(Workspace()), "rootDirectory"),
             async a => ToolJson(await ScriptCompilerService.CompileAsync(a, file: true, workspace: true)));
-        yield return new("aurora_run_script", "Run trusted source in a time-limited worker. Use an explicit module for named execution.",
+        yield return new("aurora_run_script", "Compile and run a trusted block or named module. Check success, result and console output. No host packages or hot reload.",
             Input(Run(Source()), "source"), async a => ToolJson(await ExecutionWorker.ExecuteAsync(a, false)));
-        yield return new("aurora_run_file", "Run a trusted workspace entry in a time-limited worker.",
+        yield return new("aurora_run_file", "Compile and run a trusted workspace entry by moduleName. No host packages or hot reload.",
             Input(Run(FileEntry()), "rootDirectory", "entryPath", "moduleName"),
             async a => ToolJson(await ExecutionWorker.ExecuteAsync(a, true)));
     }

@@ -100,7 +100,7 @@ internal sealed partial class AuroraMcpServer
                 ["name"] = "AuroraScript.Mcp",
                 ["version"] = typeof(AuroraMcpServer).Assembly.GetName().Version!.ToString(3)
             },
-            ["instructions"] = "Start with aurora_get_document(id=guide) or aurora_get_guidance(topic=types). Choose input contracts and data structures first. Before writing hot patches, read aurora_get_document(id=hot-reload) for module eligibility, patch sources and host checks. For XML documents use aurora_get_guidance(topic=xml) and aurora_get_document(id=xml). For project NativeTypes query aurora_get_native_type with rootDirectory or native.global.as and check all matching overloads and defaults. For C# host exports and ScriptDoc use aurora_get_document(id=script-doc). Keep native.global.as separate from manual globals. Compile with aurora_check_script or aurora_check_file. Use aurora_analyze_script for selected compiler facts. Run only trusted inputs. Measure performance independently.",
+            ["instructions"] = "Use aurora_get_guidance for focused examples or aurora_get_document(id=guide) for task templates as needed. Verify deliverables against the requested behavior. Run only trusted code. Confirm host-specific behavior on the configured host.",
             ["capabilities"] = new JsonObject
             {
                 ["prompts"] = new JsonObject(),

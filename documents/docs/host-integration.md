@@ -4,7 +4,7 @@ Version target: AuroraScript.JIT 4.0.0
 
 This document describes the .NET host-side API used to embed AuroraScript, load scripts from custom stores, expose CLR services, run modules and blocks, and apply runtime patches.
 
-Use `schema/host-api.json` for a machine-readable API index. Use `schema/runtime-api.json` for APIs visible inside AuroraScript code.
+Look up .NET members such as `AuroraEngine.BuildAsync` with `aurora_get_host_api` or the [host catalog](../schema/host-api.json). See [API lookup](api-reference.md) for script calls and project exports.
 
 ## Engine Setup
 
@@ -1200,9 +1200,9 @@ Stable modules still allow writes to mutable state. Runtime properties do not af
 
 Preserve existing typed variable contracts, visibility and script type layouts. A retained function reference still executes its original code and reads live module state. The compiler checks declarations across participating modules before running initializers. A conflict raises `AuroraCompilationException`. Script exceptions during initialization can leave earlier writes in place.
 
-## MCP workflow
+## Verify host behavior
 
-Check host signatures in `host-api` and script calls in `runtime-api`. For workspace checks use `aurora_check_file` with a root, entry path and optional source overlays. Use `aurora_build_workspace` to compile the full resolver set. Validate application-specific Native registrations in the configured host. Use the [programming guide](ai-programming-guide.md) for the script boundary.
+Check a workspace entry with `aurora_check_file` or the full resolver set with `aurora_build_workspace`. For host-dependent behavior, exercise the real registration, resolver and domain configuration. Compare return values, exceptions and state changes against the [task criteria](ai-programming-guide.md).
 
 ## XML documents
 

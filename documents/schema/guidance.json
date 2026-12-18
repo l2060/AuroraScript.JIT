@@ -22,7 +22,7 @@
     "condition": "For a dynamic module, send only changes in an incremental patch. Use existing module constants, enums, native functions and dynamic properties by name. Replace the complete module to change non-exported module constants, enums or native functions and reset state. Keep typed variable contracts and script layouts.",
     "document": "hot-reload",
     "example": "valid/hot-reload.as",
-    "verification": "Run the initial example in MCP. Read aurora_get_document(id=hot-reload) for both patch sources. Test the sequence in one host domain with HotReload enabled. TEST.run(10) returns 16, 22, then 26."
+    "verification": "Check state and results in one host domain with HotReload enabled. MCP runs the baseline only. For the two patches in the hot-reload guide, TEST.run(10) returns 16, 22, then 26 across the sequence."
   },
   "module-variable": {
     "rule": "Declare a stable mutable binding once, such as var Number rate = 1.5.",
@@ -40,7 +40,8 @@
     "language": "csharp",
     "rule": "Use NativeType for the script name, Export for the public surface and ScriptDoc for type, member, parameter and return documentation.",
     "condition": "When implementing a C# host type, register it with WithNativeTypes and generate native.global.as from the same compiler options.",
-    "document": "script-doc"
+    "document": "script-doc",
+    "verification": "Compare signatures and defaults with aurora_validate_native_declarations using fresh host output as expected. Exercise the exported calls on the registered host."
   },
   "native-object": {
     "rule": "Construct a registered native type with its exported constructor.",

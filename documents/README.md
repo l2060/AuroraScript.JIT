@@ -1,6 +1,6 @@
 # AuroraScript language pack
 
-Start with the [AI programming guide](docs/ai-programming-guide.md). Select a [topic](schema/guidance.json) for a rule, its conditions and a runnable input. Use the [example manifest](examples/examples.manifest.json) to reproduce results. For entries with a `projectFile` use the repository-relative source. The MCP package embeds it at the manifest path. Supply any `sources` map from the entry with the request.
+[Task templates](docs/ai-programming-guide.md) cover goals, deliverables and acceptance checks. [Guidance topics](schema/guidance.json) link decisions to examples. To reproduce a case from the [manifest](examples/examples.manifest.json), pass its inputs and `sources` map. For a `projectFile` use the repository-relative source. MCP embeds it at the manifest path.
 
 | Question | Resource |
 |---|---|
@@ -10,5 +10,6 @@ Start with the [AI programming guide](docs/ai-programming-guide.md). Select a [t
 | What syntax and behavior are defined? | [Quick reference](docs/aurora-script-ai.md), [language reference](docs/language-reference.md), [grammar](schema/aurora-script.ebnf) |
 | Which optimizations apply? | [Performance guide](docs/performance-best-practices.md) |
 | How do I read or edit XML? | [XML document API](docs/xml.md) and [runnable example](examples/valid/xml.as) |
-| Which API is available? | [Script API](schema/runtime-api.json), [host API](schema/host-api.json), [host integration](docs/host-integration.md) |
+| Which API is available? | [Lookup examples](docs/api-reference.md), [script API](schema/runtime-api.json), [host API](schema/host-api.json), [host integration](docs/host-integration.md) |
+| How do I expose project types? | [ScriptDoc and native declarations](docs/script-doc.md) |
 | What does a diagnostic mean? | [Diagnostic codes](schema/diagnostics.json) and [result schema](schema/diagnostics.schema.json) |

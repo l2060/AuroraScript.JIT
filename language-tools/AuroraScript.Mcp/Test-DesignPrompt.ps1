@@ -51,23 +51,31 @@ try {
             throw "Unexpected diagnostic for $path. $result"
         }
     }
-    $guide = Invoke-AuroraTool 'get_document' @{ id = 'guide' }
+    $api = Invoke-AuroraTool 'get_host_api' @{ path = 'AuroraEngine.BuildAsync' } | ConvertFrom-Json
+    if (!$api.definition.overloads) { throw 'Missing host overloads' }
+    $api = Invoke-AuroraTool 'get_runtime_api' @{ path = 'Path.changeExt' } | ConvertFrom-Json
+    if ($api.access -ne 'Path.changeExt' -or $api.alternatives[0].access -ne 'receiver.changeExt') {
+        throw 'Missing Path access forms'
+    }
     $manifest = Invoke-AuroraTool 'list_examples' @{ kind = 'valid' } | ConvertFrom-Json
     foreach ($pattern in 'jobs', 'packed') {
         $path = if ($pattern -eq 'jobs') { 'valid/typed-jobs.as' } else { 'valid/packed-scale.as' }
         $example = $manifest.valid | Where-Object path -eq $path
         $source = Invoke-AuroraTool 'get_example' @{ path = $path }
-        $prompt = Invoke-AuroraRequest 'prompts/get' @{
-            name = 'aurora_design_script'
-            arguments = @{ task = 'Design a module'; pattern = $pattern }
+        $request = @{
+            task = if ($pattern -eq 'jobs') { 'Double two job inputs and count completions' } else { 'Scale a packed batch twice' }
+            deliverables = 'A runnable module and regression checks'
+            acceptance = "Return $($example.expected | ConvertTo-Json -Compress)"
+            constraints = 'Keep input unchanged'
+            pattern = $pattern
         }
+        $prompt = Invoke-AuroraRequest 'prompts/get' @{ name = 'aurora_design_script'; arguments = $request }
         $message = $prompt.messages[0].content.text
-        if (!$example -or !$message.Contains($source) -or !$message.Contains($guide)) { throw "Incomplete prompt for $path" }
-        $params = @{ source = $source }
-        $check = Invoke-AuroraTool 'check_script' $params | ConvertFrom-Json
-        $lint = Invoke-AuroraTool 'validate_best_practices' $params | ConvertFrom-Json
-        if (!$check.valid -or !$lint.valid) { throw "Validation failed for $path" }
-        $params.methodName = $example.entry
+        foreach ($field in 'task', 'deliverables', 'acceptance', 'constraints') {
+            if (!$message.Contains($request[$field])) { throw "Missing $field for $path" }
+        }
+        if (!$example -or !$message.Contains($source)) { throw "Missing reference for $path" }
+        $params = @{ source = $source; moduleName = $example.moduleName; methodName = $example.entry }
         $run = Invoke-AuroraTool 'run_script' $params | ConvertFrom-Json
         if (!$run.success -or ($run.result | ConvertTo-Json -Compress) -ne ($example.expected | ConvertTo-Json -Compress)) {
             throw "Unexpected result for $path"

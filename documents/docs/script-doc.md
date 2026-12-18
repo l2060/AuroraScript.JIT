@@ -105,11 +105,14 @@ public sealed partial class Counter : ScriptObject
 
 Use `const Counter tasks = new Counter(0);` and call `tasks.increment()`. Document only script-visible parameters. Context and implicit receiver parameters stay inside the host. Use `[return: ScriptDoc(...)]` for a method result. Use plain text, including line breaks where needed. The generator supplies the comment prefixes and tags.
 
-## Verify with MCP
+## Verify the exported API
 
-1. Run the host export. Keep hand-written globals in `global.as` and generated types in `native.global.as`. Each global name belongs to one file.
-2. Call `aurora_get_native_type` with `{"rootDirectory":"D:/game/scripts","name":"Stats"}`. Check `description`, `members[].signature`, `parameters[].description` and `returns`. Match each overload by static or instance access, argument count and types.
-3. Call `aurora_validate_native_declarations` with `sourcePath` for syntax and duplicate declarations. To compare signatures, pass fresh `GenerateNativeDeclarations()` text in `expected` along with the file path. Check `compared` and `differences`.
-4. Run `aurora_build_workspace` for cross-file diagnostics. Exercise each exported call on the host that registers the type.
+Keep hand-written globals in `global.as` and generated types in `native.global.as`. Each name belongs to one file.
 
-See [host integration](host-integration.md) for registration and execution details.
+| Question | Evidence |
+|---|---|
+| What do script authors see? | `aurora_get_native_type` with `{"rootDirectory":"D:/game/scripts","name":"Stats"}` returns `description`, `members[].signature`, parameter descriptions and `returns` for the exported overloads |
+| Do signatures match the host? | Pass `sourcePath` and fresh `GenerateNativeDeclarations()` output as `expected` to `aurora_validate_native_declarations`. Expect `valid=true`, `compared=true` and no differences |
+| Can callers use the API? | `aurora_build_workspace` checks cross-file resolution. On the registered host, `Stats.mean(2, 4)` returns `3` and a new `Counter(0)` returns `1` on the first `increment()` |
+
+See [API lookup](api-reference.md) and [host integration](host-integration.md) for overload selection, registration and execution.

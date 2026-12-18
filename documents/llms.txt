@@ -1,12 +1,11 @@
 # AuroraScript
 
-Read the [programming guide](docs/ai-programming-guide.md). Choose a [topic](schema/guidance.json) and use the [reference index](README.md) for details.
+[Task templates](docs/ai-programming-guide.md) · [Reference index](README.md) · [API lookup](docs/api-reference.md)
 
-- Use aurora_get_guidance for a decision and a tested example.
-- For hot reload use aurora_get_guidance(topic=hot-reload) and the [patch guide](docs/hot-reload.md). Classify the module and verify changes in a single hot-reload-enabled host domain.
-- Use aurora_get_guidance(topic=xml) and the [XML API](docs/xml.md) for XmlDocument and XmlElement navigation, namespaces and safe edits.
-- Look up signatures with aurora_search_runtime_api and aurora_get_runtime_api.
-- For C# NativeType and Export examples use aurora_get_guidance(topic=ScriptDoc). Generate native.global.as with CompilerOptions.GenerateNativeDeclarations(). Query project types with aurora_get_native_type(rootDirectory=...) and verify signatures with aurora_validate_native_declarations.
-- Compile with aurora_check_script or aurora_check_file. Use aurora_analyze_script for selected static emission sites and conditional recommendations.
-- Inspect diagnostics with aurora_explain_diagnostic using the code in the result.
-- Verify trusted sources with aurora_run_script or aurora_run_file. Check expected output, side effects and boundary inputs. Measure elapsed time and allocations on the intended host.
+Describe the outcome, deliverables and acceptance criteria. The MCP prompt `aurora_design_script` accepts a goal alone in `task`. Use `aurora_get_guidance` for a focused example when useful.
+
+- [Modules and blocks](docs/script-authoring-best-practices.md) · [Typed boundaries](docs/typed-patterns.md) · [XML](docs/xml.md)
+- [Host integration](docs/host-integration.md) · [Native exports](docs/script-doc.md) · [Hot reload](docs/hot-reload.md)
+- [Diagnostics](schema/diagnostics.json) · [Performance](docs/performance-best-practices.md) · [Test fixtures](examples/examples.manifest.json)
+
+Verify the requested behavior, fix failures and repeat affected checks. Execute only trusted sources. Distinguish measured results from host assumptions.

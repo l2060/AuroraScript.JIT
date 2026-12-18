@@ -69,6 +69,8 @@ Console.WriteLine(result); // 42
 
 ## Documentation
 
+[Task templates and acceptance examples](documents/docs/ai-programming-guide.md) · [MCP configuration](language-tools/AuroraScript.Mcp/README.md) · [API lookup](documents/docs/api-reference.md)
+
 The detailed overview, tutorials, per-object API Reference, benchmark data, MCP, language server, and Visual Studio extension documentation live in the Wiki:
 
 - [Wiki home](https://github.com/l2060/AuroraScript.JIT/wiki)

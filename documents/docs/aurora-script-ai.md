@@ -2,7 +2,7 @@
 
 Version target: AuroraScript.JIT 4.0.0
 
-Use the [programming guide](ai-programming-guide.md) for design choices and the [language reference](language-reference.md) for detailed semantics.
+[Task templates](ai-programming-guide.md) · [API lookup](api-reference.md) · [Language reference](language-reference.md)
 
 ## File And Module Model
 
@@ -29,7 +29,7 @@ Use the [programming guide](ai-programming-guide.md) for design choices and the 
 - Different protocols or non-overlapping roots are isolated script namespaces, such as `mem://overlay/` versus `d:/project/scripts/`.
 - Host-side `DynamicPatch` / `ReplacePatch` / `IncrementalPatch` string overloads require an absolute file path or virtual full path under the current resolver root.
 - Script-side `HotPatch.replace` and `HotPatch.incremental` should pass only `script` when patching the current module. If a module path is supplied, relative paths resolve from the current module full path.
-- For [hot reload](hot-reload.md), use `aurora_get_guidance(topic=hot-reload)` and `aurora_get_document(id=hot-reload)` for a tested sequence.
+- The [hot reload guide](hot-reload.md) includes a tested patch sequence.
 - Check for `export const`, `export enum` and `export native func` before writing a patch. Any of these declarations, including those brought in by `include`, makes the entire module stable. Both patch modes reject stable modules and cannot introduce stable exports. Use `import` to reuse a stable dependency from a dynamic module.
 - In incremental patches, reference existing module constants, enums and native functions without redeclaring them. Full replacement of a dynamic module rebuilds these declarations and resets state. Keep typed variable contracts and script type layouts intact.
 - An existing runtime module property such as `RATE` is available by name in an incremental patch. Its current value can change type. Use ordinary dynamic operations when a type is unknown.

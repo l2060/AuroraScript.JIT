@@ -69,6 +69,8 @@ Console.WriteLine(result); // 42
 
 ## 文档
 
+[任务模板与验收示例](documents/docs/ai-programming-guide.md) · [MCP 配置与调用](language-tools/AuroraScript.Mcp/README.md) · [API 查询](documents/docs/api-reference.md)
+
 请在 Wiki 查阅详细介绍、教程、逐对象 API Reference、性能基准、MCP、语言服务器和 Visual Studio 扩展文档。
 
 - [Wiki 首页](https://github.com/l2060/AuroraScript.JIT/wiki)

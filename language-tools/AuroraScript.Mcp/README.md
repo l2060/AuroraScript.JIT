@@ -1,6 +1,6 @@
 # AuroraScript MCP
 
-面向脚本编写与性能分析的 stdio 服务。先确认调用方式、宿主能力、输入规模和预期输出，再选择算法、类型边界和数据结构。
+通过 stdio 提供 AuroraScript 任务模板、API 查询、编译诊断和可信脚本执行。
 
 ## 安装与配置
 
@@ -20,14 +20,38 @@ tool_timeout_sec = 60
 enabled = true
 ```
 
-## AI 工作流程
+## 任务模板
 
-1. 读取 `aurora_get_document(id=guide)`。需要完整示例时，调用 `aurora_design_script` 并提供 `task`，通过 `pattern` 选择下列主题。也可使用 `jobs` 和 `packed`。省略时只加载核心编程指南。
-2. 用 `aurora_get_guidance` 获取某个决策的适用条件、示例源码、参数和预期结果。`topic` 支持 `types`、`inference`、`module-variable`、`hot-reload`、`script-object`、`native-object`、`callable`、`numeric`、`integer`、`packed-array`、`loop`、`allocation`、`string`、`interop`、`error-handling`、`scratch`、`xml` 和 `astar`。
-3. 通过 `aurora_search_runtime_api` 和 `aurora_get_runtime_api` 核对宿主 API。应用程序专有的 Native 类型和包需要在目标宿主验证。`@global()` 声明描述外部契约，实际能力由宿主注册。
-4. 对内存源码使用 `aurora_check_script` 或 `aurora_analyze_script`。工作区使用 `aurora_check_file` 或 `aurora_build_workspace`。用 `aurora_explain_diagnostic(code=AS2101)` 等编号查询规则和处理方式。
-5. 用 `aurora_run_script` 或 `aurora_run_file` 执行可信脚本，用相同输入比较结果和副作用。性能结论需要在目标环境中测量耗时与分配。
-6. 通过 `aurora_list_documents`、`aurora_list_features`、`aurora_list_examples` 和 `aurora_get_example` 查阅语言参考和测试用例。
+`aurora_design_script` 是 MCP 提示词。客户端通过 `prompts/get` 获取任务消息，代理据此实现和验证。只有 `task` 必填，明确目标后可直接开始。下面是 `params` 示例。
+
+```json
+{
+  "name": "aurora_design_script",
+  "arguments": {
+    "task": "计算 JSON 坐标到原点的距离平方。",
+    "deliverables": "导出 TEST.run(raw) 的模块和可复现的用例。",
+    "acceptance": "坐标 (3,4) 返回 25，原点返回 0，null 返回 null。",
+    "constraints": "保持输入对象不变。",
+    "pattern": "types"
+  }
+}
+```
+
+`pattern` 按需附加一个 `aurora_get_guidance` 主题的参考资料。`jobs` 对应 `callable`，`packed` 对应 `packed-array`。通过 `tools/list` 查看可选主题。`aurora_get_document(id=guide)` 提供修复、优化、宿主集成和补丁任务的验收示例。
+
+实现方式由项目和调用方决定。验证交付物时对照实际结果与预期，失败时定位原因、修复并复测。遇到阻塞继续完成独立部分，交代实测结果、重要假设、尚未验证的条件及原因。
+
+## 按需选择工具
+
+| 要解决的问题 | 工具和结果 |
+|---|---|
+| 脚本如何调用内置 API | `aurora_get_runtime_api(path=Path.changeExt)` 返回 `access`、签名和定义。同名实例成员在 `alternatives` 中。名称未知时用 `aurora_search_runtime_api` |
+| .NET 宿主能调用什么 | `aurora_get_host_api(path=AuroraEngine.BuildAsync)` 返回 `namespace` 和 `definition.overloads`。传类型名可读整个类型，省略 `path` 列出类型 |
+| 项目提供哪些原生类型 | `aurora_get_native_type` 读取脚本目录中的声明。实际调用由宿主注册 |
+| 在哪里查用法和用例 | `aurora_get_document(id=api)` 提供查询示例。`aurora_list_documents`、`aurora_list_features`、`aurora_list_examples` 和 `aurora_get_example` 提供参考资料 |
+| 编译能否通过 | `aurora_check_script` 和 `aurora_check_file` 返回 `valid`，`aurora_build_workspace` 返回 `success`。用 `aurora_explain_diagnostic(code=AS2101)` 查询诊断 |
+| 行为是否符合预期 | `aurora_run_script` 或 `aurora_run_file` 编译并执行可信代码，检查 `success`、`result`、输出和副作用。文件执行需要显式 `moduleName` |
+| 优化是否有效 | `aurora_analyze_script` 帮助定位编译位置。在目标宿主用相同输入和 JIT 设置对照预热后的耗时与分配量 |
 
 ## 可选宿主包
 
@@ -106,7 +130,6 @@ dotnet run --project examples/Examples.csproj -c Release -- --export-native-api 
 ## 开发与验证
 
 ```powershell
-dotnet build language-tools/AuroraScript.Mcp -c Release
 dotnet test tests/AuroraScript.Mcp.Tests -c Release
 pwsh -File language-tools/AuroraScript.Mcp/Test-DesignPrompt.ps1
 ```

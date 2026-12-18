@@ -207,13 +207,13 @@
       "summary": "Catalog of NativePackages shipped with AuroraScript.",
       "members": {
         "FileSystem": {
-          "kind": "property",
-          "signature": "static NativePackageDefinition FileSystem",
+          "kind": "field",
+          "signature": "static readonly NativePackageDefinition FileSystem",
           "summary": "Enables the fs package and its file-system APIs."
         },
         "HttpClient": {
-          "kind": "property",
-          "signature": "static NativePackageDefinition HttpClient",
+          "kind": "field",
+          "signature": "static readonly NativePackageDefinition HttpClient",
           "summary": "Enables the http package and its synchronous and callback-based HTTP APIs."
         }
       }
@@ -332,15 +332,25 @@
           "kind": "property",
           "signature": "TextWriter ConsoleErrorOut"
         },
-        "WithMethods": {
+        "WithHotReload": {
           "kind": "method",
-          "overloads": [
-            "RuntimeOptionsBuilder WithHotReload(bool value)",
-            "RuntimeOptionsBuilder WithJsonSerializer(ScriptJsonSerializer value)",
-            "RuntimeOptionsBuilder WithDateTimeFormat(string value)",
-            "RuntimeOptionsBuilder WithConsoleStdOut(TextWriter value)",
-            "RuntimeOptionsBuilder WithConsoleErrorOut(TextWriter value)"
-          ]
+          "signature": "RuntimeOptionsBuilder WithHotReload(bool value)"
+        },
+        "WithJsonSerializer": {
+          "kind": "method",
+          "signature": "RuntimeOptionsBuilder WithJsonSerializer(ScriptJsonSerializer value)"
+        },
+        "WithDateTimeFormat": {
+          "kind": "method",
+          "signature": "RuntimeOptionsBuilder WithDateTimeFormat(string value)"
+        },
+        "WithConsoleStdOut": {
+          "kind": "method",
+          "signature": "RuntimeOptionsBuilder WithConsoleStdOut(TextWriter value)"
+        },
+        "WithConsoleErrorOut": {
+          "kind": "method",
+          "signature": "RuntimeOptionsBuilder WithConsoleErrorOut(TextWriter value)"
         }
       }
     },
@@ -412,16 +422,37 @@
           "signature": "IReadOnlyList<Type> NativeTypes",
           "summary": "Application NativeType classes selected for this engine. Each type must be a sealed top-level ScriptObject with [NativeType], a generated Register method, and no [NativePackage]."
         },
-        "WithMethods": {
+        "WithMode": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder WithMode(CompilationMode value)"
+        },
+        "WithExtName": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder WithExtName(string value)"
+        },
+        "WithMaxDegreeOfParallelism": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder WithMaxDegreeOfParallelism(int value)"
+        },
+        "WithSourceResolver": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder WithSourceResolver(IScriptSourceResolver value)"
+        },
+        "WithNativeTypes": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder WithNativeTypes(params Type[] nativeTypes)"
+        },
+        "AddNativeType": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder AddNativeType<T>()"
+        },
+        "ClearNativeTypes": {
+          "kind": "method",
+          "signature": "CompilerOptionsBuilder ClearNativeTypes()"
+        },
+        "AddNativeTypes": {
           "kind": "method",
           "overloads": [
-            "CompilerOptionsBuilder WithMode(CompilationMode value)",
-            "CompilerOptionsBuilder WithExtName(string value)",
-            "CompilerOptionsBuilder WithMaxDegreeOfParallelism(int value)",
-            "CompilerOptionsBuilder WithSourceResolver(IScriptSourceResolver value)",
-            "CompilerOptionsBuilder WithNativeTypes(params Type[] nativeTypes)",
-            "CompilerOptionsBuilder AddNativeType<T>()",
-            "CompilerOptionsBuilder ClearNativeTypes()",
             "CompilerOptionsBuilder AddNativeTypes()",
             "CompilerOptionsBuilder AddNativeTypes(params Assembly[] assemblies)"
           ]
@@ -464,12 +495,13 @@
           "kind": "property",
           "signature": "bool StackTrace"
         },
-        "WithMethods": {
+        "WithLevel": {
           "kind": "method",
-          "overloads": [
-            "OptimizationOptionsBuilder WithLevel(OptimizeOptions value)",
-            "OptimizationOptionsBuilder WithStackTrace(bool value)"
-          ]
+          "signature": "OptimizationOptionsBuilder WithLevel(OptimizeOptions value)"
+        },
+        "WithStackTrace": {
+          "kind": "method",
+          "signature": "OptimizationOptionsBuilder WithStackTrace(bool value)"
         }
       }
     },
@@ -510,12 +542,13 @@
           "kind": "property",
           "signature": "bool Confused"
         },
-        "WithMethods": {
+        "WithAssemblyFile": {
           "kind": "method",
-          "overloads": [
-            "OutputOptionsBuilder WithAssemblyFile(string value)",
-            "OutputOptionsBuilder WithConfused(bool value)"
-          ]
+          "signature": "OutputOptionsBuilder WithAssemblyFile(string value)"
+        },
+        "WithConfused": {
+          "kind": "method",
+          "signature": "OutputOptionsBuilder WithConfused(bool value)"
         }
       }
     },
@@ -567,20 +600,45 @@
           "kind": "method",
           "signature": "static bool Include(this ValueKind valueKind, ValueKind flag)"
         },
-        "SpanReaders": {
+        "TryGetNumber": {
           "kind": "method",
-          "overloads": [
-            "static bool TryGetNumber(this Span<ScriptDatum> source, int index, out double value)",
-            "static bool TryGetInteger(this Span<ScriptDatum> source, int index, out long value)",
-            "static bool TryGetInt32(this Span<ScriptDatum> source, int index, out int value)",
-            "static bool TryGetStrictNumber(this Span<ScriptDatum> source, int index, out double value)",
-            "static bool TryGetString(this Span<ScriptDatum> source, int index, out string value)",
-            "static bool TryGetObject(this Span<ScriptDatum> source, int index, out ScriptObject value)",
-            "static bool TryGetEnumerator(this Span<ScriptDatum> source, int index, out ScriptEnumerator value)",
-            "static bool TryGetFunction(this Span<ScriptDatum> source, int index, out ClosureFunction value)",
-            "static bool TryGetBoolean(this Span<ScriptDatum> source, int index, out bool value)",
-            "static bool TryGetRef(this Span<ScriptDatum> source, int index, ref ScriptDatum value)"
-          ]
+          "signature": "static bool TryGetNumber(this Span<ScriptDatum> source, int index, out double value)"
+        },
+        "TryGetInteger": {
+          "kind": "method",
+          "signature": "static bool TryGetInteger(this Span<ScriptDatum> source, int index, out long value)"
+        },
+        "TryGetInt32": {
+          "kind": "method",
+          "signature": "static bool TryGetInt32(this Span<ScriptDatum> source, int index, out int value)"
+        },
+        "TryGetStrictNumber": {
+          "kind": "method",
+          "signature": "static bool TryGetStrictNumber(this Span<ScriptDatum> source, int index, out double value)"
+        },
+        "TryGetString": {
+          "kind": "method",
+          "signature": "static bool TryGetString(this Span<ScriptDatum> source, int index, out string value)"
+        },
+        "TryGetObject": {
+          "kind": "method",
+          "signature": "static bool TryGetObject(this Span<ScriptDatum> source, int index, out ScriptObject value)"
+        },
+        "TryGetEnumerator": {
+          "kind": "method",
+          "signature": "static bool TryGetEnumerator(this Span<ScriptDatum> source, int index, out ScriptEnumerator value)"
+        },
+        "TryGetFunction": {
+          "kind": "method",
+          "signature": "static bool TryGetFunction(this Span<ScriptDatum> source, int index, out ClosureFunction value)"
+        },
+        "TryGetBoolean": {
+          "kind": "method",
+          "signature": "static bool TryGetBoolean(this Span<ScriptDatum> source, int index, out bool value)"
+        },
+        "TryGetRef": {
+          "kind": "method",
+          "signature": "static bool TryGetRef(this Span<ScriptDatum> source, int index, ref ScriptDatum value)"
         }
       },
       "notes": [
@@ -594,17 +652,17 @@
       "members": {
         "FileSystem": {
           "kind": "factory",
-          "signature": "FileSystemScriptSourceResolver FileSystem(string root, Encoding encoding = null)",
+          "signature": "static FileSystemScriptSourceResolver FileSystem(string root, Encoding encoding = null)",
           "summary": "Creates a file-system resolver rooted at a directory."
         },
         "Memory": {
           "kind": "factory",
-          "signature": "MemorySourceResolver Memory(string root = \"mem://\")",
+          "signature": "static MemorySourceResolver Memory(string root = \"mem://\")",
           "summary": "Creates an in-memory virtual source resolver rooted at the supplied source namespace."
         },
         "Composite": {
           "kind": "factory",
-          "signature": "CompositeScriptSourceResolver Composite(params IScriptSourceResolver[] resolvers)",
+          "signature": "static CompositeScriptSourceResolver Composite(params IScriptSourceResolver[] resolvers)",
           "summary": "Creates an ordered resolver composition. The first resolver that resolves a target wins."
         }
       },
@@ -1258,11 +1316,25 @@
         }
       }
     },
+    "AuroraCompilationDiagnosticSeverity": {
+      "kind": "enum",
+      "namespace": "AuroraScript",
+      "values": ["Error", "Warning"]
+    },
     "AuroraCompilationDiagnostic": {
       "kind": "class",
       "namespace": "AuroraScript",
       "summary": "Single script compilation diagnostic exposed to hosts.",
       "members": {
+        "Code": {
+          "kind": "property",
+          "signature": "string Code",
+          "summary": "Stable diagnostic identifier accepted by aurora_explain_diagnostic."
+        },
+        "Severity": {
+          "kind": "property",
+          "signature": "AuroraCompilationDiagnosticSeverity Severity"
+        },
         "Message": {
           "kind": "property",
           "signature": "string Message"
@@ -1399,106 +1471,239 @@
       "namespace": "AuroraScript.Runtime",
       "summary": "Primary host-visible runtime value. Use factories or ClrMarshaller to create values and Kind/TryGet helpers to inspect them.",
       "members": {
-        "Constants": {
+        "Null": {
           "kind": "field",
-          "overloads": [
-            "static readonly ScriptDatum Null",
-            "static readonly ScriptDatum NaN",
-            "static readonly ScriptDatum True",
-            "static readonly ScriptDatum False"
-          ]
+          "signature": "static readonly ScriptDatum Null"
+        },
+        "NaN": {
+          "kind": "field",
+          "signature": "static readonly ScriptDatum NaN"
+        },
+        "True": {
+          "kind": "field",
+          "signature": "static readonly ScriptDatum True"
+        },
+        "False": {
+          "kind": "field",
+          "signature": "static readonly ScriptDatum False"
         },
         "Kind": {
-          "kind": "field",
+          "kind": "property",
           "signature": "ValueKind Kind",
           "notes": [
             "Storage and hot-path dispatch tag. Packed arrays, StringBuffer, Path, and HashMap use ValueKind.Object; call TypeOf or GetTypeName for the script type name."
           ]
         },
         "Number": {
-          "kind": "field",
+          "kind": "property",
           "signature": "double Number"
         },
         "Int64": {
-          "kind": "field",
+          "kind": "property",
           "signature": "long Int64"
         },
         "UInt64": {
-          "kind": "field",
+          "kind": "property",
           "signature": "ulong UInt64"
         },
         "Boolean": {
-          "kind": "field",
+          "kind": "property",
           "signature": "bool Boolean"
         },
         "Object": {
-          "kind": "field",
+          "kind": "property",
           "signature": "ScriptObject Object"
         },
         "String": {
           "kind": "property",
           "signature": "StringValue String"
         },
-        "Factories": {
+        "FromBoolean": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromBoolean(bool value)"
+        },
+        "FromNumber": {
           "kind": "method",
           "overloads": [
-            "static ScriptDatum FromBoolean(bool value)",
             "static ScriptDatum FromNumber(double value)",
-            "static ScriptDatum FromInt64(long value)",
-            "static ScriptDatum FromUInt64(ulong value)",
-            "static ScriptDatum FromString(string value)",
-            "static ScriptDatum FromString(StringValue value)",
-            "static ScriptDatum FromArray(ScriptArray value)",
-            "static ScriptDatum FromDate(DateTime date)",
-            "static ScriptDatum FromDate(DateTimeOffset date)",
-            "static ScriptDatum FromRegex(ScriptRegex value)",
-            "static ScriptDatum FromObject(ScriptObject value)",
-            "static ScriptDatum FromError(ScriptError value)",
-            "static ScriptDatum FromBonding(ClrDatumDelegate value)",
-            "static ScriptDatum FromBondingGetter(ClrGetterDelegate callback)",
-            "static ScriptDatum FromBondingAccessor(ClrGetterDelegate getter, ClrSetterDelegate setter)"
+            "static ScriptDatum FromNumber(int value)",
+            "static ScriptDatum FromNumber(uint value)",
+            "static ScriptDatum FromNumber(long value)"
           ]
         },
-        "Inspect": {
+        "FromInt64": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromInt64(long value)"
+        },
+        "FromUInt64": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromUInt64(ulong value)"
+        },
+        "FromString": {
           "kind": "method",
           "overloads": [
-            "static ScriptObject ToObject(ScriptDatum d)",
-            "static bool IsTrue(ScriptDatum d)",
-            "static bool IsFalse(ScriptDatum d)",
-            "static string GetTypeName(ScriptDatum d)",
-            "static ScriptDatum TypeOf(ScriptDatum d)",
-            "static string ToString(ScriptDatum d)",
-            "static bool TryToNumber(in ScriptDatum d, out double value)",
-            "static bool TryToInteger(in ScriptDatum d, out long value)"
-          ],
+            "static ScriptDatum FromString(StringValue value)",
+            "static ScriptDatum FromString(string value)"
+          ]
+        },
+        "FromArray": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromArray(ScriptArray value)"
+        },
+        "FromPackedArray": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromPackedArray(ScriptPackedArray value)"
+        },
+        "FromDate": {
+          "kind": "method",
+          "overloads": [
+            "static ScriptDatum FromDate(ScriptDate date)",
+            "static ScriptDatum FromDate(DateTime date)",
+            "static ScriptDatum FromDate(DateTimeOffset date)"
+          ]
+        },
+        "FromRegex": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromRegex(ScriptRegex value)"
+        },
+        "FromFunction": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromFunction(ClosureFunction value)"
+        },
+        "FromClrFunction": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromClrFunction(ClrMethodBinding value)"
+        },
+        "FromType": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromType(ScriptType value)"
+        },
+        "FromBonding": {
+          "kind": "method",
+          "overloads": [
+            "static ScriptDatum FromBonding(BondingFunction value)",
+            "static ScriptDatum FromBonding(ClrDatumDelegate value)"
+          ]
+        },
+        "FromBondingGetter": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromBondingGetter(ClrGetterDelegate callback)"
+        },
+        "FromBondingAccessor": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromBondingAccessor(ClrGetterDelegate getter, ClrSetterDelegate setter)"
+        },
+        "FromError": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromError(ScriptError value)"
+        },
+        "FromObject": {
+          "kind": "method",
+          "signature": "static ScriptDatum FromObject(ScriptObject value)"
+        },
+        "ToObject": {
+          "kind": "method",
+          "signature": "static ScriptObject ToObject(ScriptDatum d)"
+        },
+        "IsTrue": {
+          "kind": "method",
+          "signature": "static bool IsTrue(ScriptDatum d)"
+        },
+        "IsFalse": {
+          "kind": "method",
+          "signature": "static bool IsFalse(ScriptDatum d)"
+        },
+        "GetTypeName": {
+          "kind": "method",
+          "signature": "static string GetTypeName(ScriptDatum d)",
           "notes": [
             "TypeOf and GetTypeName match the script typeof operator, including constructor names such as Int8Array and StringBuffer."
           ]
         },
-        "TryGet": {
+        "TypeOf": {
           "kind": "method",
-          "overloads": [
-            "static bool TryGetAnyObject(in ScriptDatum d, out ScriptObject value)",
-            "static bool TryGetScriptObject(in ScriptDatum d, out ScriptObject value)",
-            "static bool TryGetObject(in ScriptDatum d, out ScriptObject value)",
-            "static bool TryGetArray(in ScriptDatum d, out ScriptArray value)",
-            "static bool TryGetString(in ScriptDatum d, out StringValue value)",
-            "static bool TryGetDate(in ScriptDatum d, out ScriptDate value)",
-            "static bool TryGetRegex(in ScriptDatum d, out ScriptRegex value)",
-            "static bool TryGetFunction(in ScriptDatum d, out ClosureFunction value)",
-            "static bool TryGetError(in ScriptDatum d, out ScriptError value)"
+          "signature": "static ScriptDatum TypeOf(ScriptDatum d)",
+          "notes": [
+            "TypeOf and GetTypeName match the script typeof operator, including constructor names such as Int8Array and StringBuffer."
           ]
+        },
+        "ToString": {
+          "kind": "method",
+          "signature": "static string ToString(ScriptDatum d)"
+        },
+        "TryToNumber": {
+          "kind": "method",
+          "signature": "static bool TryToNumber(in ScriptDatum d, out double value)"
+        },
+        "TryToInteger": {
+          "kind": "method",
+          "signature": "static bool TryToInteger(in ScriptDatum d, out long value)"
+        },
+        "TryGetAnyObject": {
+          "kind": "method",
+          "signature": "static bool TryGetAnyObject(in ScriptDatum d, out ScriptObject value)"
+        },
+        "TryGetScriptObject": {
+          "kind": "method",
+          "signature": "static bool TryGetScriptObject(in ScriptDatum value, out ScriptObject result)"
+        },
+        "TryGetObject": {
+          "kind": "method",
+          "signature": "static bool TryGetObject(in ScriptDatum d, out ScriptObject value)"
+        },
+        "TryGetArray": {
+          "kind": "method",
+          "signature": "static bool TryGetArray(in ScriptDatum d, out ScriptArray value)"
+        },
+        "TryGetString": {
+          "kind": "method",
+          "signature": "static bool TryGetString(in ScriptDatum d, out StringValue value)"
+        },
+        "TryGetDate": {
+          "kind": "method",
+          "signature": "static bool TryGetDate(in ScriptDatum d, out ScriptDate value)"
+        },
+        "TryGetRegex": {
+          "kind": "method",
+          "signature": "static bool TryGetRegex(in ScriptDatum d, out ScriptRegex value)"
+        },
+        "TryGetFunction": {
+          "kind": "method",
+          "signature": "static bool TryGetFunction(in ScriptDatum d, out ClosureFunction value)"
+        },
+        "TryGetError": {
+          "kind": "method",
+          "signature": "static bool TryGetError(in ScriptDatum d, out ScriptError value)"
+        },
+        "TryGetType": {
+          "kind": "method",
+          "signature": "static bool TryGetType(in ScriptDatum d, out ScriptType value)"
+        },
+        "TryGetClrBonding": {
+          "kind": "method",
+          "signature": "static bool TryGetClrBonding(in ScriptDatum d, out BondingFunction value)"
+        },
+        "TryGetClrFunction": {
+          "kind": "method",
+          "signature": "static bool TryGetClrFunction(in ScriptDatum d, out ClrMethodBinding value)"
         },
         "Clone": {
           "kind": "method",
           "signature": "static ScriptDatum Clone(in ScriptDatum d, bool deepth = false)"
         },
-        "ImplicitConversions": {
+        "op_Implicit": {
           "kind": "overload",
           "overloads": [
-            "bool -> ScriptDatum",
-            "string -> ScriptDatum",
-            "int/long/float/double and related numeric types -> ScriptDatum"
+            "static implicit operator ScriptDatum(bool value)",
+            "static implicit operator ScriptDatum(string value)",
+            "static implicit operator ScriptDatum(long value)",
+            "static implicit operator ScriptDatum(ulong value)",
+            "static implicit operator ScriptDatum(int value)",
+            "static implicit operator ScriptDatum(uint value)",
+            "static implicit operator ScriptDatum(short value)",
+            "static implicit operator ScriptDatum(ushort value)",
+            "static implicit operator ScriptDatum(double value)",
+            "static implicit operator ScriptDatum(float value)"
           ]
         }
       }
@@ -1510,15 +1715,14 @@
       "summary": "Storage and hot-path dispatch tags for ScriptDatum. Not the script type-name registry.",
       "notes": [
         "Native objects such as Int8Array, StringBuffer, Path, and HashMap stay Object and report identity through ScriptObject.TypeOfValue / ScriptDatum.TypeOf.",
-        "Int64 and UInt64 are privileged exact-integer storage tags. typeof reports \"int64\" / \"uint64\".",
-        "Do not add enum members for new native object types; remaining flag bits are reserved for privileged storage shapes."
+        "Int64 and UInt64 hold exact integers. typeof reports \"int64\" / \"uint64\"."
       ]
     },
     "ObjectFlags": {
       "kind": "enum",
       "namespace": "AuroraScript.Runtime.Types",
-      "values": ["None", "Frozen", "Immutable"],
-      "summary": "Flags controlling ScriptObject mutability."
+      "values": ["None", "Frozen", "Immutable", "ValueEquality"],
+      "summary": "ScriptObject mutability and custom value equality for == and Object.equal."
     },
     "ScriptObject": {
       "kind": "class",
@@ -1678,7 +1882,7 @@
         },
         "Values": {
           "kind": "method",
-          "signature": "Span<ScriptDatum> Values()"
+          "signature": "ReadOnlySpan<ScriptDatum> Values()"
         },
         "ToDatumArray": {
           "kind": "method",
@@ -1840,20 +2044,45 @@
           "kind": "property",
           "signature": "DateTimeOffset DateTime"
         },
-        "Components": {
+        "Year": {
           "kind": "property",
-          "overloads": [
-            "int Year",
-            "int Month",
-            "int Day",
-            "int Hour",
-            "int Minute",
-            "int Second",
-            "int Millisecond",
-            "DayOfWeek DayOfWeek",
-            "int DayOfYear",
-            "long Ticks"
-          ]
+          "signature": "int Year"
+        },
+        "Month": {
+          "kind": "property",
+          "signature": "int Month"
+        },
+        "Day": {
+          "kind": "property",
+          "signature": "int Day"
+        },
+        "Hour": {
+          "kind": "property",
+          "signature": "int Hour"
+        },
+        "Minute": {
+          "kind": "property",
+          "signature": "int Minute"
+        },
+        "Second": {
+          "kind": "property",
+          "signature": "int Second"
+        },
+        "Millisecond": {
+          "kind": "property",
+          "signature": "int Millisecond"
+        },
+        "DayOfWeek": {
+          "kind": "property",
+          "signature": "DayOfWeek DayOfWeek"
+        },
+        "DayOfYear": {
+          "kind": "property",
+          "signature": "int DayOfYear"
+        },
+        "Ticks": {
+          "kind": "property",
+          "signature": "long Ticks"
         },
         "FormatCore": {
           "kind": "method",
@@ -1978,7 +2207,7 @@
       "members": {
         "Constructor": {
           "kind": "constructor",
-          "signature": "ScriptProxy(ScriptObject target, ScriptObject options)"
+          "signature": "ScriptProxy(ScriptObject __object, ScriptObject options)"
         },
         "Define": {
           "kind": "method",
@@ -2051,7 +2280,7 @@
         }
       },
       "notes": [
-        "Implement on an NativeType ScriptObject. Select the type with WithNativeTypes or AddNativeType.",
+        "Implement on a NativeType ScriptObject. Select the type with WithNativeTypes or AddNativeType.",
         "Construction is supplied by the NativeType generator: a parameterless constructor when the type has none, otherwise CreateTypedDocument(). Host code may still write that factory to customize construction. Factories are compiled once per engine.",
         "WriteTypedDocument chooses the canonical body: WriteMember for Vec2 {x 3,y 4}, WriteElement for Vec2 [3,4], WriteValue for User \"a,b\" / State 1 / Flag false. Do not mix those calls on one write.",
         "ReadTypedDocument handles object members, array elements, and scalar values through one TypedDocumentInput.",
@@ -2069,20 +2298,42 @@
           "kind": "method",
           "overloads": [
             "void WriteMember(string name, double value, bool readOnly = false)",
+            "void WriteMember(string name, long value, bool readOnly = false)",
+            "void WriteMember(string name, ulong value, bool readOnly = false)",
             "void WriteMember(string name, bool value, bool readOnly = false)",
             "void WriteMember(string name, string value, bool readOnly = false)",
-            "void WriteMember(string name, ScriptDatum value, bool readOnly = false)",
+            "void WriteMember(string name, ScriptDatum value, bool readOnly = false)"
+          ]
+        },
+        "WriteDynamicMembers": {
+          "kind": "method",
+          "signature": "void WriteDynamicMembers(ScriptObject source)"
+        },
+        "WriteElement": {
+          "kind": "method",
+          "overloads": [
             "void WriteElement(double value)",
+            "void WriteElement(long value)",
+            "void WriteElement(ulong value)",
             "void WriteElement(bool value)",
             "void WriteElement(string value)",
-            "void WriteElement(ScriptDatum value)",
-            "void WriteHexValue(uint value)",
+            "void WriteElement(ScriptDatum value)"
+          ]
+        },
+        "WriteValue": {
+          "kind": "method",
+          "overloads": [
             "void WriteValue(double value)",
+            "void WriteValue(long value)",
+            "void WriteValue(ulong value)",
             "void WriteValue(bool value)",
             "void WriteValue(string value)",
-            "void WriteValue(ScriptDatum value)",
-            "void WriteDynamicMembers(ScriptObject source)"
+            "void WriteValue(ScriptDatum value)"
           ]
+        },
+        "WriteHexValue": {
+          "kind": "method",
+          "signature": "void WriteHexValue(uint value)"
         }
       }
     },
@@ -2449,24 +2700,14 @@
         "TypeName": {
           "kind": "property",
           "signature": "string TypeName"
-        },
-        "NativeReceiverType": {
-          "kind": "property",
-          "signature": "Type NativeReceiverType",
-          "summary": "Optional engine-owned CLR representation for native value instances: string, double, long, or ulong."
-        },
-        "NativeConstructor": {
-          "kind": "property",
-          "signature": "string NativeConstructor",
-          "summary": "Optional exported static Type Core implementing native-receiver call/new construction; its return type must match NativeReceiverType."
         }
       },
       "notes": [
         "A type with instance exports or an exported constructor must derive ScriptObject. Generated code adds the native-instance marker.",
-        "Exactly one public constructor may be marked [Export] to enable native instance construction. Engine-owned native receiver types may instead name a NativeConstructor.",
+        "Exactly one public constructor may be marked [Export] to enable native instance construction.",
         "Ordinary instance methods are registered as non-writable, non-enumerable members of a generated lazy frozen NativePrototype. A user-written constructor on such a type must explicitly call base(NativePrototype); generated constructors do so automatically.",
         "Native fields and getter/setter exports use generated property access overrides rather than prototype members. A type with no ordinary instance methods does not receive NativePrototype and can use the normal ScriptObject constructor.",
-        "Register the generated Type with Type.Register(ScriptObject target) on the engine global, or Define(typeName, Type).",
+        "Select application types with CompilerOptionsBuilder.WithNativeTypes before creating the engine.",
         "Static factory returns of a native instance preserve concrete type inference and direct instance member calls."
       ]
     },
@@ -2536,7 +2777,7 @@
       },
       "notes": [
         "Use the parameterless constructor on at most one public constructor to enable script new.",
-        "CLR static members become script Type members and CLR instance members become script instance members. Use ReceiverExport for a NativeReceiverType instance Core.",
+        "CLR static members become script Type members and CLR instance members become script instance members.",
         "Core methods may prefix ScriptContext ctx and ScriptObject thisObject. Script parameters support double, sbyte, byte, short, ushort, int, uint, bool, string, ScriptDatum, ScriptObject subclasses, trailing defaults, and params double[] or params ScriptDatum[].",
         "A CLR void return is a procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null, matching native func ... void.",
         "params exports generate Datum adapters only; they are not compiler direct-call candidates.",
@@ -2545,30 +2786,6 @@
         "For a CLR property, put Export with an explicit script name and IsGetter = true on its get accessor, not on the property declaration. Proven reads call get_Property directly; dynamic reads use the usual adapter. Preserve script value kinds and conversion behavior when removing a Core wrapper.",
         "Public const and static readonly fields support bool, string, sbyte, byte, short, ushort, int, uint, long, ulong, float and double. GenerateNativeDeclarations includes their values in static const declarations. Registered native object fields preserve their concrete type and identity across constants, properties, parameters and returns. Native object constants have no literal initializer.",
         "Writable and Enumerable default to false for methods and constants. Mutable native instance fields default to writable and all native instance fields default to enumerable unless explicitly overridden. Writable method and constant slots are omitted from the compiler native-call catalog. Native fields and getter/setter exports are routed by generated instance property overrides."
-      ]
-    },
-    "ReceiverExportAttribute": {
-      "kind": "class",
-      "namespace": "AuroraScript.Hosting",
-      "summary": "Marks a public static Core method as an instance member of an engine-owned NativeReceiverType.",
-      "members": {
-        "Constructor": {
-          "kind": "constructor",
-          "overloads": [
-            "ReceiverExportAttribute(string scriptName)",
-            "ReceiverExportAttribute(string scriptName, MatchFailure failure)"
-          ]
-        },
-        "ScriptName": { "kind": "property", "signature": "string ScriptName" },
-        "Failure": { "kind": "property", "signature": "MatchFailure Failure" },
-        "DynamicAdapter": { "kind": "property", "signature": "string DynamicAdapter" },
-        "IsGetter": { "kind": "property", "signature": "bool IsGetter" },
-        "Writable": { "kind": "property", "signature": "bool Writable" },
-        "Enumerable": { "kind": "property", "signature": "bool Enumerable" }
-      },
-      "notes": [
-        "The first Core parameter after an optional ScriptContext is the raw CLR receiver.",
-        "Receiver setters are not supported. Exact-arity overloads share one explicit DynamicAdapter."
       ]
     },
     "AuroraParamAttribute": {
@@ -2737,8 +2954,8 @@
     },
     {
       "id": "interop.native-host-exports",
-      "summary": "Implement static-only and constructible host Types with [NativeType] and [Export]. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Write CompilerOptions.GenerateNativeDeclarations() to a resolver-visible @global() file for editor assistance and contract checking. Only the primary signature is emitted for overloads. Implement INativeTypedDocument on a native instance type so script tdoc literals and host TDoc serialize/deserialize construct that NativeType directly.",
-      "apis": ["NativeTypeAttribute", "ExportAttribute", "ScriptDocAttribute", "ReceiverExportAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
+      "summary": "Implement static-only and constructible host Types with [NativeType] and [Export]. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Write CompilerOptions.GenerateNativeDeclarations() to a resolver-visible @global() file for editor assistance and contract checking. Each exported overload has a separate declaration, including defaults and rest parameters. Implement INativeTypedDocument on a native instance type so script tdoc literals and host TDoc serialize/deserialize construct that NativeType directly.",
+      "apis": ["NativeTypeAttribute", "ExportAttribute", "ScriptDocAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
     },
     {
       "id": "interop.register-clr-type",

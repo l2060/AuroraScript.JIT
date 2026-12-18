@@ -39,7 +39,7 @@
       "notes": [
         "Modules declaring export const, export enum or export native func reject both modes. Follow includes. Importing a stable dependency keeps the caller eligible.",
         "Incremental patches preserve omitted state and may reference existing dynamic properties by name. Reference existing module constants, enums and native functions without redeclaring them.",
-        "Replacement recompiles a dynamic module and resets its state. Preserve typed variable contracts and object layouts. Read aurora_get_document(id=hot-reload) for the patch sequence."
+        "Replacement recompiles a dynamic module and resets its state. Preserve typed variable contracts and object layouts. The hot-reload guide includes a tested patch sequence."
       ]
     },
     {

@@ -3,12 +3,12 @@ namespace AuroraScript.Mcp;
 internal sealed class ApiCatalog
 {
     private readonly RuntimeApiEntry[] _entries;
-    private readonly Dictionary<string, RuntimeApiEntry> _byPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ILookup<string, RuntimeApiEntry> _byPath;
 
     public ApiCatalog(DocumentCatalog documents)
     {
         _entries = EnumerateRuntimeApiEntries(documents.Load("runtime-api")).ToArray();
-        foreach (var entry in _entries) _byPath.TryAdd(entry.Path, entry);
+        _byPath = _entries.ToLookup(entry => entry.Path, StringComparer.OrdinalIgnoreCase);
     }
 
     public JsonObject SearchRuntimeApi(JsonObject arguments)
@@ -17,11 +17,12 @@ internal sealed class ApiCatalog
         var limit = Math.Clamp(arguments["limit"]?.GetValue<int>() ?? 20, 1, 100);
         var results = new JsonArray();
 
-        if (_byPath.TryGetValue(query, out var exact)) results.Add(exact.ToJson(includeDefinition: false));
+        foreach (var exact in _byPath[query].Take(limit)) results.Add(exact.ToJson(includeDefinition: false));
         foreach (var match in _entries)
         {
             if (results.Count == limit) break;
-            if (!ReferenceEquals(match, exact) && match.Matches(query)) results.Add(match.ToJson(includeDefinition: false));
+            if (!match.Path.Equals(query, StringComparison.OrdinalIgnoreCase) && match.Matches(query))
+                results.Add(match.ToJson(includeDefinition: false));
         }
 
         return new JsonObject
@@ -34,8 +35,32 @@ internal sealed class ApiCatalog
     public JsonObject GetRuntimeApi(JsonObject arguments)
     {
         var path = ReadRequiredString(arguments, "path");
-        if (_byPath.TryGetValue(path, out var entry)) return entry.ToJson();
-        throw new InvalidOperationException($"Runtime API entry not found: {path}");
+        var matches = _byPath[path];
+        var result = matches.FirstOrDefault()?.ToJson()
+            ?? throw new ArgumentException($"Unknown runtime path '{path}'. Try aurora_search_runtime_api.");
+        if (matches.Skip(1).Any())
+            result["alternatives"] = new JsonArray(matches.Skip(1).Select(entry => entry.ToJson()).ToArray());
+        return result;
+    }
+
+    public static JsonObject GetHostApi(JsonObject types, JsonObject arguments)
+    {
+        if (arguments["path"] == null)
+            return new JsonObject { ["types"] = JsonSerializer.SerializeToNode(types.Select(t => t.Key).Order(StringComparer.Ordinal)) };
+
+        var path = ReadRequiredString(arguments, "path");
+        var parts = path.Split('.', 2);
+        if (types[parts[0]] is not JsonObject type)
+            throw new ArgumentException($"Unknown host type '{parts[0]}'. Omit path to list types.");
+        var definition = parts.Length == 1 ? type : type["members"]?[parts[1]];
+        if (definition == null)
+            throw new ArgumentException($"Unknown host member '{path}'. Use path '{parts[0]}' to see its members.");
+        return new JsonObject
+        {
+            ["path"] = path,
+            ["namespace"] = type["namespace"]!.ToString(),
+            ["definition"] = definition.DeepClone()
+        };
     }
 
     private static IEnumerable<RuntimeApiEntry> EnumerateRuntimeApiEntries(JsonObject api)
@@ -107,14 +132,11 @@ internal sealed class ApiCatalog
                 ["signature"] = Signature,
                 ["notes"] = Notes
             };
-            if (includeDefinition)
-            {
-                item["definition"] = Definition.DeepClone();
-                if (Category == "prototype-member")
-                    item["access"] = "receiver" + Path[Path.IndexOf('.')..];
-                else if (Category is "global-member" or "constructor" or "module-member")
-                    item["access"] = Path;
-            }
+            if (includeDefinition) item["definition"] = Definition.DeepClone();
+            if (Category is "prototype-member" or "object-type-member")
+                item["access"] = "receiver" + Path[Path.IndexOf('.')..];
+            else if (Category is "global-member" or "constructor" or "module-member")
+                item["access"] = Path;
             return item;
         }
 

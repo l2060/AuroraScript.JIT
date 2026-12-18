@@ -2,25 +2,18 @@
 
 Version target: AuroraScript.JIT 4.0.0
 
-Use the [programming guide](ai-programming-guide.md) for the decision process. These templates cover host entry points, module structure and data exchange.
+Match the caller's entry point, data contract and expected side effects. See [task templates](ai-programming-guide.md) for acceptance examples.
 
 ## Choose Module Or CompileBlock
 
-Use a full module when the script has any of these:
-
-- Named exported functions.
-- Dependencies that must be loaded from source, or includes.
-- Shared helpers or constants.
-- Host-visible behavior that should be built once and executed many times.
-- Code that may be hot patched.
-
-Use `CompileBlock` for a small function body that the host invokes directly with known parameter names. Leading imports can reuse modules already loaded in `CompileBlockOptions.Domain`; the block does not load dependencies itself.
-
-Do not transform a module into a block just to make a short answer. If the user asks for a `.as` file, generate a module.
+| Host call | Source |
+|---|---|
+| Named export, shared module state, source dependencies or hot reload | A module. Name it explicitly for calls by name |
+| Direct invocation with known parameter names | A `CompileBlock` body. Leading imports require dependencies already loaded in `CompileBlockOptions.Domain` |
 
 ## Host Entry Module Template
 
-Use this shape when the host must call the module by name:
+With `util.as` below, `MAIN.run("  hi  ")` returns `{"text":"hi","limit":10}`.
 
 ```as
 @module(MAIN);
@@ -28,31 +21,15 @@ import util from "./util";
 
 const DEFAULT_LIMIT = 10;
 
-func normalize(value) {
-    if (value == null) {
-        return "";
-    }
-    return value.toString().trim();
-}
-
 export func run(input) {
-    var text = normalize(input);
     return {
-        text,
+        text: util.normalize(input),
         limit: DEFAULT_LIMIT
     };
 }
 ```
 
-Rules:
-
-- Put `@module(NAME);` first when present.
-- Put `include` and `import` immediately after `@module`.
-- Put exported API near the bottom after private helpers.
-- Export only values the host or other modules need.
-- Use a stable explicit name such as `MAIN` or a domain name from the user only for modules addressed by host APIs or script `global.getModule`.
-- Use module `const` for bindings that stay fixed until the module is replaced. Keep adjustable settings in typed variables such as `var Number rate = 1.5;`.
-- Keep module initialization cheap. Put work inside exported functions unless a module-level constant is enough.
+When present, `@module(NAME);` comes first. Imports and includes precede ordinary declarations. Export the API that callers need. Use module constants for fixed bindings and variables for adjustable settings.
 
 Imported dependencies normally remain anonymous:
 
@@ -70,7 +47,7 @@ The importing file selects this module by resolver path, for example `import uti
 
 ## CompileBlock Template
 
-Use this only when the host wants a function body:
+The host passes an array as `values`. For `[1, 2, 3, 4]` the block returns `10`.
 
 ```as
 var total = 0;
@@ -81,17 +58,11 @@ for (var i = 0; i < count; i++) {
 return total;
 ```
 
-Rules:
-
-- Do not use `@module`, `@global()`, `include`, `export`, or `declare`.
-- Use leading imports only when the host supplies an initialized `CompileBlockOptions.Domain` containing the dependencies. Importing blocks remain bound to that domain; see [host integration](host-integration.md#compileblock).
-- Treat provided parameter names as local variables.
-- End with `return` unless side effects are the only goal.
-- Validate with the exact parameter names the host will pass.
+A block treats parameter names as locals. Pass `parameters: ["values"]` for this example. Module declarations, `@global()`, `include`, `export` and `declare` are outside the block grammar. Leading imports bind the block to an initialized [host domain](host-integration.md#compileblock).
 
 ## Imports And Includes
 
-Prefer `import` when a dependency has exported members:
+`import` accesses a dependency through its exports.
 
 ```as
 import math from "./math";
@@ -107,20 +78,9 @@ Use `include` only when the dependency is intentionally merged for declarations 
 include "./shared";
 ```
 
-Rules:
+Entry paths resolve from the resolver root. Relative imports resolve from the importing file's directory. The resolver can add the configured extension. Use `/` for portable paths and `Path.baseModule(...segments)` for module-relative resources.
 
-- Use relative paths from the importing file: `./lib`, `../shared/util`.
-- Omit `.as` unless the user explicitly writes it; the resolver can add the configured extension.
-- Do not place imports after variables or functions.
-- Resolve entry files from the configured resolver root. Use module-relative paths for imports.
-- The parser preserves raw paths; the module graph calls `ResolveAsync`, then loads the returned reference with `GetSourceAsync`.
-- Entry paths resolve from the resolver root. Dependency paths resolve from the directory of the importing file's full path.
-- Use `/` in paths that you generate, including on Windows.
-- For runtime resource paths relative to the current module, use `Path.baseModule(...segments)` or `Path.join(Path.currentDirectory(), ...segments)` instead of hard-coded resolver roots.
-- Prefer one module per file. Imported helper files can remain anonymous; add `@module(NAME);` only when the host must retrieve or execute that module by name or a script must query it dynamically through `global.getModule`.
-- In examples for MCP validation, include dependency text in the `sources` object using paths relative to the tool root/source root.
-- Memory overlays only override later sources when the resolved target falls under the memory root; otherwise different roots or protocols remain isolated.
-- If a file under `d:/a/b/c/d` imports `../test`, the resolved target is `d:/a/b/c/test.as`. A memory overlay rooted at `d:/a/b/c` can provide that source when it is ordered before the file-system resolver.
+For in-memory validation, key `sources` by paths relative to the source root. Overlays take precedence for paths under their own root. See [host integration](host-integration.md) for resolver composition.
 
 ## Declarations And Scope
 
@@ -138,7 +98,7 @@ func addCase(item) {
 
 Read these module bindings directly. A plain `var rate = 1.5;` remains dynamic. Use `value as Number` to check just one expression. Initialize each typed binding, including references that start as `null`. In `for (var Number item in values)`, the iterator supplies each initializer.
 
-Prefer `const` for names that are never reassigned:
+A `const` binding stays fixed.
 
 ```as
 const taxRate = 0.13;
@@ -155,18 +115,11 @@ for (var i = 0; i < itemCount; i++) {
 }
 ```
 
-Rules:
-
-- Declare one name per `var` or `const` statement.
-- Do not write `var a = 1, b = 2;`.
-- Do not redeclare a name in the same scope.
-- A child block may shadow an outer `var`, but should only do so when it improves clarity.
-- Do not shadow a visible `const`.
-- Do not assign, increment, or compound-assign a `const`.
+Declare one name per statement. Names are unique within a scope. A child block may shadow an outer `var`. A visible `const` cannot be shadowed or reassigned.
 
 ## Functions
 
-Prefer named private helpers for reusable logic:
+A named helper can be shared across callers.
 
 ```as
 func clamp(value, min, max) {
@@ -186,14 +139,7 @@ Use lambdas for short local transformations:
 var toName = item => item.name;
 ```
 
-Rules:
-
-- Keep parameter names unique.
-- Put a rest parameter last.
-- Use a trailing `...xs` to collect extra arguments in a fresh array.
-- Keep parameter defaults free of function and constructor calls. Put computed initialization in the function body.
-- Use block lambdas when there is more than one expression.
-- Avoid creating closures inside hot loops unless the closure is the intended result.
+Parameter names are unique. A trailing `...xs` collects extra arguments in a fresh array. Compute defaults that require function or constructor calls in the body. Use a block lambda for multiple statements.
 
 ## Data Shape
 
@@ -207,7 +153,7 @@ return {
 };
 ```
 
-Prefer `null` for missing optional values:
+When the caller expects `null` for an absent user, handle it before dereferencing.
 
 ```as
 if (user == null) {
@@ -215,11 +161,11 @@ if (user == null) {
 }
 ```
 
-Use `HashMap` only when key lookup behavior is central to the algorithm. For JSON-like outputs, use objects.
+Use `HashMap` for key lookup and plain objects for named JSON fields.
 
 ## Input And Output Contracts
 
-For host-called scripts, make the entry function contract obvious:
+The pricing module uses a default rate of `0.1` and treats a missing amount as zero.
 
 ```as
 @module(PRICING);
@@ -258,16 +204,11 @@ export func run(input) {
 }
 ```
 
-Rules:
-
-- Return data from the entry function; use `console.log` only for diagnostics.
-- Prefer objects with stable property names for multi-value results.
-- Check nullable input before reading nested properties.
-- Do not mutate host input unless the user explicitly asks for mutation.
+Keep diagnostics separate from return values. Respect the caller's expectations for field names, missing values and mutation.
 
 ## Strings
 
-Prefer template strings for formatting:
+A template formats a fixed number of values.
 
 ```as
 return `name=${name}, count=${count}`;
@@ -284,15 +225,11 @@ for (var i = 0; i < rowCount; i++) {
 return buffer.stringAndRelease();
 ```
 
-Rules:
-
-- Do not manually build long strings with repeated `+` in loops.
-- Use `stringAndRelease()` when the buffer is no longer needed.
-- Use `toString()` when the buffer will continue to be used.
+`stringAndRelease()` ends the buffer's lifetime. Use `toString()` to continue appending.
 
 ## Arrays And Loops
 
-Use index loops when order and performance matter:
+An index loop can process a snapshot of the initial length.
 
 ```as
 var total = 0;
@@ -311,26 +248,7 @@ for (var key in object) {
 }
 ```
 
-Rules:
-
-- For stable values and side-effect-free lookups, reuse a local snapshot.
-
-```as
-var items = model.items;
-var itemCount = items.length;
-for (var i = 0; i < itemCount; i++) {
-    process(items[i]);
-}
-```
-
-- Use the initial length for snapshot iteration. Read the live length when changes affect the iteration.
-- Prefer runtime array methods only when they make the code simpler and are known in `runtime-api.json`.
-- Do not assume unsupported JavaScript methods exist.
-- Avoid closures in hot loops. Use a named helper or an index loop unless a closure is the result you need.
-
-## Performance
-
-Choose storage and calling conventions using the [performance guide](performance-best-practices.md). Inspect repeated operations with `aurora_analyze_script` and test changes with representative input.
+Use the initial length for snapshot iteration. Read the live length when callbacks or mutations affect the remaining iterations. Check [array method signatures](api-reference.md) and [measure](performance-best-practices.md) repeated work on representative inputs.
 
 ## Error Handling
 
@@ -355,37 +273,17 @@ if (name == null) {
 }
 ```
 
-Rules:
-
-- Return structured errors when the host expects data.
-- Throw `Error` when execution should fail.
-- Do not swallow errors silently.
-
 ## Host Interop Friendly Code
 
-When scripts are called from .NET hosts:
+The host supplies globals. An optional `@global();` file describes them for compilation. A module export creates a property on the module. Global declarations belong in their own file and each name has one declaration. Generate [project NativeTypes](script-doc.md) with `options.Compiler.GenerateNativeDeclarations()`.
 
-- Export one stable entry function such as `run`, `main`, or a user-specified name.
-- Return values that serialize cleanly: number, string, boolean, null, arrays, and plain objects.
-- Keep console output separate from return values.
-- Avoid relying on ambient globals unless the host explicitly defines them.
-- When the host defines globals, an `@global()` file is optional but recommended for the compile-time contract: `declare const NAME;`, `declare var NAME;`, `declare func NAME(args);`, or `declare type Name { ... }`.
-- Use `declare type` for `[NativeType]` globals. Static-only Types omit `constructor` and mark members `static`. Do not write `declare class`, `declare module`, or a structural `type` for host Types. Export the selected types with `options.Compiler.GenerateNativeDeclarations()`. The compiler validates declared members of registered native instance types. Inference uses the actual host catalog.
-- Do not put `declare` inside `@module` files, and do not write `export declare`.
-- Do not use plain `export const NAME;` or `export var NAME;` for host-provided values; those create module properties and can hide the host global.
-- When using host-defined services, keep access behind a small function so tests can replace it.
-
-Example:
+The following module calls a host logger when available and returns a count.
 
 ```as
 // host-globals.as
 @global();
 
 declare func hostLog(message);
-
-declare type Stats {
-    static func mean(Number a, Number b) Number;
-}
 ```
 
 ```as
@@ -406,27 +304,11 @@ export func run(items) {
 
 ## Hot Patch Friendly Code
 
-Use the [hot reload guide](hot-reload.md) to choose a mode and test the patch against loaded state.
-
-Check the module and its includes for `export const`, `export enum` and `export native func`. Any of these declarations makes the entire module stable. Keep such exports in a separate module and use `import` when a caller needs hot updates.
-
-- In an incremental patch, reference existing module constants, enums and native functions directly. Use a full replacement to change their definitions or reset state.
-- Dynamic properties already present on the module are available by name to the incremental patch. Read them as dynamic values unless a declaration supplies a type.
-- Keep exported function names stable.
-- Prefer small functions over large monolithic functions.
-- Keep module-level mutable state minimal and explicit.
-- Avoid hiding behavior in `include` files unless the patch process intentionally includes them.
-- In scripts, prefer `HotPatch.replace(script)` or `HotPatch.incremental(script)` when patching the current module.
-- If a script supplies a patch module path, relative paths are resolved from the current module full path. Host-side patch APIs still require an absolute file path or virtual full path.
-- Patch identity is the resolved full path, not `@module` name. Use the exact path of the loaded module; reusing its name from another path does not target it.
-- Do not change an existing explicit module name in a patch. A same-path patch may omit `@module`, in which case the loaded module keeps its explicit name.
-- A patch at a new path creates a new module. Give it `@module` only if host APIs or script `global.getModule` must address it by name and that explicit name is not already in use.
+An `export const`, `export enum` or `export native func` in the module or its includes makes the whole module stable. Use `import` for stable dependencies of a patchable caller. The [hot reload guide](hot-reload.md) covers patch identity, state retention and verification in the loaded domain.
 
 ## Validation Examples
 
-Always validate the exact shape being returned to the user. If dependencies are shown, validate them together.
-
-When writing a module, validate with dependencies:
+These `aurora_run_script` requests compile and run trusted code. Compare `success` and `result` with the expected values. The module and its dependency return `42`.
 
 ```json
 {
@@ -440,9 +322,9 @@ When writing a module, validate with dependencies:
 }
 ```
 
-`aurora_check_script` can validate anonymous modules. `aurora_run_script` in module mode executes by explicit name, so the compiled graph must contain the same `@module` name passed as `moduleName` (or `TEST` when the option is omitted); normally the entry source declares it.
+`aurora_check_script` can validate anonymous modules. Named execution with `aurora_run_script` requires a matching `@module` in the compiled graph. The default `moduleName` is `TEST`.
 
-When writing a block:
+This block returns `42`.
 
 ```json
 {
@@ -453,7 +335,7 @@ When writing a block:
 }
 ```
 
-This block sums a fixed input collection.
+This block sums a fixed input collection and returns `10`.
 
 ```json
 {

@@ -11,7 +11,8 @@ internal sealed class DocumentCatalog
 
     public DocumentCatalog()
     {
-        Add("guide", "docs/ai-programming-guide.md", "aurora://docs/guide", "AI programming guide", "AI programming guide");
+        Add("guide", "docs/ai-programming-guide.md", "aurora://docs/guide", "AI programming guide", "Task templates, API selection and acceptance checks.");
+        Add("api", "docs/api-reference.md", "aurora://docs/api", "API lookup and verification", "Script built-ins, .NET host members and project declarations.");
         Add("ai", "docs/aurora-script-ai.md", "aurora://docs/ai", "AuroraScript AI reference", "Compact syntax and runtime reference.");
         Add("typed-patterns", "docs/typed-patterns.md", "aurora://docs/typed-patterns", "AuroraScript typed module patterns", "Choose dynamic boundaries, checked callbacks and native buffers. Includes a validation workflow and two runnable examples.");
         Add("script-best-practices", "docs/script-authoring-best-practices.md", "aurora://docs/script-best-practices", "AuroraScript script authoring best practices", "Recommended defaults for AI-generated AuroraScript modules, blocks, imports, data shapes, and validation.");

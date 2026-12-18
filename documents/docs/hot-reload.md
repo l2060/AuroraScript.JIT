@@ -1,6 +1,6 @@
 # Hot reload in AuroraScript
 
-Before writing code, identify the **loaded module**, its **resolved full path**, the **requested change** and the **state that must survive**. Check the loaded source and any successful patches. A function fragment alone cannot establish whether its module is patchable. If the source is unavailable, ask for the module declarations, includes and intended patch mode. Keep the patch separate from any host invocation code.
+A patch targets a loaded module by resolved full path. Its acceptance criteria include the requested behavior and the state that must survive. Check the loaded declarations, includes and successful patches. If only a function fragment is available, identify which eligibility and state assumptions remain unverified.
 
 ## 1. Decide whether the module can be patched
 
@@ -81,11 +81,11 @@ export func run(Number amount) Number {
 
 ## 4. Apply and verify
 
-- Confirm whether the caller wants a patch or a complete module. Label the source with the mode and path outside the script. Include dependencies that the host needs to resolve. Report any state that replacement will discard.
+- Identify the patch mode, target path and dependencies. Describe any state that replacement discards.
 - Enable `WithRuntime(r => r.HotReload = true)` when configuring the host. Use trusted patch source and a disposable test domain. Use `domain.IncrementalPatch(fullPath, patchSource)` or `domain.ReplacePatch(fullPath, completeSource)`. The host requires an absolute path under its resolver. Keep the same `@module` name or omit it. A different path may create a new module.
 - From script, `HotPatch.incremental(patchSource)` and `HotPatch.replace(completeSource)` target the current module. A path argument such as `HotPatch.incremental("./battle", patchSource)` resolves relative to the calling module. Set `ignoreDepends` to `true` to reuse all loaded dependencies. Otherwise dynamic dependencies can also receive patches.
-- Use `aurora_check_file` for a complete workspace or `aurora_check_script` for self-contained source. MCP execution tools run with hot reload disabled. A standalone compile of a fragment cannot validate its bindings against a loaded module. Test the patch on the host in the same domain as the initial module.
+- Use `aurora_check_file` for an entry, `aurora_build_workspace` for all sources or `aurora_check_script` for self-contained source. MCP execution tools run with hot reload disabled. A standalone compile of a fragment cannot validate its bindings against a loaded module. Test the patch on the host in the same domain as the initial module.
 - Invoke each entry by name again after patching. Retained function references can still execute old code while reading current module state. Check returned values, state, exports and repeated calls. Also try an incremental redeclaration of `RATE` and expect `AuroraCompilationException` before initialization. A script exception during initialization can leave earlier writes in place.
-- Tell the caller which mode and path to use, what state survives, and which checks actually ran. If the target is stable or its declarations are unknown, explain the boundary before proposing a patch.
+- Report the observed state and any eligibility or host checks still outstanding.
 
 See [host integration](host-integration.md#hot-patch) and [language rules](language-reference.md). Look up `HotPatch.incremental` and `HotPatch.replace` with `aurora_get_runtime_api` for overloads.

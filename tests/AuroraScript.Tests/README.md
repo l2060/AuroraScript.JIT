@@ -31,7 +31,7 @@ This project is the executable specification for AuroraScript compiler and runti
 
 ## Release Validation
 
-Run the suite only after all test generation and implementation work is complete:
+For a focused regression check, use `dotnet test tests/AuroraScript.Tests -c Release --filter FullyQualifiedName~CompileBlockTests` with the relevant class or method. For full release validation run the suite without a filter.
 
 ```powershell
 dotnet restore tests\AuroraScript.Tests\AuroraScript.Tests.csproj --ignore-failed-sources
@@ -55,7 +55,7 @@ Release acceptance requires:
 
 ## Failure Classification
 
-When the first full run is performed, classify failures before changing tests:
+Use the failure and reproducer to locate the cause. Rerun the affected cases after fixing it.
 
 1. `AuroraCompilationException`: source grammar, binding, dependency discovery, or emitter defect. Inspect every item in `Diagnostics`.
 2. `InvalidProgramException`: invalid emitted IL and a release blocker; never weaken or skip the test.
