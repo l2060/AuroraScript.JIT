@@ -269,7 +269,7 @@ namespace AuroraScript.Runtime.Types
             EnsureWritable();
             if ((uint)index < (uint)_count)
             {
-                _items[index] = datum;
+                _items[index].Store(in datum);
                 return;
             }
             SetElementSlow(index, datum);
@@ -530,7 +530,7 @@ namespace AuroraScript.Runtime.Types
         {
             var count = _count;
             var items = _items;
-            for (int i = 0; i < count; i++)
+            for (int i = count - 1; i >= 0; i--)
             {
                 var result = callback.Invoke(ctx, items[i], i);
                 if (ScriptDatum.IsTrue(result)) return i;
@@ -541,11 +541,11 @@ namespace AuroraScript.Runtime.Types
         internal ScriptArray FilterInternal(ScriptContext ctx, ClosureFunction callback)
         {
             var newArray = new ScriptArray();
-            var items = _items;
+            // The callback can grow the array. Read the selected value from the current storage.
             for (int i = 0; i < _count; i++)
             {
                 var ok = callback.Invoke(ctx, _items[i], i);
-                if (ScriptDatum.IsTrue(ok)) newArray.Push(items[i]);
+                if (ScriptDatum.IsTrue(ok)) newArray.Push(_items[i]);
             }
             return newArray;
         }

@@ -57,6 +57,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             public FlowValueType Type;
             public Dictionary<Expression, FlowValueType> Types;
             public bool Eligible => _budget >= 0 && Receiver != null;
+            private AssignmentExpression _update;
+            private LocalSlotId _candidate = LocalSlotId.Invalid;
 
             private bool Stable(LocalSlotId slot)
             {
@@ -67,19 +69,19 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return true;
             }
 
-            public void Scan()
+            public static void Scan<T>(Statement loop, ref T visitor) where T : struct, IAstChildVisitor
             {
                 if (loop is ForStatement counted)
                 {
-                    Visit(counted.Body);
-                    Visit(counted.Condition);
-                    Visit(counted.Incrementor);
+                    visitor.Visit(counted.Body);
+                    visitor.Visit(counted.Condition);
+                    visitor.Visit(counted.Incrementor);
                 }
                 else
                 {
                     var repeated = (WhileStatement)loop;
-                    Visit(repeated.Condition);
-                    Visit(repeated.Body);
+                    visitor.Visit(repeated.Condition);
+                    visitor.Visit(repeated.Body);
                 }
             }
 
@@ -90,6 +92,15 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     case BlockStatement or ExpressionStatement or VariableDeclaration { Pattern: null, DeclaredType: null }
                         or BinaryExpression or GroupExpression or LiteralExpression or NameExpression: break;
+                    case AssignmentExpression { Left: NameExpression name, Parent: ExpressionStatement } update:
+                        var binding = emitter._code.GetName(name);
+                        if (_update == null && binding.IsLocal &&
+                            emitter._code.GetLocalType(binding.Local) == FlowValueType.Dynamic)
+                        {
+                            _update = update;
+                            _candidate = binding.Local;
+                        }
+                        break;
                     case AssignmentExpression { Left: NameExpression }:
                     case UnaryExpression { Expression: NameExpression }: break;
                     case GetElementExpression { Object: NameExpression read } element:
@@ -98,6 +109,61 @@ namespace AuroraScript.Compiler.Backend.Emission
                     default: _budget = -1; return;
                 }
                 AstTraversal.VisitChildren(node, ref this);
+            }
+
+            // Refine a loop-carried datum only when its only uses are a
+            // standalone write and numeric reads in that write's RHS. A
+            // catch/finally must still see partial progress if a load fails.
+            public LocalBuilder NumberSlot()
+            {
+                if (_update == null || emitter._protectedRegionDepth != 0 || emitter._finallyDepth != 0 ||
+                    emitter._code.WrittenLocals[_candidate.Value] != LocalWriteKind.Assignment ||
+                    emitter._function.LocalSlots[_candidate.Value].Declaration is not VariableDeclaration
+                        { DeclaredType: null, Parent: BlockStatement } declaration ||
+                    emitter.TryGetCapturedIndex(_candidate, out _) || emitter.HasNumericCache(_candidate) ||
+                    emitter._locals[_candidate.Value]?.LocalType != typeof(ScriptDatum)) return null;
+                for (var parent = declaration.Parent; parent != null; parent = parent.Parent)
+                    if (parent == loop) return null;
+
+                var uses = new SlotUses(emitter._code, _candidate);
+                Scan(loop, ref uses);
+                int remaining = uses.Count - 1; // exclude the assignment target
+                if (remaining <= 0 || !Numeric(_update.Right, ref remaining, false) || remaining != 0) return null;
+                Numeric(_update.Right, ref remaining, true);
+                Types[_update.Left] = FlowValueType.Number;
+                return emitter._locals[_candidate.Value];
+            }
+
+            private struct SlotUses(TypedFunctionCode code, LocalSlotId slot) : IAstChildVisitor
+            {
+                public int Count;
+                public void Visit(AstNode node)
+                {
+                    if (node is NameExpression name && code.GetName(name) is { IsLocal: true } symbol &&
+                        symbol.Local.Equals(slot)) Count++;
+                    else if (node != null) AstTraversal.VisitChildren(node, ref this);
+                }
+            }
+
+            private bool Numeric(Expression value, ref int remaining, bool apply)
+            {
+                if (value is NameExpression name && emitter._code.GetName(name) is { IsLocal: true } binding &&
+                    binding.Local.Equals(_candidate))
+                {
+                    if (!apply) remaining--;
+                }
+                else if (Types.TryGetValue(value, out var type))
+                    return FlowValueTypeFacts.IsNumberCompatible(type);
+                else if (value is BinaryExpression binary && FlowValueTypeFacts.IsArithmetic(binary.Operator))
+                {
+                    if (!Numeric(binary.Left, ref remaining, apply) || !Numeric(binary.Right, ref remaining, apply))
+                        return false;
+                    // Preserve the representation of independently typed subexpressions.
+                    if (FlowValueTypeFacts.IsNumberCompatible(emitter._code.GetExpressionType(value))) return true;
+                }
+                else return FlowValueTypeFacts.IsNumberCompatible(emitter._code.GetExpressionType(value));
+                if (apply) Types[value] = FlowValueType.Number;
+                return true;
             }
 
             private void Access(NameExpression name, GetElementExpression read)
@@ -124,7 +190,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (_code.Prediction?.Types == null) return false;
             var reads = new LoopAccess(this, loop);
-            reads.Scan();
+            LoopAccess.Scan(loop, ref reads);
             if (!reads.Eligible) return false;
             void EmitBody()
             {
@@ -148,12 +214,30 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, storage);
 
             var original = _code;
-            foreach (var read in reads.Types.Keys)
-                if (read is NameExpression) _savedOperands.Add(read, (storage, packed.BufferKind));
+            var datum = reads.NumberSlot();
+            LocalBuilder number = null;
+            if (datum != null)
+            {
+                EmitTypeGuard(datum, FlowValueType.Number, fallback);
+                number = DeclareLocal(typeof(double));
+                _il.Emit(OpCodes.Ldloca, datum);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumNumber);
+                _il.Emit(OpCodes.Stloc, number);
+            }
+            foreach (var (operand, type) in reads.Types)
+                if (operand is NameExpression)
+                    _savedOperands.Add(operand, type == FlowValueType.Number
+                        ? (number, StackValueKind.Number) : (storage, packed.BufferKind));
             _code = original.WithGuardedTypes(reads.Types, null);
             EmitBody();
             foreach (var read in reads.Types.Keys)
                 if (read is NameExpression) _savedOperands.Remove(read);
+            if (datum != null)
+            {
+                _il.Emit(OpCodes.Ldloc, number);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumFromNumber);
+                _il.Emit(OpCodes.Stloc, datum);
+            }
             _il.Emit(OpCodes.Br, done);
             _il.MarkLabel(fallback);
             _code = original.WithGuardedTypes(null, null);
@@ -163,7 +247,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             return true;
         }
 
-        private bool TryEmitGuardedExpression(Expression expression, out StackValueKind kind)
+        private bool TryEmitGuardedExpression(Expression expression, StackValueKind preferred, out StackValueKind kind)
         {
             kind = default;
             if (_code.Prediction is not { } prediction ||
@@ -175,8 +259,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (operands == null) return false;
             Dictionary<Expression, FlowValueType> guards = null;
             Dictionary<Expression, HostNativeObjectDescriptor> nativeGuards = null;
-            foreach (var operand in operands)
+            for (int i = 0; i < operands.Count; i++)
             {
+                var operand = operands[i];
                 // Proven primitive/storage facts outrank a prediction. In
                 // particular, do not widen an existing UInt32 native kernel
                 // back to Number and introduce datum checks into its ABI.
@@ -234,15 +319,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                 finally { _code = original; }
                 if (ReferenceEquals(ordinaryTarget, guardedTarget)) return false;
             }
-            var saved = new List<(Expression Expression, (LocalBuilder Local, StackValueKind Kind) Previous)>();
+            var saved = new ((LocalBuilder Local, StackValueKind Kind) Previous, LocalBuilder Operand)[operands.Count];
+            int savedCount = 0;
             _guardedRoots.Add(expression);
             try
             {
                 // Capture operands in script evaluation order, before selecting
                 // either branch. A failed guard never repeats calls, getters or
                 // argument evaluation and never assumes the old function identity.
-                foreach (var operand in operands)
+                for (int i = 0; i < operands.Count; i++)
                 {
+                    var operand = operands[i];
                     _savedOperands.TryGetValue(operand, out var previous);
                     var operandKind = EmitExpression(operand);
                     // Preserve proven scalar storage across both branches. Only
@@ -255,7 +342,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     }
                     var local = DeclareLocal(GetStackClrType(operandKind));
                     _il.Emit(OpCodes.Stloc, local);
-                    saved.Add((operand, previous));
+                    saved[savedCount++] = (previous, local);
                     _savedOperands[operand] = (local, operandKind);
                 }
 
@@ -265,6 +352,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     if (nativeGuards != null && nativeGuards.TryGetValue(guard.Key, out var native))
                         EmitObjectTypeGuard(_savedOperands[guard.Key].Local, native.ClrType, fallback);
+                    else if (FlowValueTypeFacts.IsPackedArray(guard.Value))
+                    {
+                        var packed = TypedRuntimeMetadata.PackedArray(guard.Value);
+                        var wrapper = DeclareLocal(packed.Items.DeclaringType);
+                        EmitObjectTypeGuard(_savedOperands[guard.Key].Local, wrapper.LocalType, fallback, wrapper);
+                        _savedOperands[guard.Key] = (wrapper, packed.WrapperKind);
+                    }
                     else EmitTypeGuard(_savedOperands[guard.Key].Local, guard.Value, fallback);
                 }
 
@@ -276,25 +370,31 @@ namespace AuroraScript.Compiler.Backend.Emission
                 else if (expression is UnaryExpression unary && guards.ContainsKey(unary.Expression))
                     guards[expression] = prediction.GetExpressionType(expression, original.GetExpressionType(expression));
                 _code = guardedCode;
+                bool number = preferred == StackValueKind.Number && resultType == FlowValueType.Number;
                 var fastKind = EmitExpression(expression, StackValueKind.Datum);
-                ConvertToDatum(fastKind);
+                if (number) ConvertStackToNumber(fastKind);
+                else ConvertToDatum(fastKind);
                 _il.Emit(OpCodes.Br, done);
                 _il.MarkLabel(fallback);
+                for (int i = 0; i < savedCount; i++)
+                    if (guards.TryGetValue(operands[i], out var type) && FlowValueTypeFacts.IsPackedArray(type))
+                        _savedOperands[operands[i]] = (saved[i].Operand, StackValueKind.Datum);
                 _code = original;
                 var slowKind = EmitExpression(expression, StackValueKind.Datum);
-                ConvertToDatum(slowKind);
+                if (number) ConvertStackToNumber(slowKind);
+                else ConvertToDatum(slowKind);
                 _il.MarkLabel(done);
-                kind = StackValueKind.Datum;
+                kind = number ? StackValueKind.Number : StackValueKind.Datum;
                 return true;
             }
             finally
             {
                 _code = original;
                 _guardedRoots.Remove(expression);
-                foreach (var item in saved)
+                for (int i = savedCount - 1; i >= 0; i--)
                 {
-                    if (item.Previous.Local == null) _savedOperands.Remove(item.Expression);
-                    else _savedOperands[item.Expression] = item.Previous;
+                    if (saved[i].Previous.Local == null) _savedOperands.Remove(operands[i]);
+                    else _savedOperands[operands[i]] = saved[i].Previous;
                 }
             }
         }
@@ -375,11 +475,6 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitTypeGuard(LocalBuilder value, FlowValueType type, Label fallback)
         {
-            if (FlowValueTypeFacts.IsPackedArray(type))
-            {
-                EmitObjectTypeGuard(value, TypedRuntimeMetadata.PackedArray(type).Items.DeclaringType, fallback);
-                return;
-            }
             var expected = type switch
             {
                 FlowValueType.Null => ValueKind.Null,
@@ -396,11 +491,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Bne_Un, fallback);
         }
 
-        private void EmitObjectTypeGuard(LocalBuilder value, Type expected, Label fallback)
+        private void EmitObjectTypeGuard(LocalBuilder value, Type expected, Label fallback, LocalBuilder result = null)
         {
             _il.Emit(OpCodes.Ldloca, value);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumReference);
             _il.Emit(OpCodes.Isinst, expected);
+            if (result != null)
+            {
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Stloc, result);
+            }
             _il.Emit(OpCodes.Brfalse, fallback);
         }
     }

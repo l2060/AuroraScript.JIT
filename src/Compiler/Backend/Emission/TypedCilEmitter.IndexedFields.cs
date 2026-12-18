@@ -60,7 +60,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             LoadAddress();
-            _il.Emit(OpCodes.Call, typeof(ObjectOps).GetMethod(nameof(ObjectOps.GetElementContext)));
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetElementContext);
             if (operation is GetElementExpression) return StackValueKind.Datum;
 
             var old = DeclareLocal(typeof(ScriptDatum));

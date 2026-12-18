@@ -17,6 +17,15 @@ namespace AuroraScript.Runtime
     [StructLayout(LayoutKind.Sequential)]
     public partial struct ScriptDatum : IEquatable<ScriptDatum>
     {
+        // Finish the scalar store before the GC write barrier so the array
+        // element address need not stay live across the barrier.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void Store(in ScriptDatum value)
+        {
+            payload = value.payload;
+            reference = value.reference;
+        }
+
         internal readonly bool SameBits(ScriptDatum other) =>
             payload == other.payload && ReferenceEquals(reference, other.reference);
 

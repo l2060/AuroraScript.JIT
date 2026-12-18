@@ -325,6 +325,7 @@ public sealed class ClrDirectCompilationTests
             export func run() {
                 return [Host.Sum(1.9, 2.8), Host.Select(3), Host.Select('x'),
                     Host.NullText(), Host.NoResult(), Host.Pi, Host.Big,
+                    `value=${Host.NullText()}`, Host.Select('abc') + Host.NullText(),
                     Host.LongValue(9007199254740993L), Host.UnsignedValue(18446744073709551615UL),
                     Host.Narrow(9007199254740993L), Host.LongAsDouble(18446744073709551615UL)];
             }
@@ -340,7 +341,7 @@ public sealed class ClrDirectCompilationTests
         var actual = TestWorkspace.Execute(directDomain, "run");
         var expected = TestWorkspace.Execute(dynamicDomain, "run");
         var expectedValues = new object?[] { 3, "n:3", "s:x", null, null, 3.5, ulong.MaxValue,
-            9007199254740993L, ulong.MaxValue, "long", (double)ulong.MaxValue };
+            "value=null", "s:abcnull", 9007199254740993L, ulong.MaxValue, "long", (double)ulong.MaxValue };
         var actualArray = Assert.IsType<ScriptArray>(actual.Object);
         var expectedArray = Assert.IsType<ScriptArray>(expected.Object);
         Assert.Equal(expectedValues.Length, actualArray.Length);

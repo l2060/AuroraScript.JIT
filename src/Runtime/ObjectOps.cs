@@ -145,7 +145,11 @@ namespace AuroraScript.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetElementNumber(ScriptDatum receiver, double index)
+        public static ScriptDatum GetElementNumber(ScriptDatum receiver, double index) =>
+            GetElementNumber(receiver, index, null);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum GetElementNumber(ScriptDatum receiver, double index, in ScriptContext context)
         {
             if (receiver.Reference is ScriptArray array) return array[NumberIndex(index)];
             if (receiver.Reference is ScriptPackedArray packedArray)
@@ -156,7 +160,7 @@ namespace AuroraScript.Runtime
             {
                 return indexed[NumberIndex(index)];
             }
-            return GetNumericProperty(receiver, index);
+            return GetNumericProperty(receiver, index, context);
         }
 
         /// <summary>
@@ -164,7 +168,11 @@ namespace AuroraScript.Runtime
         /// native <c>int</c>, so no double round trip is needed.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum GetElementIndex(ScriptDatum receiver, int index)
+        public static ScriptDatum GetElementIndex(ScriptDatum receiver, int index) =>
+            GetElementIndex(receiver, index, null);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum GetElementIndex(ScriptDatum receiver, int index, in ScriptContext context)
         {
             if (receiver.Reference is ScriptArray array) return array[index];
             if (ScriptPackedArray.TryRead(receiver.Reference, index, out var element)) return element;
@@ -172,7 +180,7 @@ namespace AuroraScript.Runtime
             {
                 return indexed[index];
             }
-            return GetNumericProperty(receiver, index);
+            return GetNumericProperty(receiver, index, context);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -206,7 +214,11 @@ namespace AuroraScript.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum SetElementNumber(ScriptDatum receiver, double index, ScriptDatum value)
+        public static ScriptDatum SetElementNumber(ScriptDatum receiver, double index, ScriptDatum value) =>
+            SetElementNumber(receiver, index, null, value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum SetElementNumber(ScriptDatum receiver, double index, in ScriptContext context, ScriptDatum value)
         {
             // ScriptArray checks writability itself. Host indexers still need the boundary check.
             if (receiver.Reference is ScriptArray array)
@@ -225,7 +237,7 @@ namespace AuroraScript.Runtime
                 indexed[NumberIndex(index)] = value;
                 return value;
             }
-            return SetNumericProperty(receiver, index, value);
+            return SetNumericProperty(receiver, index, context, value);
         }
 
         /// <summary>
@@ -233,7 +245,11 @@ namespace AuroraScript.Runtime
         /// native <c>int</c>, so no double round trip is needed.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum SetElementIndex(ScriptDatum receiver, int index, ScriptDatum value)
+        public static ScriptDatum SetElementIndex(ScriptDatum receiver, int index, ScriptDatum value) =>
+            SetElementIndex(receiver, index, null, value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum SetElementIndex(ScriptDatum receiver, int index, in ScriptContext context, ScriptDatum value)
         {
             if (receiver.Reference is ScriptArray array)
             {
@@ -251,34 +267,35 @@ namespace AuroraScript.Runtime
                 indexed[index] = value;
                 return value;
             }
-            return SetNumericProperty(receiver, index, value);
+            return SetNumericProperty(receiver, index, context, value);
         }
 
+        // Keep the context by reference until we actually dispatch a property.
         // Numeric property keys use Number formatting, including culture and negative zero.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static ScriptDatum GetNumericProperty(ScriptDatum receiver, double index)
+        private static ScriptDatum GetNumericProperty(ScriptDatum receiver, double index, in ScriptContext context)
         {
-            return ScriptDatum.ToObject(receiver).GetPropertyDatum(null, index.ToString());
+            return ScriptDatum.ToObject(receiver).GetPropertyDatum(context, index.ToString());
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static ScriptDatum SetNumericProperty(ScriptDatum receiver, double index, ScriptDatum value)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ScriptDatum SetNumericProperty(ScriptDatum receiver, double index, in ScriptContext context, ScriptDatum value)
         {
-            ScriptDatum.ToObject(receiver).SetPropertyDatum(null, index.ToString(), value);
+            ScriptDatum.ToObject(receiver).SetPropertyDatum(context, index.ToString(), value);
             return value;
         }
 
         // Int32 and its exact Number value have the same General format; integer formatting avoids widening.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static ScriptDatum GetNumericProperty(ScriptDatum receiver, int index)
+        private static ScriptDatum GetNumericProperty(ScriptDatum receiver, int index, in ScriptContext context)
         {
-            return ScriptDatum.ToObject(receiver).GetPropertyDatum(null, index.ToString());
+            return ScriptDatum.ToObject(receiver).GetPropertyDatum(context, index.ToString());
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static ScriptDatum SetNumericProperty(ScriptDatum receiver, int index, ScriptDatum value)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ScriptDatum SetNumericProperty(ScriptDatum receiver, int index, in ScriptContext context, ScriptDatum value)
         {
-            ScriptDatum.ToObject(receiver).SetPropertyDatum(null, index.ToString(), value);
+            ScriptDatum.ToObject(receiver).SetPropertyDatum(context, index.ToString(), value);
             return value;
         }
 

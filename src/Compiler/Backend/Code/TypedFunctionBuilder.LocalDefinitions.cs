@@ -90,6 +90,13 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (binding.Function.IsModuleInitializer) return;
                 for (int i = 0; i < slots.Length; i++)
                 {
+                    if (slots[i].Declaration is VariableDeclaration { Pattern: ArrayDestructuringPattern pattern })
+                    {
+                        // The binder declares a pattern's slots consecutively.
+                        if (i == 0 || slots[i - 1].Declaration != slots[i].Declaration)
+                            CheckUnusedRest(pattern, slots[i].ScopeId);
+                        continue;
+                    }
                     if (!Candidates[i] || _read?[i] == true || WrittenLocals[i] == LocalWriteKind.Other ||
                         slots[i].Declaration is not VariableDeclaration { DeclaredType: null, Parent: BlockStatement }) continue;
                     foreach (var definition in Definitions[i])
@@ -100,6 +107,23 @@ namespace AuroraScript.Compiler.Backend.Code
                     }
                 }
                 _read = null;
+            }
+
+            private void CheckUnusedRest(ArrayDestructuringPattern pattern, int scope)
+            {
+                // Another direct binding must still perform the dynamic array check.
+                SpreadExpression rest = null;
+                bool hasBinding = false;
+                for (int i = 0; i < pattern.Elements.Count; i++)
+                {
+                    if (pattern.Elements[i] is NameExpression) hasBinding = true;
+                    else if (pattern.Elements[i] is SpreadExpression spread) rest = spread;
+                }
+                if (!hasBinding || rest?.Expression is not NameExpression name) return;
+                var slot = _binding.Function.ResolveLocal(name.Identifier.Value, scope);
+                if (slot.IsValid && !IsCaptured(slot) && _read?[slot.Value] != true &&
+                    WrittenLocals[slot.Value] == LocalWriteKind.None)
+                    (UnusedStores ??= new()).Add(rest);
             }
 
             private bool TryPrimitive(Expression expression, out ScriptDatum value)
@@ -133,6 +157,37 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (!ModuleConstInliningAnalyzer.TryFoldArithmetic(op, left, right, ref result)) return;
                 }
                 (Constants ??= new())[binary] = result;
+            }
+
+            private void Fold(TemplateStringExpression template)
+            {
+                // Do not bake the compiler's current culture into a persisted module.
+                // Only unsigned, integral doubles in this range have fixed decimal text.
+                Span<char> buffer = stackalloc char[Math.Min(512, 65536 - _foldedCharacters)];
+                int length = 0;
+                for (int i = 0; i < template.PartCount; i++)
+                {
+                    var part = template.Parts[i];
+                    var text = part.Literal;
+                    if (!part.IsLiteral)
+                    {
+                        if (!TryPrimitive(part.Expression, out var value)) return;
+                        if (value.Kind == ValueKind.Number)
+                        {
+                            double number = value.Number;
+                            if (BitConverter.DoubleToInt64Bits(number) < 0 || number > uint.MaxValue || number != Math.Truncate(number) ||
+                                !((uint)number).TryFormat(buffer[length..], out var count)) return;
+                            length += count;
+                            continue;
+                        }
+                        if (value.Kind is not (ValueKind.String or ValueKind.Null or ValueKind.Boolean)) return;
+                        text = value.ToString();
+                    }
+                    if (!text.AsSpan().TryCopyTo(buffer[length..])) return;
+                    length += text.Length;
+                }
+                _foldedCharacters += length;
+                (Constants ??= new())[template] = ScriptDatum.FromString(new string(buffer[..length]));
             }
 
             private static Dictionary<string, Expression> IndexFields(MapExpression map)
@@ -223,9 +278,11 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (_binding.Names.TryGetValue(use, out var read) && read.IsLocal)
                     {
                         var local = read.Local.Value;
+                        if (Candidates[local] || _binding.Function.LocalSlots[local].Declaration is
+                            VariableDeclaration { Pattern: ArrayDestructuringPattern })
+                            (_read ??= new bool[Candidates.Length])[local] = true;
                         if (Candidates[local])
                         {
-                            (_read ??= new bool[Candidates.Length])[local] = true;
                             if (Definitions[local].Count == 1 &&
                                 Definitions[local][0].Write is VariableDeclaration
                                     { IsConst: true, DeclaredType: null, Initializer: { } init, Parent: BlockStatement } &&
@@ -291,6 +348,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     AstTraversal.VisitChildren(node, ref visitor);
                 }
                 if (node is BinaryExpression binary) Fold(binary);
+                else if (node is TemplateStringExpression template) Fold(template);
                 if (node is VariableDeclaration { Pattern: null } declaration &&
                     _binding.Declarations.TryGetValue(declaration, out var slot))
                 {

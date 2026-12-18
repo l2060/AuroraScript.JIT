@@ -25,14 +25,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmissionSession session,
             ILGenerator il,
             FunctionPlan function,
-            Action<UpvalueSlot> emitUpvalue = null)
+            Action<UpvalueSlot> emitUpvalue = null,
+            LocalBuilder sharedCells = null)
         {
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextDomain);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
             EmitDelegate(session, il, function.Method, function.CallConvention, function);
-            EmitUpvalues(il, function, emitUpvalue);
+            if (sharedCells != null) il.Emit(OpCodes.Ldloc, sharedCells);
+            else EmitUpvalues(il, function, emitUpvalue);
             if (string.IsNullOrEmpty(function.Name))
             {
                 il.Emit(OpCodes.Ldnull);

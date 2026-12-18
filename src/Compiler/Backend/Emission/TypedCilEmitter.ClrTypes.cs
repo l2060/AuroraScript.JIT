@@ -179,12 +179,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (type == typeof(long)) return StackValueKind.Int64;
             if (type == typeof(ulong)) return StackValueKind.UInt64;
             if (type == typeof(bool)) return StackValueKind.Boolean;
-            if (type == typeof(string))
-            {
-                _il.Emit(OpCodes.Call, typeof(ClrMarshaller)
-                    .GetMethod(nameof(ClrMarshaller.ToDatum), [typeof(object)]));
-                return StackValueKind.Datum;
-            }
+            // FromNullableString at the datum boundary preserves CLR null.
+            if (type == typeof(string)) return StackValueKind.String;
             if (type.IsValueType) _il.Emit(OpCodes.Box, type);
             _il.Emit(OpCodes.Call, typeof(ClrMarshaller).GetMethod(nameof(ClrMarshaller.ToDatum)));
             return StackValueKind.Datum;
