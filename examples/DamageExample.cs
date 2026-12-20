@@ -8,7 +8,7 @@ internal static class DamageExample
 {
     public static void Measure(ScriptDomain domain)
     {
-        foreach (var module in new[] { "DAMAGE_SCRIPT", "DAMAGE_NATIVE" })
+        foreach (var combo in new[] { ScriptSymbols.ScriptDamageCombo, ScriptSymbols.NativeDamageCombo })
         {
             var battle = new DamageSink();
             var targetDatum = domain.Engine.ToNativeDatum(battle);
@@ -17,7 +17,7 @@ internal static class DamageExample
             {
                 var count = battle.Count;
                 var total = battle.Total;
-                var result = domain.Execute(module, "combo", targetDatum, ScriptDatum.FromNumber(source),
+                var result = domain.Execute(combo, targetDatum, ScriptDatum.FromNumber(source),
                     ScriptDatum.FromNumber(target), ScriptDatum.FromNumber(power), ScriptDatum.FromNumber(repeats));
                 var first = new DamageSink.Hit(source, target, Math.Max(0, power * 3 - 30), true);
                 var second = new DamageSink.Hit(source, target, Math.Max(0, power - 20), false);
@@ -25,11 +25,11 @@ internal static class DamageExample
                 if (battle.Count - count != 2 * repeats || battle.Total - total != expected ||
                     !ScriptDatum.TryToNumber(result, out var amount) || amount != expected ||
                     (repeats > 0 && (battle.Previous != first || battle.Last != second)))
-                    throw new InvalidOperationException($"{module} returned {result}, submitted {battle.Previous}, {battle.Last}");
+                    throw new InvalidOperationException($"{combo.ModuleName} returned {result}, submitted {battle.Previous}, {battle.Last}");
             }
 
             Combo(7, 42, 100, 1);
-            Console.WriteLine($"{module}  {battle.Previous} + {battle.Last} = {battle.Total}");
+            Console.WriteLine($"{combo.ModuleName}  {battle.Previous} + {battle.Last} = {battle.Total}");
             Combo(8, 43, 5, 1); // 护甲完全抵消伤害，仍提交两次
             Combo(8, 43, 100, 0);
 

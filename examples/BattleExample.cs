@@ -31,19 +31,19 @@ internal static class BattleExample
         // The host owns this entity. Neither class exports a constructor.
         var boss = new Boss { Id = 42 };
         var target = engine.ToNativeDatum(boss);
-        var first = domain.Execute("BATTLE", "strike", target);
-        var second = domain.Execute("BATTLE", "strike", target);
-        var combo = domain.Execute("BATTLE", "combo", target);
+        var first = domain.Execute(ScriptSymbols.Battle.Strike, target);
+        var second = domain.Execute(ScriptSymbols.Battle.Strike, target);
+        var combo = domain.Execute(ScriptSymbols.Battle.Combo, target);
         if (first.Number != 88 || second.Number != 76 || combo.Number != 2)
             throw new InvalidOperationException("Unexpected battle result.");
 
-        var returned = domain.Execute("BATTLE", "pass", target);
+        var returned = domain.Execute(ScriptSymbols.Battle.Pass, target);
         if (!returned.TryGetNative<Actor>(out var actor) || !ReferenceEquals(actor, boss))
             throw new InvalidOperationException("Expected the same entity.");
 
         // Clear only the script properties before returning an entity to the pool.
         engine.ClearDynamicMembers(boss);
-        if (domain.Execute("BATTLE", "combo", target).Kind != ValueKind.Null || boss.Hp != 76)
+        if (domain.Execute(ScriptSymbols.Battle.Combo, target).Kind != ValueKind.Null || boss.Hp != 76)
             throw new InvalidOperationException("Unexpected state after clearing the boss.");
         Console.WriteLine($"Boss #{boss.Id} HP {first.Number} -> {second.Number}, combo {combo.Number} -> null");
     }

@@ -198,23 +198,23 @@ namespace Examples
                 return;
             }
             // version 1
-            domain.ReplacePatch(PatchPath("testPatch.as"), "@module(testPatch); func good(){ console.log('version:1'); }");
-            domain.Execute("testPatch", "good");
+            domain.ReplacePatch(PatchPath("testPatch.as"), "@module(testPatch); export func good(){ console.log('version:1'); }");
+            domain.Execute(ScriptSymbols.Patch.Good);
             // version 2
-            domain.ReplacePatch(PatchPath("testPatch.as"), "@module(testPatch); func good(){ console.log('version:2'); }");
-            domain.Execute("testPatch", "good");
+            domain.ReplacePatch(PatchPath("testPatch.as"), "@module(testPatch); export func good(){ console.log('version:2'); }");
+            domain.Execute(ScriptSymbols.Patch.Good);
             // version 3
-            domain.ReplacePatch(PatchPath("testPatch.as"), "@module(testPatch); func good(){ console.log('version:3'); }");
-            domain.Execute("testPatch", "good");
+            domain.ReplacePatch(PatchPath("testPatch.as"), "@module(testPatch); export func good(){ console.log('version:3'); }");
+            domain.Execute(ScriptSymbols.Patch.Good);
 
 
             // 1. Initial Load
             Console.WriteLine("[1] Initial Load");
             domain.IncrementalPatch(
                 PatchPath("test.as"),
-                "@module(test);import l123 from 'l123'; func hello() { return 'v1'; } var x = 10;",
+                "@module(test);import l123 from 'l123'; export func hello() { return 'v1'; } export var x = 10;",
                 ignoreDepends: true);
-            var r1 = domain.Execute("test", "hello");
+            var r1 = domain.Execute(ScriptSymbols.Patch.Hello);
             var x1 = domain.GetModule("test").GetPropertyValue("x");
             Console.WriteLine($"hello() -> {r1}, x -> {x1}");
 
@@ -222,8 +222,8 @@ namespace Examples
             Console.WriteLine("[2] Incremental Patch (Method Replacement)");
             domain.IncrementalPatch(
                 PatchPath("test.as"),
-                "@module(test); func hello() { return 'v2'; }");
-            var r2 = domain.Execute("test", "hello");
+                "@module(test); export func hello() { return 'v2'; }");
+            var r2 = domain.Execute(ScriptSymbols.Patch.Hello);
             var x2 = domain.GetModule("test").GetPropertyValue("x");
             Console.WriteLine($"hello() -> {r2}, x -> {x2} (x should still be 10)");
 
@@ -231,8 +231,8 @@ namespace Examples
             Console.WriteLine("[3] Incremental Patch (Add Method & Property)");
             domain.IncrementalPatch(
                 PatchPath("test.as"),
-                "@module(test); func world() { return 'world'; } var y = 20;");
-            var rw = domain.Execute("test", "world");
+                "@module(test); export func world() { return 'world'; } export var y = 20;");
+            var rw = domain.Execute(ScriptSymbols.Patch.World);
             var y3 = domain.GetModule("test").GetPropertyValue("y");
             Console.WriteLine($"world() -> {rw}, y -> {y3}");
 
@@ -241,21 +241,8 @@ namespace Examples
             domain.GetModule("test").SetPropertyValue("FValue", NumberValue.Of(128.456));
             domain.ReplacePatch(
                 PatchPath("test.as"),
-                "@module(test); import l123 from 'l123'; func reset() { return 'reset'; }");
-            //try
-            //{
-            //    domain.Execute("test", "hello");
-            //    Console.WriteLine("Error: hello() should not exist after Replace!");
-            //}
-            //catch (Exception)
-            //{
-            //    Console.WriteLine("hello() is gone (Expected)");
-            //}
-            //finally
-            //{
-
-            //}
-            var rr = domain.Execute("test", "reset");
+                "@module(test); import l123 from 'l123'; export func reset() { return 'reset'; }");
+            var rr = domain.Execute(ScriptSymbols.Patch.Reset);
             Console.WriteLine($"reset() -> {rr}");
 
             Console.WriteLine("\n=== Verification Complete ===");
@@ -299,14 +286,14 @@ namespace Examples
 
             if (engineOptions.Runtime.EnableHotReload)
             {
-                BenchmarkScript(domain, "HOT_RELOAD", "testHotPatch");
+                BenchmarkScript(domain, ScriptSymbols.TestHotPatch);
             }
             else
             {
                 Console.WriteLine("Engine Options HotReload = false : Skip Script HotPatch Test Unit.");
             }
 
-            var context = domain.Execute("MD5_LIB", "MD5", null, StringValue.Of("12345"));
+            var context = domain.Execute(ScriptSymbols.Md5, null, StringValue.Of("12345"));
             Console.WriteLine($"MD5('12345') = {ScriptDatum.ToString(context)}");
 
 
@@ -315,7 +302,7 @@ namespace Examples
             Console.WriteLine("--- Exception Stack Trace Test ---");
             try
             {
-                domain.Execute("UNIT_LIB", "deepInterruption");
+                domain.Execute(ScriptSymbols.Unit.DeepInterruption);
             }
             catch (Exception ex)
             {
@@ -330,55 +317,54 @@ namespace Examples
 
             // Test closure inheritance from l123.as
             // closure1 returns { a, b }
-            var result = domain.Execute("MAIN", "main");
+            var result = domain.Execute(ScriptSymbols.Main);
             Console.WriteLine($"closure1 result type: {result.Kind}");
             //RunAndReportUnitTests(domain);
-            //BenchmarkScript(domain, "DEBUG_TEST", "main");
-            BenchmarkScript(domain, "BUILTIN", "testNative");
+            BenchmarkScript(domain, ScriptSymbols.Builtin.TestNative);
 
 
-            BenchmarkScript(domain, "UNIT_LIB", "testEmpty");
-            BenchmarkScript(domain, "UNIT_LIB", "testMD5");
-            BenchmarkScript(domain, "UNIT_LIB", "testClosure");
-            BenchmarkScript(domain, "TIMER_LIB", "testCallback");
-            BenchmarkScript(domain, "UNIT_LIB", "testInput");
-            BenchmarkScript(domain, "UNIT_LIB", "testDatetime");
-            BenchmarkScript(domain, "UNIT_LIB", "testDeConstruct");
-            BenchmarkScript(domain, "UNIT_LIB", "testRegex");
-            BenchmarkScript(domain, "UNIT_LIB", "testJson");
-            BenchmarkScript(domain, "UNIT_LIB", "testClrType", new StringValue("PI"), new NumberValue(Math.PI));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestEmpty);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestMd5);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestClosure);
+            BenchmarkScript(domain, ScriptSymbols.TestCallback);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestInput);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestDatetime);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestDeConstruct);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestRegex);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestJson);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestClrType, new StringValue("PI"), new NumberValue(Math.PI));
 
-            BenchmarkScript(domain, "BUILTIN", "testFileSystem");
-            BenchmarkScript(domain, "BUILTIN", "testHttpGet");
-
-
+            BenchmarkScript(domain, ScriptSymbols.Builtin.TestFileSystem);
+            BenchmarkScript(domain, ScriptSymbols.Builtin.TestHttpGet);
 
 
-            BenchmarkScript(domain, "UNIT_LIB", "testIterator");
-            BenchmarkScript(domain, "UNIT_LIB", "test");
-            BenchmarkScript(domain, "UNIT_LIB", "testClrFunc");
-            BenchmarkScript(domain, "UNIT_LIB", "testClrFunc");
-            BenchmarkScript(domain, "UNIT_LIB", "testDeconstruction");
-            BenchmarkScript(domain, "UNIT_LIB", "testProxy");
-            BenchmarkScript(domain, "UNIT_LIB", "testArray", new NumberValue(1_000_000));
-            BenchmarkScript(domain, "UNIT_LIB", "testPeculiarity", new NumberValue(1_000_000), BooleanValue.True);
-            BenchmarkScript(domain, "UNIT_LIB", "benchmarkNumbers", NumberValue.Of(1_000_000));
-            BenchmarkScript(domain, "UNIT_LIB", "benchmarkArrays", NumberValue.Of(1_000_000));
-            BenchmarkScript(domain, "UNIT_LIB", "benchmarkClosure", NumberValue.Of(1_000_000));
-            BenchmarkScript(domain, "UNIT_LIB", "benchmarkObjects", NumberValue.Of(200_000));
-            BenchmarkScript(domain, "UNIT_LIB", "benchmarkStrings", NumberValue.Of(1_000_000));
 
-            BenchmarkScript(domain, "UNIT_LIB", "testFor", new NumberValue(10000_0000));
-            BenchmarkScript(domain, "UNIT_LIB", "testMD5_1000");
-            BenchmarkScript(domain, "UNIT_LIB", "testDraw");
-            BenchmarkScript(domain, "UNIT_LIB", "testFor", new NumberValue(10000_0000));
 
-            BenchmarkScript(domain, "ASTAR", "runExample");
-            BenchmarkScript(domain, "ASTAR", "runExample");
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestIterator);
+            BenchmarkScript(domain, ScriptSymbols.Unit.Test);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestClrFunc);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestClrFunc);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestDeconstruction);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestProxy);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestArray, new NumberValue(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestPeculiarity, new NumberValue(1_000_000), BooleanValue.True);
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkNumbers, NumberValue.Of(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkArrays, NumberValue.Of(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkClosure, NumberValue.Of(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkObjects, NumberValue.Of(200_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkStrings, NumberValue.Of(1_000_000));
 
-            BenchmarkScript(domain, "UNIT_LIB", "externalDeclare");
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestFor, new NumberValue(10000_0000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestMd5Thousand);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestDraw);
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestFor, new NumberValue(10000_0000));
 
-            BenchmarkScript(domain, "PERF_BENCH", "run");
+            BenchmarkScript(domain, ScriptSymbols.RunAStarExample);
+            BenchmarkScript(domain, ScriptSymbols.RunAStarExample);
+
+            BenchmarkScript(domain, ScriptSymbols.Unit.ExternalDeclare);
+
+            BenchmarkScript(domain, ScriptSymbols.RunPerfBench);
 
 
 
@@ -413,12 +399,12 @@ return clamp(x, 0, 100) + PI;
             BenchmarkBlock(domain, block, "CompileBlockClamp", ScriptDatum.FromNumber(125));
         }
 
-        private static void BenchmarkScript(ScriptDomain domain, string module, string method, params ReadOnlySpan<ScriptObject> args)
+        private static void BenchmarkScript(ScriptDomain domain, ScriptMethodSymbol symbol, params ReadOnlySpan<ScriptObject> args)
         {
             var sample = new BenchmarkSample();
-            try { domain.Execute(module, method, args); }
-            catch (Exception ex) { sample.Report(module, method, ex); return; }
-            sample.Report(module, method);
+            try { domain.Execute(symbol, args); }
+            catch (Exception ex) { sample.Report(symbol.ModuleName, symbol.MethodName, ex); return; }
+            sample.Report(symbol.ModuleName, symbol.MethodName);
         }
 
         private static void BenchmarkBlock(ScriptDomain domain, CompiledBlock block, string name, params ReadOnlySpan<ScriptDatum> args)
