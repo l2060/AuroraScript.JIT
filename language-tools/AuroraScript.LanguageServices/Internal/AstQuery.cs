@@ -14,6 +14,7 @@ internal static class AstQuery
         var state = new QueryState(position);
         Visit(root, state);
         if (state.Expression == null &&
+            state.Parameter == null &&
             state.Call == null &&
             state.TypeReference == null)
         {
@@ -26,6 +27,7 @@ internal static class AstQuery
             TypeReference = state.TypeReference,
             TypeQualifier = state.TypeQualifier,
             Name = state.Name,
+            Parameter = state.Parameter,
             PropertyAccess = state.PropertyAccess,
             Call = state.Call,
             NewExpression = state.NewExpression,
@@ -69,6 +71,8 @@ internal static class AstQuery
                 else VisitTypeReference(field.Type, state);
                 return;
             case ParameterDeclaration parameter:
+                if (parameter.Name?.Range.Contains(state.Position) == true)
+                    state.Parameter = parameter;
                 VisitTypeReference(parameter.DeclaredType, state);
                 Visit(parameter.Initializer, state);
                 return;
@@ -345,6 +349,7 @@ internal static class AstQuery
         public Token? TypeReference { get; set; }
         public Token? TypeQualifier { get; set; }
         public NameExpression? Name { get; set; }
+        public ParameterDeclaration? Parameter { get; set; }
         public PropertyAccessExpression? PropertyAccess { get; set; }
         public FunctionCallExpression? Call { get; set; }
         public NewExpression? NewExpression { get; set; }

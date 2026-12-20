@@ -815,9 +815,9 @@ namespace AuroraScript.Compiler.Analyzer
             // Member Access .
             if (opSymbol == Symbols.PT_DOT)
             {
-
                 var identifier = this.Lexer.NextOfToken<IdentifierToken, KeywordToken>();
-                var dotExp = new GetPropertyExpression(Operator.MemberAccess, left, new NameExpression(identifier));
+                var property = SetRange(new NameExpression(identifier), identifier.Range, identifier.Range);
+                var dotExp = new GetPropertyExpression(Operator.MemberAccess, left, property);
                 return SetRange(dotExp, left.Range, identifier.Range);
             }
 
@@ -3119,10 +3119,8 @@ namespace AuroraScript.Compiler.Analyzer
                     if (expr == null)
                         throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
                             Lexer.PeekRange(), "Expected a lambda body.");
-                    bodyStmt = new ReturnStatement(expr);
-                    var block = new BlockStatement();
-                    block.IsFunction = true;
-                    block.AddStatement(bodyStmt);
+                    var block = new BlockStatement { IsFunction = true, Range = expr.Range };
+                    block.AddStatement(new ReturnStatement(expr) { Range = expr.Range });
                     bodyStmt = block;
                 }
             }

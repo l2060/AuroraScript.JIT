@@ -1054,6 +1054,154 @@ public sealed class DefinitionFeatureTests : IDisposable
     }
 
     [Fact]
+    public void ResolvesDamageScriptLambdaCallsAndArguments()
+    {
+        var path = FindRepositoryFile("examples", "tests", "damage-script.as");
+        var source = File.ReadAllText(path);
+        using var service = CreateService();
+        service.OpenOrUpdateDocument(path, source);
+        var hit = PositionOf(source, "hit = null");
+        foreach (var (field, target, parameter, type) in new[]
+        {
+            ("scale", "scale", "factor", "Number"),
+            ("crit", "crit", "multiplier", "Number"),
+            ("armor", "armor", "reduction", "Number"),
+            ("submit", "submitHit", "sink", "DamageSink")
+        })
+        {
+            var key = PositionOf(source, field + ": " + parameter);
+            var call = PositionOfLast(source, target + "(hit, " + parameter + ")");
+            var capture = new TextPosition(call.Line, call.Character + target.Length + 1);
+            var argument = new TextPosition(call.Line, capture.Character + "hit, ".Length);
+            var declaration = PositionOf(source, parameter + " =>");
+            Assert.Equal(PositionOf(source, field + "("), service.GetDefinition(path, key)!.Range.Start);
+            Assert.Equal(PositionOf(source, target + "(ScriptHit"), service.GetDefinition(path, call)!.Range.Start);
+            Assert.Contains("native func " + target + "(", service.GetHover(path, call)!.Contents);
+            Assert.Equal(hit, service.GetDefinition(path, capture)!.Range.Start);
+            Assert.Contains("ScriptHit hit", service.GetHover(path, capture)!.Contents);
+            Assert.Equal(declaration, service.GetDefinition(path, argument)!.Range.Start);
+            Assert.Contains(type + " " + parameter, service.GetHover(path, argument)!.Contents);
+            Assert.Contains(type + " " + parameter, service.GetHover(path, declaration)!.Contents);
+            var items = service.GetCompletions(path, argument).Items;
+            Assert.Contains(items, item => item.Label == parameter);
+            Assert.DoesNotContain(items, item => item.Label.StartsWith("lambda_", StringComparison.Ordinal));
+            var help = service.GetSignatureHelp(path, argument);
+            Assert.NotNull(help);
+            Assert.Equal(1, help.ActiveParameter);
+            Assert.Contains(target + "(ScriptHit hit, " + type + " " + parameter + ")", Assert.Single(help.Signatures).Label);
+        }
+    }
+
+    [Fact]
+    public void LambdaParametersUseTheImportedFieldSignatureByPosition()
+    {
+        var path = Path.Combine(_root, "main.as");
+        var libPath = Path.Combine(_root, "lib.as");
+        const string lib = """
+            @module(LIB);
+            export type Point { Number x; }
+            export type Reader { func read(Number scale, Point point) Number; }
+            """;
+        const string source = """
+            @module(MAIN);
+            import lib from './lib';
+            type Point { String x; }
+            export func make() lib.Reader {
+                return new lib.Reader {
+                    read: (factor, p) =>
+                        p.x * factor
+                };
+            }
+            """;
+        using var service = CreateService();
+        service.OpenOrUpdateDocument(libPath, lib);
+        service.OpenOrUpdateDocument(path, source);
+        var position = PositionOf(source, "x *");
+        var definition = service.GetDefinition(path, position);
+        Assert.NotNull(definition);
+        Assert.Equal(ScriptPath.NormalizeFullPath(libPath), definition.Path);
+        Assert.Equal(PositionOf(lib, "x;"), definition.Range.Start);
+        Assert.Contains("Point p", service.GetHover(path, PositionOf(source, "p.x"))!.Contents);
+        Assert.Contains("Number factor", service.GetHover(path, PositionOfLast(source, "factor"))!.Contents);
+        Assert.Contains(service.GetCompletions(path, position).Items, item => item.Label == "x");
+    }
+
+    [Fact]
+    public void ResolvesBothBeginCallsInDamageScriptCombo()
+    {
+        var path = FindRepositoryFile("examples", "tests", "damage-script.as");
+        var source = File.ReadAllText(path);
+        using var service = CreateService();
+        service.OpenOrUpdateDocument(path, source);
+
+        var declaration = PositionOf(source, "begin(ScriptHit");
+        var first = PositionOf(source, "begin(hit");
+        var second = PositionOfLast(source, "begin(hit");
+        Assert.NotEqual(first, second);
+        foreach (var position in new[] { first, second })
+        {
+            var definition = service.GetDefinition(path, position);
+            Assert.NotNull(definition);
+            Assert.Equal(ScriptPath.NormalizeFullPath(path), definition.Path);
+            Assert.Equal(declaration, definition.Range.Start);
+        }
+    }
+
+    [Fact]
+    public void ResolvesChainedMethodCallsInDamageScriptCombo()
+    {
+        var path = FindRepositoryFile("examples", "tests", "damage-script.as");
+        var source = File.ReadAllText(path);
+        using var service = CreateService();
+        service.OpenOrUpdateDocument(path, source);
+
+        var offset = source.IndexOf("func combo(", StringComparison.Ordinal);
+        foreach (var name in new[] { "scale", "crit", "armor", "submit", "armor", "submit" })
+        {
+            offset = source.IndexOf("." + name + "(", offset, StringComparison.Ordinal);
+            Assert.True(offset >= 0);
+            var position = PositionAtOffset(source, offset + 1);
+            var definition = service.GetDefinition(path, position);
+            Assert.NotNull(definition);
+            Assert.Equal(PositionOf(source, name + "("), definition.Range.Start);
+            Assert.Contains("func " + name + "(", service.GetHover(path, position)!.Contents);
+            Assert.Contains(service.GetCompletions(path, position).Items, item => item.Label == name);
+            var argument = new TextPosition(position.Line, position.Character + name.Length + 1);
+            var help = service.GetSignatureHelp(path, argument);
+            Assert.NotNull(help);
+            Assert.StartsWith("func " + name + "(", Assert.Single(help.Signatures).Label);
+        }
+    }
+
+    [Fact]
+    public void ChainedMethodsResolveReturnTypesInTheSignatureModule()
+    {
+        var path = Path.Combine(_root, "main.as");
+        var libPath = Path.Combine(_root, "lib.as");
+        const string lib = """
+            @module(LIB);
+            export type Factory() Result;
+            export type Result { func next() Result; Number value; }
+            """;
+        const string source = """
+            @module(MAIN);
+            import lib from './lib';
+            type Result { String value; }
+            type Box { lib.Factory create; }
+            export func read(Box box) Number { return box.create().next().value; }
+            """;
+        using var service = CreateService();
+        service.OpenOrUpdateDocument(libPath, lib);
+        service.OpenOrUpdateDocument(path, source);
+        var position = PositionOfLast(source, "value;");
+        var definition = service.GetDefinition(path, position);
+        Assert.NotNull(definition);
+        Assert.Equal(ScriptPath.NormalizeFullPath(libPath), definition.Path);
+        Assert.Equal(PositionOf(lib, "value;"), definition.Range.Start);
+        Assert.Contains("Number value", service.GetHover(path, position)!.Contents);
+    }
+
+    [Fact]
     public void ResolvesBuiltinPackedArrayDefinitionInMd5Example()
     {
         var sourcePath = FindRepositoryFile("examples", "tests", "md5.as");

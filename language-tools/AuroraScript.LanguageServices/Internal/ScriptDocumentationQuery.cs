@@ -235,14 +235,22 @@ internal static class ScriptDocumentationQuery
             var parameter = function.Parameters[i];
             if (parameter.Name == null || !parameter.Name.Range.Contains(position)) continue;
 
-            var builder = new StringBuilder();
-            builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n');
-            CallableDisplay.AppendParameter(builder, parameter);
-            builder.Append("\n```");
-            hover = new HoverResult(builder.ToString(), referenceRange ?? TextRange.FromSourceSpan(parameter.Name.Range));
+            hover = CreateParameterHover(parameter, referenceRange ?? TextRange.FromSourceSpan(parameter.Name.Range));
             return true;
         }
         return false;
+    }
+
+    internal static HoverResult CreateParameterHover(ParameterDeclaration parameter, TextRange range,
+        TypeReference? contextualType = null)
+    {
+        var builder = new StringBuilder();
+        builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n');
+        if (parameter.DeclaredType == null && contextualType != null)
+            builder.Append(contextualType.DisplayName).Append(' ');
+        CallableDisplay.AppendParameter(builder, parameter);
+        builder.Append("\n```");
+        return new HoverResult(builder.ToString(), range);
     }
 
     private static bool TryBuildFunctionHover(

@@ -277,7 +277,7 @@ public sealed class AuroraLanguageService : IDisposable
             return fieldHover;
         }
 
-        if (TryGetUserSymbolHover(index, normalizedSource, sourceText, position, context, out var userHover))
+        if (TryGetUserSymbolHover(index, normalizedSource, expressionTypes, position, context, out var userHover))
         {
             return userHover;
         }
@@ -382,7 +382,7 @@ public sealed class AuroraLanguageService : IDisposable
             return fieldHover;
         }
 
-        if (TryGetUserSymbolHover(index, normalizedPath, text, position, context, out var userHover))
+        if (TryGetUserSymbolHover(index, normalizedPath, expressionTypes, position, context, out var userHover))
         {
             return userHover;
         }
@@ -656,12 +656,20 @@ public sealed class AuroraLanguageService : IDisposable
     private bool TryGetUserSymbolHover(
         AuroraWorkspaceIndex index,
         string normalizedSource,
-        string sourceText,
+        ExpressionTypeResolver expressionTypes,
         TextPosition position,
         AstQueryContext context,
         out HoverResult hover)
     {
         hover = null!;
+        if (expressionTypes.GetParameter(context) is { Parent: FunctionDeclaration { Parent: LambdaExpression } } parameter)
+        {
+            var range = TextRange.FromSourceSpan((context.Name?.Identifier ?? parameter.Name).Range);
+            expressionTypes.TryResolveLambdaParameterType(parameter, out var type, out _, out _);
+            hover = ScriptDocumentationQuery.CreateParameterHover(parameter, range, type);
+            return true;
+        }
+
         var definition =
             ResolveStructuralTypeDefinition(index, normalizedSource, position) ??
             AuroraDefinitionResolver.Resolve(index, normalizedSource, position);

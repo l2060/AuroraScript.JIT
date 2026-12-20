@@ -224,7 +224,7 @@ internal sealed class AuroraLocalSymbolIndex
         var rootScope = CreateScope(parentScope, function.Body ?? function);
         _functionScopes.Add(function, rootScope);
 
-        if (function.Name != null && function.Flags == FunctionFlags.Lambda)
+        if (function.Name != null && function.Flags == FunctionFlags.Lambda && function.Parent is not LambdaExpression)
         {
             Declare(rootScope, function.Name.Value, TextRange.FromSourceSpan(function.Name.Range), LocalSymbolKind.Function);
         }
