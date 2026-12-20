@@ -212,8 +212,10 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 if (_functionStack.Count != 0)
                 {
                     var function = _functionStack.Peek();
-                    if (TryGetLocal(function, value, out var local))
+                    var id = function.ResolveLocal(value, CurrentScopeId, name);
+                    if (id.IsValid)
                     {
+                        var local = function.LocalSlots[id.Value];
                         if ((local.Flags & BackendSymbolFlags.Const) != 0)
                         {
                             ThrowConstAssignment(value, name);
@@ -244,28 +246,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 }
             }
 
-            private bool TryGetLocal(FunctionPlan function, string name, out LocalSlot slot)
-            {
-                var locals = function.LocalSlots;
-                var scopeId = CurrentScopeId;
-                while (scopeId >= 0)
-                {
-                    for (var i = locals.Length - 1; i >= 0; i--)
-                    {
-                        if (locals[i].ScopeId == scopeId && locals[i].Name == name)
-                        {
-                            slot = locals[i];
-                            return true;
-                        }
-                    }
-
-                    scopeId = GetParentScopeId(function, scopeId);
-                }
-
-                slot = default;
-                return false;
-            }
-
             private int CurrentScopeId => _scopeStack.Count == 0 ? 0 : _scopeStack.Peek();
 
             private static int GetScopeId(FunctionPlan function, AstNode node, int fallback)
@@ -275,12 +255,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     function.LocalScopeByNode.TryGetValue(node, out var scopeId)
                     ? scopeId
                     : fallback;
-            }
-
-            private static int GetParentScopeId(FunctionPlan function, int scopeId)
-            {
-                var scopes = function.LocalScopes;
-                return (uint)scopeId < (uint)scopes.Length ? scopes[scopeId].ParentId : -1;
             }
 
             private void WithNodeScope(AstNode node, Action action)

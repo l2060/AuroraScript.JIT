@@ -537,6 +537,14 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _il.BeginExceptionBlock();
                     _protectedRegionDepth++;
                 }
+                // A closure's first read may be in a branch that never executes.
+                if (function.UpvalueSlots.Length != 0)
+                {
+                    _contextUpvalues = DeclareLocal(typeof(Upvalue[]));
+                    _il.Emit(OpCodes.Ldarg_0);
+                    _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextUpvalues);
+                    _il.Emit(OpCodes.Stloc, _contextUpvalues);
+                }
                 if (directMode) InitializeDirectParameters();
                 else
                 {
@@ -841,7 +849,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitInt32(_function.CapturedLocalSlots.Length);
             _il.Emit(OpCodes.Newarr, typeof(Upvalue));
             _il.Emit(OpCodes.Stloc, _capturedUpvalues);
-            for (var i = 0; i < _function.CapturedLocalSlots.Length; i++) InitializeCapturedCell(i);
+            for (var i = 0; i < _function.CapturedLocalSlots.Length; i++)
+            {
+                var slot = _function.CapturedLocalSlots[i].SourceLocal;
+                if (_function.LocalSlots[slot.Value].Declaration.Parent is not IsExpression) InitializeCapturedCell(i);
+            }
         }
 
         private void InitializeCapturedCell(int index)
@@ -874,21 +886,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldelem_Ref);
         }
 
-        private void EmitLoadContextUpvalues()
-        {
-            if (_contextUpvalues == null)
-            {
-                _contextUpvalues = DeclareLocal(typeof(Upvalue[]));
-                _il.Emit(OpCodes.Ldarg_0);
-                _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextUpvalues);
-                _il.Emit(OpCodes.Stloc, _contextUpvalues);
-            }
-            _il.Emit(OpCodes.Ldloc, _contextUpvalues);
-        }
-
         private void EmitLoadContextCell(int index)
         {
-            EmitLoadContextUpvalues();
+            _il.Emit(OpCodes.Ldloc, _contextUpvalues);
             EmitInt32(index);
             _il.Emit(OpCodes.Ldelem_Ref);
         }
@@ -1979,6 +1979,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return guardedKind;
             switch (expression)
             {
+                case IsExpression test:
+                    var failed = _il.DefineLabel();
+                    var done = _il.DefineLabel();
+                    EmitTypeMatch(test, failed);
+                    _il.Emit(OpCodes.Ldc_I4_1);
+                    _il.Emit(OpCodes.Br, done);
+                    _il.MarkLabel(failed);
+                    _il.Emit(OpCodes.Ldc_I4_0);
+                    _il.MarkLabel(done);
+                    return StackValueKind.Boolean;
                 case CheckExpression check:
                     return EmitCheck(check, preferred);
                 case TypedDocumentExpression tdoc:
@@ -7128,6 +7138,22 @@ namespace AuroraScript.Compiler.Backend.Emission
         // Only a control-flow consumer can discard the selected operand.
         private void EmitConditionBranch(Expression expression, Label target, bool whenTrue)
         {
+            if (expression is UnaryExpression { Expression: IsExpression } unary && unary.Operator == Operator.LogicalNot)
+            {
+                expression = unary.Expression;
+                whenTrue = !whenTrue;
+            }
+            if (expression is IsExpression test)
+            {
+                var failed = whenTrue ? _il.DefineLabel() : target;
+                EmitTypeMatch(test, failed);
+                if (whenTrue)
+                {
+                    _il.Emit(OpCodes.Br, target);
+                    _il.MarkLabel(failed);
+                }
+                return;
+            }
             if (expression is BinaryExpression binary &&
                 (binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr) &&
                 !_savedOperands.ContainsKey(expression) && _code.Constants?.ContainsKey(expression) != true)
@@ -7921,6 +7947,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     case null:
                         return true;
+                    case IsExpression test:
+                        return CanEmitExpression(code, test.Value);
                     case CheckExpression check:
                         return CanEmitExpression(
                             code,

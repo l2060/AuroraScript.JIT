@@ -716,10 +716,12 @@
       },
       "notes": {
         "en": [
-          "Array constructor and static array helpers."
+          "Array constructor and static array helpers.",
+          "Use value is Array items to bind an ordinary array. Test packed arrays by their own type, such as Int32Array."
         ],
         "zh-CN": [
-          "Array 构造器和数组静态工具。"
+          "Array 构造器和数组静态工具。",
+          "用 value is Array items 匹配普通数组。定长数组按自身类型匹配，例如 value is Int32Array。"
         ]
       }
     },
@@ -1042,10 +1044,12 @@
       },
       "notes": {
         "en": [
-          "String constructor and static string helpers."
+          "String constructor and static string helpers.",
+          "Use value is String s in a condition to bind a non-null string. An empty string matches."
         ],
         "zh-CN": [
-          "String 构造器和字符串静态工具。"
+          "String 构造器和字符串静态工具。",
+          "在条件中用 value is String s 绑定非空值的字符串。空字符串也能匹配。"
         ]
       }
     },
@@ -1118,10 +1122,12 @@
       },
       "notes": {
         "en": [
-          "Boolean constructor and Boolean constants."
+          "Boolean constructor and Boolean constants.",
+          "Both true and false match value is Boolean. The test does not coerce other values."
         ],
         "zh-CN": [
-          "Boolean 构造器和布尔常量。"
+          "Boolean 构造器和布尔常量。",
+          "value is Boolean 能匹配 true 和 false，不对其他值做布尔转换。"
         ]
       }
     },
@@ -1331,10 +1337,12 @@
       },
       "notes": {
         "en": [
-          "Object constructor and object utility helpers."
+          "Object constructor and object utility helpers.",
+          "The test value is Object excludes null and ordinary Array values. Use value is Actor for a specific registered or declared instance type."
         ],
         "zh-CN": [
-          "Object 构造器和对象工具方法。"
+          "Object 构造器和对象工具方法。",
+          "value is Object 排除 null 和普通数组。需要指定实例类型时，使用 value is Actor 等已注册或已声明的类型。"
         ]
       }
     },
@@ -1558,10 +1566,12 @@
       },
       "notes": {
         "en": [
-          "Number constructor, numeric constants, and numeric parsing helpers."
+          "Number constructor, numeric constants, and numeric parsing helpers.",
+          "Use value is Number to test a numeric value without parsing text. The int64 and uint64 kinds are distinct."
         ],
         "zh-CN": [
-          "Number 构造器、数值常量和数值解析工具。"
+          "Number 构造器、数值常量和数值解析工具。",
+          "用 value is Number 判断数值，文本不会被解析。int64 和 uint64 是独立类型。"
         ]
       }
     },

@@ -147,12 +147,19 @@ public sealed class NativeCompositionTests
                 var fromClosure = () => [actor.hp, bag.combo];
                 return [before, after, fromClosure(), current() == bag];
             }
+            export func match(obj) {
+                if (obj is not Actor actor || actor.hp <= 0) return null;
+                return [actor.hp, actor is Boss, actor is Actor, actor is Object];
+            }
             export func pass() { return bag; }
             export func echo(x) { return x; }
             """, typeof(Boss), typeof(Actor));
         var boss = new Boss();
         using var domain = engine.CreateDomain(userState: boss);
         Assert.Same(boss, domain.UserState);
+        ScriptAssert.Equal(new object[] { 100, true, true, true },
+            domain.Execute("TEST", "match", domain.Execute("TEST", "pass")));
+        ScriptAssert.Equal(null, domain.Execute("TEST", "match", ScriptDatum.FromNumber(3)));
         ScriptAssert.Equal(new object[] { 100, 94, new object[] { 94, 2 }, true },
             domain.Execute("TEST", "run", ScriptDatum.FromNumber(12)));
         var state = new Elite();

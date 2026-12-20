@@ -308,6 +308,8 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
 
         public void AddVariableType(int start) => _declarationTokens[start] = AuroraSyntaxClassificationTypes.Type;
 
+        public void AddKeyword(int start) => _declarationTokens[start] = AuroraSyntaxClassificationTypes.Keyword;
+
         public bool TryGetDeclarationClassification(int start, out string classification) =>
             _declarationTokens.TryGetValue(start, out classification);
 
@@ -995,6 +997,9 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             var value = text.Substring(start, i - start);
             switch (value)
             {
+                case "is":
+                    CollectTypeMatch(text, start, i, index);
+                    break;
                 case "declare":
                     if (isGlobalDeclarationFile)
                     {
@@ -1044,6 +1049,38 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         }
 
         return index;
+    }
+
+    // The tagger also runs while the user is typing an incomplete condition.
+    // Record token positions only. The language server resolves branch-local uses.
+    private static void CollectTypeMatch(string text, int start, int end, LightweightSymbolIndex index)
+    {
+        var previous = SkipBackwardTrivia(text, start - 1);
+        if (previous < 0 || text[previous] == '.' || index.TryGetDeclarationClassification(start, out _))
+            return;
+
+        var next = SkipTrivia(text, end);
+        if (next >= text.Length || !IsIdentifierStart(text[next]) || StartsWithIdentifier(text, next, "is"))
+            return;
+
+        index.AddKeyword(start);
+        if (StartsWithIdentifier(text, next, "not"))
+        {
+            index.AddKeyword(next);
+            next = SkipTrivia(text, next + 3);
+        }
+
+        if (!TryReadIdentifier(text, next, out var typeStart, out var typeEnd, out _)) return;
+        next = SkipTrivia(text, typeEnd);
+        if (next < text.Length && text[next] == '.')
+        {
+            if (!TryReadIdentifier(text, SkipTrivia(text, next + 1), out typeStart, out typeEnd, out _)) return;
+            next = SkipTrivia(text, typeEnd);
+        }
+        index.AddVariableType(typeStart);
+        if (TryReadIdentifier(text, next, out var nameStart, out var nameEnd, out var name) &&
+            name != "is" && !ReservedWords.Contains(name))
+            index.AddLocalDeclarationSpan(nameStart, nameEnd);
     }
 
     private static void CollectDeclareSymbol(string text, int start, LightweightSymbolIndex index)

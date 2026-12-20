@@ -19,6 +19,7 @@ public sealed class ClrDirectCompilationTests
         @module(TEST);
         export func run() {
             var host = new Host(4);
+            if (!(host is Host matched) || matched.Value != 4 || Host is Host) return null;
             host.Field = 5;
             host.Value = 6;
             host.Field += 2;

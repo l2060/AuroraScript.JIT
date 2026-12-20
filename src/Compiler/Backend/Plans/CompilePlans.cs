@@ -201,8 +201,15 @@ namespace AuroraScript.Compiler.Backend.Plans
         public LocalSlot[] LocalSlots { get; set; }
         public Dictionary<(int Scope, string Name), LocalSlotId> LocalSlotsByName { get; set; }
 
-        public LocalSlotId ResolveLocal(string name, int scope)
+        internal Dictionary<string, List<(IsExpression.BindingScope Scope, LocalSlotId Slot)>> PatternLocals;
+
+        public LocalSlotId ResolveLocal(string name, int scope, AstNode use = null)
         {
+            if (use != null && PatternLocals != null && PatternLocals.TryGetValue(name, out var patterns))
+            {
+                foreach (var pattern in patterns)
+                    if (pattern.Scope.Contains(use.Range.Offset)) return pattern.Slot;
+            }
             if (LocalSlotsByName == null) return LocalSlotId.Invalid;
             while (scope >= 0)
             {

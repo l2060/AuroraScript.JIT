@@ -4,9 +4,24 @@ Choose the catalog by the caller. A known path can be queried directly.
 
 | Caller | MCP lookup | Contract |
 |---|---|---|
+| Script testing a value before a call | `aurora_list_features` → `expression.is`, or `aurora_get_guidance` with topic `type-match` | [Type matching](language-reference.md#type-matching) and [runnable example](../examples/valid/type-match.as) |
 | Script using a built-in or package | `aurora_get_runtime_api` with `path`, or `aurora_search_runtime_api` with `query` | [Runtime catalog](../schema/runtime-api.json) |
 | .NET application embedding the engine | `aurora_get_host_api` with a case-sensitive `path`. Omit it for type names | [Host catalog](../schema/host-api.json) and [integration guide](host-integration.md) |
 | Script calling a project NativeType | `aurora_get_native_type` with `name` and one of `rootDirectory`, `sourcePath` or `source` | The project's `@global()` declarations and [host exports](script-doc.md) |
+
+## Choosing a type check
+
+| Intent | Script | Result |
+|---|---|---|
+| Ask for a type name | `typeof value` | A string, such as `"number"` |
+| Test a type | `value is Number` | A Boolean. The string `"3"` fails the test |
+| Use a matched value | `if (value is Number n && n > 0) return n;` | The right operand and branch can read `n` |
+| Reject an input | `if (obj is not Actor actor \|\| actor.hp <= 0) return;` | Subsequent code can access the same actor |
+| Require a contract | `value as Number` | The checked value or a runtime error |
+
+`is` and `is not` are language operators. Query `aurora_get_runtime_api` for a built-in type such as `Number`, or `aurora_get_native_type` for a project's exported `Actor` members. The example uses a script declaration so it runs without a host registration.
+
+For an invalid binding or an unsafe read, call `aurora_explain_diagnostic` with `code` set to `AS2203`. Compare the [invalid short-circuit expression](../examples/invalid/unassigned-pattern.as) with the [working guard](../examples/valid/type-match.as).
 
 ## Script calls
 

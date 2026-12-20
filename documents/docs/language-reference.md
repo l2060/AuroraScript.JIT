@@ -729,7 +729,33 @@ In AuroraScript, `try { ... } finally { ... }` consumes exceptions from the try 
 
 ## Expressions
 
-Primary expressions:
+### Type matching
+
+`value is Type` evaluates the left operand once and returns a Boolean. A mismatch returns `false`. Errors from evaluating the operand still propagate. The operator has the same precedence as `<`. Use `value is not Type` to test for a mismatch. It is equivalent to `!(value is Type)`. The word `not` has this meaning only immediately after `is`.
+
+```as
+func positive(raw) {
+    if (raw is not Number n || n <= 0) return 0;
+    return n;
+}
+
+func select(value) {
+    if (value is String s && s.length > 0) return s;
+    return "unknown";
+}
+```
+
+In `positive`, a failed match short-circuits the condition and returns zero. When the type matches, `n` is available to the right of `||` and after the guard. Reading `n` in the failure branch would be a compile-time error.
+
+In an `if` or `while` condition, a name after the type binds the matched value. The binding is read-only. Its members follow the normal write rules. The name is available only where a successful match is guaranteed, including short-circuit operands, the corresponding branch and code following an early exit from the other branch. For example, `x is Number n || n > 0` fails to compile because the right operand runs only when the match fails. A loop tests the value again at each iteration.
+
+- A null operand matches only `Null`. For example, `null is String` is false and `null is not String` is true.
+- Numeric checks use the same exact ranges as `as`. Text is never parsed. A successful `int64` or `uint64` binding holds the corresponding integer representation.
+- Use built-in types, compatible declared script object types, native instances or registered CLR instances. An ordinary object literal cannot satisfy a declared script type by field names alone. Unknown types and function signatures produce compilation errors.
+
+See the [Actor example](../examples/valid/type-match.as) for a complete module. Reassigning a bound variable produces `AS2202`. Binding outside an `if` or `while` condition, or reading a name without a guaranteed match, produces `AS2203`.
+
+### Primary expressions
 
 - identifiers
 - literals

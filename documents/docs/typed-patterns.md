@@ -9,6 +9,8 @@ Choose contracts based on which inputs can vary, who owns mutable data and which
 | Reassign a value of any kind | `var item = source();` | A later write may change its type. |
 | Keep a numeric setting across calls | `var Number rate = 1.5;` | Initialization and each write are checked. Read `rate` directly. |
 | Reuse a mutable container | `const Array cases = [];` | The binding stays fixed. Contents remain dynamic. |
+| Branch on a dynamic value | `if (raw is Number n && n > 0) return n;` | A mismatch returns false. Read the binding only on paths where the match succeeded. |
+| Reject an unexpected type | `if (raw is not Number n) return 0;` | The remaining statements can read `n`. |
 | Check one expression | `const n = raw as Number;` | An assertion checks a value. It neither parses text nor constrains later writes to `raw`. |
 | Describe script data | `type Job { Number input; func complete() void; }` | Use `new Job { input: 1, complete: () => {} }`. Declared fields keep their contracts through aliases. A plain literal cannot be asserted into a Job. |
 | Pass behavior | `type Transform(Number x) Number;` | A parameter or return annotation makes a signature strong. `type Callback(x);` is weak. |

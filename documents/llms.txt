@@ -4,6 +4,7 @@
 
 Describe the outcome, deliverables and acceptance criteria. The MCP prompt `aurora_design_script` accepts a goal alone in `task`. Use `aurora_get_guidance` for a focused example when useful.
 
+- [Type matching](docs/language-reference.md#type-matching) · [Guard example](examples/valid/type-match.as) · `aurora_get_guidance(topic=type-match)`
 - [Modules and blocks](docs/script-authoring-best-practices.md) · [Typed boundaries](docs/typed-patterns.md) · [XML](docs/xml.md)
 - [Host integration](docs/host-integration.md) · [Native exports](docs/script-doc.md) · [Hot reload](docs/hot-reload.md)
 - [Diagnostics](schema/diagnostics.json) · [Performance](docs/performance-best-practices.md) · [Test fixtures](examples/examples.manifest.json)

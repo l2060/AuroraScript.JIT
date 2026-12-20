@@ -79,6 +79,7 @@ public static class HoverMarkup
         "import",
         "from",
         "as",
+        "is",
         "context",
         "return",
         "this",
@@ -249,7 +250,7 @@ public static class HoverMarkup
 
     private static HoverRunKind ClassifyWord(string word, string previous, char next)
     {
-        if (Keywords.Contains(word))
+        if (Keywords.Contains(word) || (previous == "is" && word == "not"))
         {
             return HoverRunKind.Keyword;
         }
@@ -259,7 +260,7 @@ public static class HoverMarkup
             return HoverRunKind.Function;
         }
 
-        if (previous is "type" or "class" or "new" or "as")
+        if (previous is "type" or "class" or "new" or "as" or "is" or "not")
         {
             return HoverRunKind.Type;
         }

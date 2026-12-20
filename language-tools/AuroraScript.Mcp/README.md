@@ -48,6 +48,7 @@ enabled = true
 | 脚本如何调用内置 API | `aurora_get_runtime_api(path=Path.changeExt)` 返回 `access`、签名和定义。同名实例成员在 `alternatives` 中。名称未知时用 `aurora_search_runtime_api` |
 | .NET 宿主能调用什么 | `aurora_get_host_api(path=AuroraEngine.BuildAsync)` 返回 `namespace` 和 `definition.overloads`。传类型名可读整个类型，省略 `path` 列出类型 |
 | 项目提供哪些原生类型 | `aurora_get_native_type` 读取脚本目录中的声明。实际调用由宿主注册 |
+| 如何按类型分支 | `aurora_get_guidance(topic=type-match)` 提供 `is`、`is not` 和短路示例。`aurora_list_features` 中的条目为 `expression.is` |
 | 在哪里查用法和用例 | `aurora_get_document(id=api)` 提供查询示例。`aurora_list_documents`、`aurora_list_features`、`aurora_list_examples` 和 `aurora_get_example` 提供参考资料 |
 | 编译能否通过 | `aurora_check_script` 和 `aurora_check_file` 返回 `valid`，`aurora_build_workspace` 返回 `success`。用 `aurora_explain_diagnostic(code=AS2101)` 查询诊断 |
 | 行为是否符合预期 | `aurora_run_script` 或 `aurora_run_file` 编译并执行可信代码，检查 `success`、`result`、输出和副作用。文件执行需要显式 `moduleName` |

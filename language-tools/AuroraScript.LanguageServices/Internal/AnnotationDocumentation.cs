@@ -47,6 +47,12 @@ internal static class AnnotationDocumentation
             "native" => ("native func scale(Number x, Number factor) Number { return x * factor; }",
                 "Use typed helpers for repeated computations. For batches, reuse caller-owned packed arrays and check output capacity before writing.",
                 "为反复执行的计算声明参数和返回类型。批量计算可复用调用方的紧凑数组，写入前检查容量。"),
+            "not" => ("if (value is not Number n || n <= 0) return 0;\nreturn n;",
+                "The test succeeds on a mismatch. The binding is available when the type matches, including the right side of || and after this guard.",
+                "类型不匹配时条件成立。匹配成功后，右侧条件和提前返回语句之后都可以读取 n。"),
+            "is" => ("if (value is Number n && n > 0) return n;",
+                "Tests a value once. A mismatch returns false. The read-only binding is available wherever a match is guaranteed.",
+                "只求值一次，类型不匹配时返回 false。仅在确定匹配成功的路径上可以读取只读变量。"),
             "as" => ("const n = raw as Number;",
                 "Checks this value once. It does not parse strings or constrain later writes to raw.",
                 "仅检查本次表达式的值，不解析字符串，也不约束 raw 以后的写入。"),
@@ -57,7 +63,13 @@ internal static class AnnotationDocumentation
         if (masked[start] == ' ') return false;
 
         // Contextual keywords can also be local names, e.g. var type = Array.
-        if (keyword is "type" or "native" or "declare")
+        if (keyword == "not")
+        {
+            var before = masked.AsSpan(0, start).TrimEnd();
+            if (!before.EndsWith("is", StringComparison.Ordinal) ||
+                (before.Length > 2 && LightweightBuiltinHoverQuery.IsIdentifierPart(before[^3]))) return false;
+        }
+        if (keyword is "type" or "native" or "declare" or "is" or "not")
         {
             var next = token.End;
             while (next < masked.Length && char.IsWhiteSpace(masked[next])) next++;

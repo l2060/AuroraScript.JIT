@@ -451,6 +451,10 @@ namespace AuroraScript.Compiler.Backend.Binding
 
                 switch (node)
                 {
+                    case IsExpression { Binding: { } binding } test:
+                        CollectDeclarations(test.Value);
+                        DeclarePattern(binding);
+                        return;
                     case BlockStatement block:
                         CollectBlock(block, createScope: !IsRootBody(block));
                         return;
@@ -604,8 +608,22 @@ namespace AuroraScript.Compiler.Backend.Binding
                     declaration,
                     typeof(ScriptDatum),
                     isParameter);
+                var pattern = (declaration.Parent as IsExpression)?.Scope;
+                if (_function.PatternLocals != null && _function.PatternLocals.TryGetValue(name, out var previous))
+                {
+                    foreach (var entry in previous)
+                        if (entry.Scope.Condition == pattern?.Condition || entry.Scope.Contains(declaration.Range.Offset))
+                            ThrowDuplicateLocal(name, _localSlots[entry.Slot.Value], declaration);
+                }
                 _localSlots.Add(slot);
-                (_localSlotsByName ??= new()).Add((slot.ScopeId, slot.Name), slot.Id);
+                if (pattern == null)
+                {
+                    (_localSlotsByName ??= new()).Add((slot.ScopeId, slot.Name), slot.Id);
+                    return;
+                }
+                var patterns = _function.PatternLocals ??= new();
+                if (!patterns.TryGetValue(name, out var entries)) patterns.Add(name, entries = new());
+                entries.Add((pattern, slot.Id));
             }
 
             private bool TryGetConflictingLocal(string name, int scopeId, out LocalSlot slot)

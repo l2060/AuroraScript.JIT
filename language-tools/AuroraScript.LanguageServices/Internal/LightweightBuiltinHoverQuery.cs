@@ -214,7 +214,7 @@ internal static class LightweightBuiltinHoverQuery
         return value == '_' || value == '$' || char.IsLetter(value);
     }
 
-    private static bool IsIdentifierPart(char value)
+    internal static bool IsIdentifierPart(char value)
     {
         return IsIdentifierStart(value) || char.IsDigit(value);
     }

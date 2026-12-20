@@ -60,8 +60,13 @@
     "document": "language"
   },
   "AS2202": {
-    "guidance": "Use a mutable binding for reassignment. Check the declaration in the owning scope.",
+    "guidance": "Constants and type-pattern bindings are read-only. Copy the value to a var if it needs reassignment.",
     "document": "language"
+  },
+  "AS2203": {
+    "guidance": "Declare a pattern name in an if or while condition and read it only after a match. Use if (x is Number n && n > 0) return n; or if (x is not Number n) return 0; followed by return n;. For a Boolean result alone, use x is Number.",
+    "document": "language",
+    "topic": "type-match"
   },
   "AS3000": {
     "guidance": "Verify imported names, exports and registered types.",

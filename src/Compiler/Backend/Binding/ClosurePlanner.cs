@@ -147,9 +147,9 @@ namespace AuroraScript.Compiler.Backend.Binding
                 !function.IsDirectCallCandidate;
         }
 
-        private static List<string>[] CollectFreeNames(ModulePlan modulePlan)
+        private static List<NameExpression>[] CollectFreeNames(ModulePlan modulePlan)
         {
-            var result = new List<string>[modulePlan.Functions.Count];
+            var result = new List<NameExpression>[modulePlan.Functions.Count];
             for (var i = 0; i < modulePlan.Functions.Count; i++)
             {
                 var function = modulePlan.Functions[i];
@@ -186,8 +186,9 @@ namespace AuroraScript.Compiler.Backend.Binding
                 _builders = builders;
             }
 
-            public UpvalueSlotId EnsureUpvalue(int functionIndex, string name)
+            public UpvalueSlotId EnsureUpvalue(int functionIndex, NameExpression use)
             {
+                var name = use.Identifier.Value;
                 var map = GetUpvalueMap(functionIndex);
                 if (map.TryGetValue(name, out var existing))
                 {
@@ -201,8 +202,10 @@ namespace AuroraScript.Compiler.Backend.Binding
                 }
 
                 var parent = _modulePlan.Functions[parentIndex];
-                var childParentScopeId = _modulePlan.Functions[functionIndex].ParentLocalScopeId;
-                var parentLocal = parent.ResolveLocal(name, Math.Max(0, childParentScopeId));
+                var child = _modulePlan.Functions[functionIndex];
+                // Named functions are created at block entry. Lambdas capture at their expression.
+                var site = child.Declaration.Flags == FunctionFlags.Lambda ? child.Declaration : child.Declaration.Parent;
+                var parentLocal = parent.ResolveLocal(name, Math.Max(0, child.ParentLocalScopeId), site);
                 if (parentLocal.IsValid)
                 {
                     var upvalue = AddUpvalue(functionIndex,
@@ -215,9 +218,12 @@ namespace AuroraScript.Compiler.Backend.Binding
                     return upvalue.Id;
                 }
 
-                var parentUpvalue = EnsureUpvalue(parentIndex, name);
+                var parentUpvalue = EnsureUpvalue(parentIndex, use);
                 if (!parentUpvalue.IsValid)
                 {
+                    if (parent.PatternLocals?.ContainsKey(name) == true && !_modulePlan.TryGetSymbol(name, out _))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, use,
+                            IsExpression.Unassigned(name), "AS2203");
                     return UpvalueSlotId.Invalid;
                 }
 
@@ -286,13 +292,13 @@ namespace AuroraScript.Compiler.Backend.Binding
             public FreeNameCollector(FunctionPlan function)
             {
                 _function = function;
-                Names = new List<string>();
+                Names = new List<NameExpression>();
                 _nameSet = new HashSet<string>(StringComparer.Ordinal);
                 _scopeStack.Push(GetScopeId(function.Declaration?.Body ?? function.Declaration, 0));
             }
 
             private readonly HashSet<string> _nameSet;
-            public List<string> Names { get; }
+            public List<NameExpression> Names { get; }
 
             public void Visit(AstNode node)
             {
@@ -346,9 +352,9 @@ namespace AuroraScript.Compiler.Backend.Binding
                 }
 
                 var value = name.Identifier.Value;
-                if (!_function.ResolveLocal(value, CurrentScopeId).IsValid && _nameSet.Add(value))
+                if (!_function.ResolveLocal(value, CurrentScopeId, name).IsValid && _nameSet.Add(value))
                 {
-                    Names.Add(value);
+                    Names.Add(name);
                 }
             }
 

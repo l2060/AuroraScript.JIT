@@ -358,6 +358,8 @@ namespace AuroraScript.Compiler.Analyzer
                         block.AddStatement(node);
                     }
                 }
+                if (block.Statements.Count != 0)
+                    SetRange(block, block.Statements[0].Range, block.Statements[^1].Range);
                 SetSourceRecursive(block);
                 this.Lexer.Dispose();
                 return block;
@@ -494,11 +496,18 @@ namespace AuroraScript.Compiler.Analyzer
 
             while (true)
             {
-                if (precedence < TypeAssertionPrecedence &&
-                    PeekToken(0) is IdentifierToken { Value: "as" })
+                if (precedence < TypeAssertionPrecedence && PeekToken(0) is IdentifierToken contextual)
                 {
-                    expression = ParseTypeAssertion(expression);
-                    continue;
+                    if (contextual.Value == "as")
+                    {
+                        expression = ParseTypeAssertion(expression);
+                        continue;
+                    }
+                    if (contextual.Value == "is" && precedence < Operator.LessThan.Precedence)
+                    {
+                        expression = ParseTypeMatch(expression);
+                        continue;
+                    }
                 }
 
                 if (precedence >= GetPrecedence(this.Lexer.PeekSymbol()))
@@ -513,6 +522,19 @@ namespace AuroraScript.Compiler.Analyzer
             }
 
             return expression;
+        }
+
+        private Expression ParseTypeMatch(Expression value)
+        {
+            var keyword = Lexer.Next();
+            var negation = PeekToken(0) is IdentifierToken { Value: "not" } ? Lexer.Next() : null;
+            var type = ParseTypeReference();
+            var name = PeekToken(0) is IdentifierToken { Value: not ("is" or "as") } ? Lexer.Next() : null;
+            var test = SetRange(new IsExpression(value, keyword, negation, type, name),
+                value.Range, (name ?? type.Token).Range);
+            // Lower "is not" to the same logical negation used by !(value is T name).
+            return negation == null ? test :
+                new UnaryExpression(Operator.LogicalNot, UnaryType.Prefix, test) { Range = test.Range };
         }
 
         private Expression ParseTypeAssertion(Expression value)

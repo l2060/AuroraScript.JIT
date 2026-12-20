@@ -81,14 +81,17 @@ namespace AuroraScript.Runtime
             return field.Validate(context, value);
         }
 
+        private static ScriptTypeDescriptor DeclaredType(ScriptDatum value) =>
+            value.Kind == ValueKind.Object && value.Reference is ScriptObject owner ? owner.hiddenClass.DeclaredType : null;
+
+        public static bool Matches(ScriptDatum value, ScriptTypeDescriptor expected) =>
+            DeclaredType(value) is { } actual && (actual == expected || actual.Map(expected) != null);
+
         public static ScriptDatum Check(ScriptDatum value, ScriptTypeDescriptor expected)
         {
-            if (value.Kind == ValueKind.Null) return value;
-            var actual = value.Kind == ValueKind.Object && value.Reference is ScriptObject owner
-                ? owner.hiddenClass.DeclaredType : null;
-            if (actual != expected && (actual == null || actual.Map(expected) == null))
-                throw new AuroraRuntimeException($"Type check failed: expected {expected._identity}, actual {actual?._identity ?? ScriptDatum.GetTypeName(value)}.");
-            return value;
+            if (value.Kind == ValueKind.Null || Matches(value, expected)) return value;
+            var actual = DeclaredType(value);
+            throw new AuroraRuntimeException($"Type check failed: expected {expected._identity}, actual {actual?._identity ?? ScriptDatum.GetTypeName(value)}.");
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

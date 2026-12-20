@@ -1,9 +1,16 @@
 {
   "types": {
     "rule": "Construct script objects explicitly at the input boundary. Keep the same instance through typed calls.",
-    "condition": "Use as T to assert an existing compatible instance or null. JSON inputs need construction.",
+    "condition": "Use is T to branch on a match, or as T to assert an existing compatible instance or null. JSON inputs need construction.",
     "document": "language",
     "example": "valid/dynamic-input.as"
+  },
+  "type-match": {
+    "rule": "Use value is T to test a type once. Use if (obj is not Actor actor || actor.hp <= 0) return 0; to reject invalid inputs before reading actor.",
+    "condition": "Bind a read-only name only in an if or while condition. Read it on paths where the type matched. Only Null matches null. A plain object with an hp key does not satisfy a declared Actor contract.",
+    "document": "language",
+    "example": "valid/type-match.as",
+    "verification": "Expect [7, 7, 0, 0, 7]. The numeric hit changes the original actor. Text, an untyped object and null do not apply damage."
   },
   "inference": {
     "rule": "Carry proven values through local aliases. Inspect initialShape separately from the binding contract.",

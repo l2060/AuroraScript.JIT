@@ -119,6 +119,8 @@ internal sealed class ExpressionTypeResolver
                     _ => "Number"
                 });
                 return true;
+            case UnaryExpression logical when logical.Operator == Operator.LogicalNot:
+            case IsExpression:
             case LiteralExpression { Token: BooleanToken }:
                 reference = CreateTypeReference("Boolean");
                 return true;

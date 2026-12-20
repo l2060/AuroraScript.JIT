@@ -45,6 +45,28 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
         Assert.DoesNotContain(items, i => i.Label is "alpha" or "Array");
     }
 
+    [Theory]
+    [InlineData("if (obj is Actor actor && actor.) return 1;", true)]
+    [InlineData("if (obj is not Actor actor || actor.) return 0;", true)]
+    [InlineData("if (obj is not Actor actor) return 0; return actor.;", true)]
+    [InlineData("if (obj is not Actor actor) return actor.;", false)]
+    [InlineData("if (obj is Actor actor || actor.) return 0;", false)]
+    public void NativePatternCompletionFollowsSuccessfulMatchPaths(string body, bool visible)
+    {
+        using var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        service.OpenOrUpdateDocument(Path.Combine(_root, "native.global.as"), """
+            @global();
+            declare type Actor { var Number hp; func hit(Number amount) Number; static func create() Actor; }
+            """);
+        var main = "@module(MAIN); export func read(obj) { " + body + " }";
+        service.OpenOrUpdateDocument(path, main);
+        var items = service.GetCompletions(path, PositionAfter(main, "actor.")).Items;
+        Assert.Equal(visible, items.Any(item => item.Label == "hp"));
+        Assert.Equal(visible, items.Any(item => item.Label == "hit"));
+        Assert.DoesNotContain(items, item => item.Label == "create");
+    }
+
     [Fact]
     public void MemberOfNativeConstantCompletesAsInstanceInArgument()
     {

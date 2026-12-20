@@ -32,7 +32,7 @@ public sealed class AuroraSemanticAnalyzer
 
         if (parseResult.Module != null)
         {
-            var walker = new BuiltinReadonlyAssignmentWalker(_builtins, diagnostics);
+            var walker = new DiagnosticWalker(_builtins, diagnostics);
             walker.Visit(parseResult.Module);
         }
 
@@ -63,15 +63,16 @@ public sealed class AuroraSemanticAnalyzer
         return false;
     }
 
-    private sealed class BuiltinReadonlyAssignmentWalker
+    private sealed class DiagnosticWalker
     {
         private readonly BuiltinApiCatalog _builtins;
         private readonly List<LanguageDiagnostic> _diagnostics;
         private readonly Stack<HashSet<string>> _scopes = new();
+        private List<IsExpression>? _patterns;
         private readonly HashSet<string> _importAliases = new(StringComparer.Ordinal);
         private readonly Dictionary<string, BuiltinApiModule> _builtinModuleAliases = new(StringComparer.Ordinal);
 
-        public BuiltinReadonlyAssignmentWalker(BuiltinApiCatalog builtins, List<LanguageDiagnostic> diagnostics)
+        public DiagnosticWalker(BuiltinApiCatalog builtins, List<LanguageDiagnostic> diagnostics)
         {
             _builtins = builtins;
             _diagnostics = diagnostics;
@@ -92,12 +93,17 @@ public sealed class AuroraSemanticAnalyzer
                 case BlockStatement block:
                     VisitBlock(block);
                     return;
+                case LambdaExpression lambda:
+                    Visit(lambda.Function);
+                    return;
                 case FunctionDeclaration function:
+                    var firstPattern = _patterns?.Count ?? 0;
                     for (var i = 0; i < function.Parameters.Count; i++)
                     {
                         Visit(function.Parameters[i].Initializer);
                     }
                     Visit(function.Body);
+                    if (_patterns != null) _patterns.RemoveRange(firstPattern, _patterns.Count - firstPattern);
                     return;
                 case VariableDeclaration variable:
                     Visit(variable.Initializer);
@@ -107,6 +113,20 @@ public sealed class AuroraSemanticAnalyzer
                     return;
                 case TypedDocumentExpression typedDocument:
                     Visit(typedDocument.Value);
+                    return;
+                case IsExpression test:
+                    Visit(test.Value);
+                    if (test.Binding != null)
+                    {
+                        if (test.Scope.Condition == null)
+                            _diagnostics.Add(new LanguageDiagnostic("AS2203", IsExpression.InvalidPosition,
+                                TextRange.FromSourceSpan(test.Binding.Range), LanguageDiagnosticSeverity.Error));
+                        else
+                            (_patterns ??= new()).Add(test);
+                    }
+                    return;
+                case NameExpression name:
+                    ValidatePatternUse(name, write: false);
                     return;
                 case CheckExpression check:
                     Visit(check.Value);
@@ -310,6 +330,26 @@ public sealed class AuroraSemanticAnalyzer
             }
         }
 
+        private void ValidatePatternUse(NameExpression name, bool write)
+        {
+            if (_patterns == null || name.Parent is PropertyAccessExpression property && property.Property == name) return;
+            var key = name.Identifier.Value;
+            var declared = false;
+            foreach (var pattern in _patterns)
+            {
+                if (pattern.Binding.Name.Value != key) continue;
+                declared = true;
+                if (!pattern.Scope.Contains(name.Range.Offset)) continue;
+                if (write)
+                    _diagnostics.Add(new LanguageDiagnostic("AS2202", $"Cannot assign to constant '{key}'.",
+                        TextRange.FromSourceSpan(name.Range), LanguageDiagnosticSeverity.Error));
+                return;
+            }
+            if (declared && !IsDeclared(key))
+                _diagnostics.Add(new LanguageDiagnostic("AS2203", IsExpression.Unassigned(key),
+                    TextRange.FromSourceSpan(name.Range), LanguageDiagnosticSeverity.Error));
+        }
+
         private void ValidateAssignmentTarget(Expression? target)
         {
             ValidateAssignmentTarget(target, "Cannot assign to readonly builtin member '{0}'.");
@@ -320,6 +360,12 @@ public sealed class AuroraSemanticAnalyzer
             if (target is GroupExpression group)
             {
                 ValidateAssignmentTarget(group.Expression, messageFormat);
+                return;
+            }
+
+            if (target is NameExpression name)
+            {
+                ValidatePatternUse(name, write: true);
                 return;
             }
 

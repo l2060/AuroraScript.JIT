@@ -335,6 +335,9 @@ internal static class AuroraReferenceResolver
                 case NewExpression newExpression:
                     Visit(newExpression.Expression);
                     return;
+                case IsExpression test:
+                    Visit(test.Value);
+                    return;
                 case AssignmentExpression assignment:
                     Visit(assignment.Left);
                     Visit(assignment.Right);
@@ -354,6 +357,9 @@ internal static class AuroraReferenceResolver
                 case InExpression inExpression:
                     Visit(inExpression.Left);
                     Visit(inExpression.Right);
+                    return;
+                case UnaryExpression unary:
+                    Visit(unary.Expression);
                     return;
                 case PrefixUnaryExpression unary:
                     Visit(unary.Expression);

@@ -477,7 +477,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 var scope = 0;
                 for (AstNode node = name; node != null; node = node.Parent)
                     if (function.LocalScopeByNode.TryGetValue(node, out scope)) break;
-                return function.ResolveLocal(name.Identifier.Value, scope);
+                return function.ResolveLocal(name.Identifier.Value, scope, name);
             }
 
             private static Expression Unwrap(Expression expression)

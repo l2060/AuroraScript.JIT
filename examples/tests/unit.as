@@ -13,7 +13,7 @@ context bag;
 var Array __testCases = [];
 mem.go();
 
-console.log("RED=",Color.TRANSPARENT);
+console.log("RED=", Color.TRANSPARENT);
 
 func defineTest(name, run) {
 	__testCases.push({ name: name, run: run });
@@ -144,6 +144,15 @@ export func testInput() {
 			console.log(`输入值=${ value }`);
 		});
 
+}
+
+
+
+export func testTypedMatch(obj, damage) {
+	if (obj is Actor actor && actor.type == 1) damage++;
+	if (obj is not Actor actor || actor.hp <= 0) return;
+	if (damage is not Number value || value <= 0) return;
+	actor.hp -= value;
 }
 
 

@@ -174,6 +174,24 @@ public sealed class SemanticTokensFeatureTests : IDisposable
     }
 
     [Fact]
+    public void NotIsContextualOnlyInsideTypeTests()
+    {
+        const string source = """
+            export func read(raw) {
+                var not = { not: 4 };
+                if (raw is not Number n) return not.not;
+                return n;
+            }
+            """;
+        var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        var result = service.GetSemanticTokens("main.as", source);
+        AssertToken(source, result, "is not Number", "is", AuroraSemanticTokenTypes.Keyword);
+        AssertToken(source, result, "is not Number", "not", AuroraSemanticTokenTypes.Keyword);
+        AssertToken(source, result, "is not Number", "Number", AuroraSemanticTokenTypes.Type);
+        Assert.Single(result.Tokens, token => token.Type == AuroraSemanticTokenTypes.Keyword && TokenText(source, token) == "not");
+    }
+
+    [Fact]
     public void SemanticTokenPositionsDoNotDriftAfterStrings()
     {
         const string source =

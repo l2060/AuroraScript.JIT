@@ -115,6 +115,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             _context.RecordExpression(expression);
             switch (expression)
             {
+                case IsExpression test:
+                    VisitExpression(test.Value);
+                    return;
                 case CheckExpression check:
                     VisitExpression(check.Value);
                     return;

@@ -227,7 +227,7 @@ Operators, high to low:
 2. `new`
 3. postfix `++`, `--`
 4. prefix `...`, `++`, `--`, `!`, `~`, unary `-`
-5. `typeof`, `in`, relational `< <= > >=`
+5. `typeof`, `in`, `is`, `is not`, relational `< <= > >=`
 6. `* / %`
 7. `+ -`
 8. `<< >> >>>`
@@ -237,6 +237,8 @@ Operators, high to low:
 12. `= += -= *= /= %=`, `=>`
 
 Assignments are right-associative.
+
+Use `value is Number` for a Boolean test. In `if` and `while`, `value is Number n` binds the matched number once. Use `if (value is not Number n || n <= 0) return 0;` to guard a subsequent use of `n`. A null value matches only `Null`. A failed type match makes `is` false and `is not` true.
 
 `typeof` results:
 

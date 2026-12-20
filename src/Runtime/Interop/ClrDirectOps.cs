@@ -13,6 +13,10 @@ namespace AuroraScript.Runtime.Interop
             value.Object is ClrInstanceObject wrapper && wrapper.Descriptor.Type == typeof(T) &&
             wrapper.Instance is T instance ? instance : null;
 
+        public static bool Matches<T>(ScriptDatum value) =>
+            value.Object is ClrInstanceObject wrapper && typeof(T).IsAssignableFrom(wrapper.Descriptor.Type) &&
+            wrapper.Instance is T;
+
         public static T GetRequiredInstance<T>(ScriptDatum value)
         {
             if (value.Object is ClrInstanceObject wrapper &&

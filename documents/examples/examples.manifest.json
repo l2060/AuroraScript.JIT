@@ -47,6 +47,13 @@
       "moduleName": "TEST"
     },
     {
+      "path": "valid/type-match.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": [7, 7, 0, 0, 7],
+      "features": ["expression.is", "declaration.type-shape"]
+    },
+    {
       "path": "valid/typed-variables.as",
       "entry": "run",
       "expected": 9,
@@ -271,6 +278,11 @@
       "path": "invalid/const-assignment.as",
       "expectedDiagnosticContains": "Cannot assign to constant 'a'",
       "code": "AS2202"
+    },
+    {
+      "path": "invalid/unassigned-pattern.as",
+      "expectedDiagnosticContains": "Pattern variable 'n' is not definitely assigned here",
+      "code": "AS2203"
     },
     {
       "path": "invalid/module-syntax-in-block.as",

@@ -62,6 +62,12 @@ internal sealed class AuroraLocalSymbolIndex
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var current = scope; current != null; current = current.Parent)
         {
+            if (current.Patterns != null)
+            {
+                foreach (var pattern in current.Patterns)
+                    if (pattern.IsVisible(position) && seen.Add(pattern.Name))
+                        result.Add(new LocalSymbolInfo(pattern.Name, pattern.DeclarationRange, true, pattern.Kind));
+            }
             foreach (var pair in current.Declarations)
             {
                 if (!seen.Add(pair.Key))
@@ -281,6 +287,13 @@ internal sealed class AuroraLocalSymbolIndex
                     CollectDeclarations(block.Statements[i], blockScope, rootBody);
                 }
                 return;
+            case IsExpression { Binding: { } binding } test:
+                var symbol = new LocalSymbol(_nextSymbolId++, binding.Name.Value, LocalSymbolKind.Constant,
+                    TextRange.FromSourceSpan(binding.Range), binding) { Scope = scope, Pattern = test.Scope };
+                (scope.Patterns ??= new()).Add(symbol);
+                _symbols.Add(symbol);
+                CollectDeclarations(test.Value, scope, rootBody);
+                return;
             case VariableDeclaration variable:
                 if (variable.IsDeclare)
                 {
@@ -477,7 +490,7 @@ internal sealed class AuroraLocalSymbolIndex
                 CollectReferences(variable.Initializer, currentScope);
                 return;
             case NameExpression name:
-                if (currentScope != null && TryResolve(currentScope, name.Identifier.Value, out var symbol))
+                if (currentScope != null && TryResolve(currentScope, name, out var symbol))
                 {
                     _references[name] = symbol;
                 }
@@ -578,11 +591,21 @@ internal sealed class AuroraLocalSymbolIndex
         return false;
     }
 
-    private static bool TryResolve(LocalScope scope, string name, out LocalSymbol symbol)
+    private static bool TryResolve(LocalScope scope, NameExpression name, out LocalSymbol symbol)
     {
         for (var current = scope; current != null; current = current.Parent)
         {
-            if (current.Declarations.TryGetValue(name, out symbol!))
+            if (current.Patterns != null)
+            {
+                foreach (var pattern in current.Patterns)
+                    if (pattern.Name == name.Identifier.Value &&
+                        pattern.IsVisible(TextRange.FromSourceSpan(name.Identifier.Range).Start))
+                    {
+                        symbol = pattern;
+                        return true;
+                    }
+            }
+            if (current.Declarations.TryGetValue(name.Identifier.Value, out symbol!))
             {
                 return true;
             }
@@ -669,6 +692,7 @@ internal sealed class AuroraLocalSymbolIndex
 
         public LocalScope? Parent { get; }
         public AstNode? Owner { get; }
+        public List<LocalSymbol>? Patterns { get; set; }
         public Dictionary<string, LocalSymbol> Declarations { get; } = new(StringComparer.Ordinal);
     }
 
@@ -696,6 +720,14 @@ internal sealed class AuroraLocalSymbolIndex
         public bool HasDeclarationRange { get; }
         public AstNode? DeclarationNode { get; }
         public LocalScope Scope { get; set; } = null!;
+        public IsExpression.BindingScope? Pattern { get; init; }
+
+        public bool IsVisible(TextPosition position)
+        {
+            foreach (var range in Pattern!.Ranges)
+                if (range.Contains(position)) return true;
+            return false;
+        }
     }
 
     private readonly struct DeclarationCollector : IAstChildVisitor

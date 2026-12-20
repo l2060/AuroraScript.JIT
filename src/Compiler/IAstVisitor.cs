@@ -259,6 +259,13 @@ namespace AuroraScript.Compiler
             AfterVisitNode(node);
         }
 
+        public void AcceptIsExpression(IsExpression node)
+        {
+            BeforeVisitNode(node);
+            VisitIsExpression(node);
+            AfterVisitNode(node);
+        }
+
         public void AcceptCheckExpression(CheckExpression node)
         {
             BeforeVisitNode(node);
@@ -640,6 +647,11 @@ namespace AuroraScript.Compiler
         }
 
         protected virtual void VisitTypedDocumentExpression(TypedDocumentExpression node)
+        {
+            node.Value?.Accept(this);
+        }
+
+        protected virtual void VisitIsExpression(IsExpression node)
         {
             node.Value?.Accept(this);
         }

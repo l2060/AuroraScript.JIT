@@ -126,6 +126,7 @@
         { "$ref": "#/$defs/NameExpression" },
         { "$ref": "#/$defs/BinaryExpression" },
         { "$ref": "#/$defs/UnaryExpression" },
+        { "$ref": "#/$defs/IsExpression" },
         { "$ref": "#/$defs/AssignmentExpression" },
         { "$ref": "#/$defs/CallExpression" },
         { "$ref": "#/$defs/MemberExpression" },
@@ -139,6 +140,10 @@
     "NameExpression": { "$ref": "#/$defs/NodeBase" },
     "BinaryExpression": { "$ref": "#/$defs/NodeBase" },
     "UnaryExpression": { "$ref": "#/$defs/NodeBase" },
+    "IsExpression": {
+      "$ref": "#/$defs/NodeBase",
+      "description": "A Boolean type test with a value, a target type and an optional read-only binding. The parser represents is not by wrapping the test in a logical-not UnaryExpression."
+    },
     "AssignmentExpression": { "$ref": "#/$defs/NodeBase" },
     "CallExpression": { "$ref": "#/$defs/NodeBase" },
     "MemberExpression": { "$ref": "#/$defs/NodeBase" },

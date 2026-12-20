@@ -112,6 +112,7 @@ assignment          = lambda-expression
                     | unary-expression
                     | numeric-cast
                     | type-assertion
+                    | type-match
                     | postfix-expression
                     | primary-expression ;
 
@@ -144,6 +145,9 @@ member              = "." identifier ;
 unary-expression    = ( "new" | "..." | "++" | "--" | "!" | "~" | "-" | "typeof" ) expression ;
 numeric-cast        = "(" "int32" ")" ( unary-expression | numeric-cast | postfix-expression ) ;
 type-assertion      = expression "as" type-reference ;
+(* Relational precedence. A binding is allowed only in an if or while condition,
+   optionally grouped, negated or joined with && and ||. *)
+type-match          = expression "is" [ "not" ] type-reference [ identifier ] ;
 
 binary-expression   = expression binary-operator expression ;
 binary-operator     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | ">>>"

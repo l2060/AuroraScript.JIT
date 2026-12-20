@@ -253,6 +253,18 @@
       "notes": ["Interpolations evaluate left to right.", "Compiler selects concat or StringBuilder strategy by element count."]
     },
     {
+      "id": "expression.is",
+      "syntax": "value is Type | value is not Type | if (value is Number n && n > 0) return n; | if (obj is not Actor actor || actor.hp <= 0) return;",
+      "scope": "expression",
+      "notes": [
+        "Evaluates the operand once at relational precedence. The expression 'value is not T' is equivalent to '!(value is T)'. A null operand matches only Null.",
+        "A read-only binding in an if or while condition is visible only on paths that guarantee a match.",
+        "AS2203 flags an invalid binding or a read without a guaranteed match. In 'value is Number n || n > 0', the right operand runs only after a failed match.",
+        "Use aurora_get_guidance with topic type-match for a runnable example.",
+        "Checks built-in contracts, declared object shapes, NativeType and registered CLR instances. Function signatures are unsupported."
+      ]
+    },
+    {
       "id": "expression.typeof",
       "syntax": "typeof value",
       "scope": "expression",
@@ -263,7 +275,7 @@
         "Native objects stored as ValueKind.Object report constructor names: Int8Array, UInt8Array, Int16Array, UInt16Array, Int32Array, UInt32Array, Int64Array, UInt64Array, Float32Array, Float64Array, BooleanArray, StringBuffer, HashMap, Path.",
         "Infrastructure NativeTypes (Math, JSON, XML, TDoc, console, Conv8, HotPatch) and script NativeTypes report \"type\".",
         "Each plain NativeType uses its declared name. A ScriptObject subclass can override TypeOfValue.",
-        "check TypeName value is a separate exact runtime assertion used by the typed backend."
+        "Use value is Type to test a contract and value as Type to assert it."
       ]
     },
     {

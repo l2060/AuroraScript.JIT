@@ -24,6 +24,42 @@ public sealed class DefinitionFeatureTests : IDisposable
         Directory.CreateDirectory(_root);
     }
 
+    [Theory]
+    [InlineData("!(value is Point p)", "p) ||", "is Point")]
+    [InlineData("value is not Point p", "p ||", "not Point")]
+    public void TypePatternsExposeOnlyDefinitelyAssignedLocals(string guard, string binding, string keyword)
+    {
+        var path = Path.Combine(_root, "main.as");
+        var source = $$"""
+            @module(TEST);
+            type Point { Number x; }
+            export func read(value) {
+                if ({{guard}} || p.x < 0) return 0;
+                return p.x;
+            }
+            export func other(value) {
+                if (value is Number n || n > 0) return n;
+                return 0;
+            }
+            """;
+        var service = CreateService();
+        service.OpenOrUpdateDocument(path, source);
+        var diagnostics = service.GetDiagnostics(path);
+        Assert.Equal(2, diagnostics.Count);
+        Assert.All(diagnostics, item => Assert.Equal("AS2203", item.Code));
+        var declaration = PositionOf(source, binding);
+        Assert.Equal(declaration, service.GetDefinition(path, PositionOf(source, "p.x <"))!.Range.Start);
+        Assert.Equal(declaration, service.GetDefinition(path, PositionOf(source, "p.x;"))!.Range.Start);
+        Assert.Equal(PositionOf(source, "x; }"), service.GetDefinition(path, PositionOf(source, "x <"))!.Range.Start);
+        Assert.Null(service.GetDefinition(path, PositionOf(source, "n >")));
+        Assert.Null(service.GetDefinition(path, PositionOf(source, "n;")));
+        Assert.Contains(service.GetCompletions(path, PositionOf(source, "x <")).Items, item => item.Label == "x");
+        var rename = service.Rename(path, source, PositionOf(source, "p.x;"), "point");
+        Assert.True(rename.Success, rename.ErrorMessage);
+        Assert.Equal(3, Assert.Single(rename.Changes).Edits.Count);
+        Assert.Contains("Number n", service.GetHover(path, PositionOf(source, keyword))!.Contents);
+    }
+
     [Fact]
     public void AssignmentTargetsAndNestedValuesUseTheirOwnDeclarations()
     {

@@ -938,6 +938,16 @@ internal static class SemanticTokenScanner
             node.Value?.Accept(this);
         }
 
+        protected override void VisitIsExpression(IsExpression node)
+        {
+            _builder.AddToken(node.IsToken, AuroraSemanticTokenTypes.Keyword, SemanticTokenPriority.Ast);
+            _builder.AddToken(node.NotToken, AuroraSemanticTokenTypes.Keyword, SemanticTokenPriority.Ast);
+            _builder.AddToken(node.TargetType.Token, AuroraSemanticTokenTypes.Type, SemanticTokenPriority.Ast);
+            if (node.Binding != null)
+                _builder.AddToken(node.Binding.Name, AuroraSemanticTokenTypes.Variable, SemanticTokenPriority.Declaration);
+            node.Value.Accept(this);
+        }
+
         protected override void VisitCheckExpression(CheckExpression node)
         {
             _builder.AddToken(

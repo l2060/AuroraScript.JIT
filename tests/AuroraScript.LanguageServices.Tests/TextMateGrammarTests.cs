@@ -61,6 +61,10 @@ public sealed class TextMateGrammarTests
         AssertPattern(repository, "keywords", "keyword.control.return.aurora", "return value");
         AssertPattern(repository, "keywords", "keyword.control.throw.aurora", "throw error");
         AssertPattern(repository, "keywords", "keyword.operator.type-check.aurora", "value as Number");
+        AssertPattern(repository, "keywords", "keyword.operator.type-check.aurora", "value is Number n");
+        AssertPattern(repository, "keywords", "keyword.operator.type-check.aurora", "value is not Actor actor");
+        AssertPatternDoesNotMatch(repository, "keywords", "keyword.operator.type-check.aurora", "obj.is(value)");
+        AssertPatternDoesNotMatch(repository, "keywords", "keyword.operator.type-check.aurora", "var not = obj.not;");
         AssertPattern(repository, "keywords", "keyword.operator.type-check.aurora", "value as uint32");
         AssertPatternDoesNotMatch(repository, "keywords", "keyword.operator.type-check.aurora", "as(value)");
         AssertPattern(repository, "map-keys", "variable.other.member.map-key.aurora", "name: value");

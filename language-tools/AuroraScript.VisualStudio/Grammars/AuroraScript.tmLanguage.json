@@ -419,7 +419,7 @@
         },
         {
           "name": "keyword.operator.type-check.aurora",
-          "match": "\\bas\\b(?=\\s+(?:Array|Boolean|BooleanArray|Date|Float32Array|Float64Array|HashMap|Int16Array|Int32Array|Int64Array|Int8Array|Number|Object|Regex|String|StringBuffer|UInt16Array|UInt32Array|UInt64Array|UInt8Array|XmlDocument|XmlElement|int8|uint8|int16|uint16|int32|uint32|int64|uint64)\\b)"
+          "match": "(?<!\\.)\\bis(?:\\s+not)?\\b(?=\\s+[\\p{L}_$])|\\bas\\b(?=\\s+(?:Array|Boolean|BooleanArray|Date|Float32Array|Float64Array|HashMap|Int16Array|Int32Array|Int64Array|Int8Array|Number|Object|Regex|String|StringBuffer|UInt16Array|UInt32Array|UInt64Array|UInt8Array|XmlDocument|XmlElement|int8|uint8|int16|uint16|int32|uint32|int64|uint64)\\b)"
         },
         {
           "name": "keyword.operator.word.aurora",

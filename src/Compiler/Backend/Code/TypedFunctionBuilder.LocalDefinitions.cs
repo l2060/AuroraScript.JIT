@@ -71,7 +71,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     var slot = slots[i];
                     // Only simple locals have all their inputs in Definitions.
                     // Catch, function and destructuring bindings start with a ScriptDatum.
-                    Candidates[i] = slot.Declaration is VariableDeclaration { Pattern: null } &&
+                    Candidates[i] = slot.Declaration is VariableDeclaration { Pattern: null, Parent: not IsExpression } &&
                         !slot.IsParameter && !IsCaptured(slot.Id);
                     if (!Candidates[i]) continue;
                     Definitions[i] = new(1);
@@ -120,7 +120,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     else if (pattern.Elements[i] is SpreadExpression spread) rest = spread;
                 }
                 if (!hasBinding || rest?.Expression is not NameExpression name) return;
-                var slot = _binding.Function.ResolveLocal(name.Identifier.Value, scope);
+                var slot = _binding.Function.ResolveLocal(name.Identifier.Value, scope, name);
                 if (slot.IsValid && !IsCaptured(slot) && _read?[slot.Value] != true &&
                     WrittenLocals[slot.Value] == LocalWriteKind.None)
                     (UnusedStores ??= new()).Add(rest);

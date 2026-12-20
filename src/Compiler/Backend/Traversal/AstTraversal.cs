@@ -148,6 +148,9 @@ namespace AuroraScript.Compiler.Backend.Traversal
                 case TypedDocumentExpression tdoc:
                     VisitIfNotNull(tdoc.Value, ref visitor);
                     return;
+                case IsExpression test:
+                    VisitIfNotNull(test.Value, ref visitor);
+                    return;
                 case CheckExpression check:
                     VisitIfNotNull(check.Value, ref visitor);
                     return;

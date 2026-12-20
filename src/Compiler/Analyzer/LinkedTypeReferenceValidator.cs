@@ -119,6 +119,18 @@ namespace AuroraScript.Compiler.Analyzer
             base.VisitMapExpression(node);
         }
 
+        protected override void VisitIsExpression(IsExpression node)
+        {
+            ValidateReference(node.TargetType);
+            if (node.TargetType.Declaration is FunctionTypeDeclaration)
+                throw new AuroraCompilationException(AuroraCompilationStage.Linking, node,
+                    "Function signatures cannot be tested with 'is'.");
+            if (node.Binding != null && node.Scope.Condition == null)
+                throw new AuroraCompilationException(AuroraCompilationStage.Binding, node.Binding,
+                    IsExpression.InvalidPosition, "AS2203");
+            base.VisitIsExpression(node);
+        }
+
         protected override void VisitCheckExpression(CheckExpression node)
         {
             ValidateReference(node.AssertedType);

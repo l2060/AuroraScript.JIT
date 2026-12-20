@@ -422,6 +422,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 // Expressions inherit the statement scope. A lambda has its own binder.
                 switch (expression)
                 {
+                    case IsExpression test:
+                        BindExpression(test.Value);
+                        break;
                     case CheckExpression check:
                         BindExpression(check.Value);
                         break;
@@ -553,13 +556,17 @@ namespace AuroraScript.Compiler.Backend.Code
                     return default;
                 }
 
-                var local = _function.ResolveLocal(name, _scope);
+                var local = _function.ResolveLocal(name, _scope, expression);
                 var upvalue = local.IsValid ? UpvalueSlotId.Invalid : _function.ResolveUpvalue(name);
                 // Initializer variables have local storage and an observable module
                 // binding. A local slot alone does not prove that a read can use it.
                 var moduleSymbol = (local.IsValid && !_function.IsModuleInitializer) || upvalue.IsValid || !_module.TryGetSymbol(name, out var symbol)
                     ? SymbolId.Invalid
                     : symbol;
+                if (!local.IsValid && !upvalue.IsValid && !moduleSymbol.IsValid &&
+                    _function.PatternLocals?.ContainsKey(name) == true)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, expression,
+                        IsExpression.Unassigned(name), "AS2203");
                 if (!local.IsValid && !upvalue.IsValid && !moduleSymbol.IsValid &&
                     (_module.Declaration.TryGetFunctionType(name, out _) ||
                      _module.Declaration.TryGetAmbientFunctionType(name, out _)))
@@ -764,6 +771,14 @@ namespace AuroraScript.Compiler.Backend.Code
                         // A block initializes its nested functions before executing statements.
                         _locals[i] = FlowValueType.Object;
                         (_localShapes ??= new LocalShape[_locals.Length])[i].Native = HostNativeObjectDescriptor.Closure;
+                    }
+                    else if (function.LocalSlots[i].Declaration is VariableDeclaration { Parent: IsExpression, DeclaredType: { } contract } &&
+                        !IsCaptured(function.LocalSlots[i].Id))
+                    {
+                        _slotStates[i].FixedStorage = _locals[i] = TypeReferenceFacts.GetFlowType(module.Declaration, contract, hostExports);
+                        var shape = ContractShape(contract);
+                        shape.NonNull = contract.Name != "Null";
+                        (_localShapes ??= new LocalShape[_locals.Length])[i] = shape;
                     }
                     else if (function.LocalSlots[i].Declaration is VariableDeclaration { DeclaredType: { } declared } variable &&
                         !IsCaptured(function.LocalSlots[i].Id) && (_definitionCandidates[i] || variable.Parent is ForInStatement))
@@ -1097,6 +1112,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 HostNativeObjectDescriptor constantNative = null;
                 switch (expression)
                 {
+                    case IsExpression test:
+                        AnalyzeExpression(test.Value);
+                        type = FlowValueType.Boolean;
+                        break;
                     case CheckExpression check:
                         AnalyzeExpression(check.Value);
                         narrow = NarrowIntegerInfo.For(check.AssertedType.Name);

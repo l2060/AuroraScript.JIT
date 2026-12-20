@@ -85,6 +85,10 @@ internal static class AstQuery
             case TypedDocumentExpression typedDocument:
                 Visit(typedDocument.Value, state);
                 return;
+            case IsExpression test:
+                VisitTypeReference(test.TargetType, state);
+                Visit(test.Value, state);
+                return;
             case CheckExpression check:
                 VisitTypeReference(check.AssertedType, state);
                 Visit(check.Value, state);
