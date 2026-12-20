@@ -8,7 +8,7 @@ namespace AuroraScript.Runtime.Pool
         private readonly object _syncRoot = new();
         private ScriptContext _head;
 
-        public ScriptContext Rent(ScriptDomain domain, ScriptObject userState, ScriptModule module, ClosureFunction closure)
+        public ScriptContext Rent(ScriptDomain domain, object userState, ScriptModule module, ClosureFunction closure)
         {
             ScriptContext ctx;
             lock (_syncRoot)

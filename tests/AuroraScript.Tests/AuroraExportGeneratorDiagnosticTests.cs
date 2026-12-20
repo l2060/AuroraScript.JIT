@@ -7,6 +7,11 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Threading.Tasks;
+using AuroraScript.Tests.Infrastructure;
+using AuroraScript.Runtime;
 using Xunit;
 
 namespace AuroraScript.Tests;
@@ -435,42 +440,62 @@ public sealed class AuroraExportGeneratorDiagnosticTests
     }
 
     [Fact]
-    public void StaticExportsAlsoRequireARegistrableNativeType()
+    public void PlainHostsCompileWithBusinessInheritanceAndOneDynamicSlot()
     {
-        var diagnostics = Run("""
+        var updated = RunCore("""
             using AuroraScript.Hosting;
             namespace Test;
-            [NativeType("Invalid")]
-            public sealed partial class Invalid
+            public abstract class Entity { public int Id; }
+            [NativeType("Actor")]
+            public abstract partial class Actor : Entity, IDynamicExtensible
+            {
+                [Export("hp")] public int Hp;
+                [Export("hit")] public abstract int Hit(int n);
+            }
+            [NativeType("Boss")]
+            public sealed partial class Boss : Actor
+            {
+                public override int Hit(int n) => Hp -= n;
+                [Export("target")] public Actor Target;
+            }
+            [NativeType("Stats")]
+            public sealed partial class Stats
             {
                 [Export("value")] public static double Value() => 1;
             }
-            """);
-        Assert.Contains(diagnostics, d => d.Id == "AURORAEXP001" && d.GetMessage().Contains("ScriptObject"));
+            public class Host
+            {
+                public void Setup(AuroraScript.CompilerOptionsBuilder c) =>
+                    c.AddNativeType<Actor>().AddNativeType<Boss>().AddNativeType<Stats>();
+            }
+            """, out var diagnostics);
+        Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.DoesNotContain(updated.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var generated = string.Join(Environment.NewLine, updated.SyntaxTrees.Skip(1));
+        Assert.Equal(2, generated.Split("private object __auroraExtensions").Length);
+        Assert.DoesNotContain("NativePrototype", generated);
+        Assert.Contains("GetNativeReference<global::Test.Actor>", generated);
     }
 
-    [Fact]
-    public void ReportsNativeInstanceMustDeriveScriptObject()
+    [Theory]
+    [InlineData("public static partial class Bad {}", "non-static")]
+    [InlineData("public partial class Bad { [Export(Writable = true)] public static int Foo() => 1; }", "Writable")]
+    [InlineData("internal partial class Bad {}", "public")]
+    [InlineData("public abstract partial class Bad { [Export] public Bad() {} }", "abstract")]
+    [InlineData("public partial class Bad { [Export(\"foo\", Writable = true)] public int Foo() => 1; }", "Writable")]
+    [InlineData("public partial class Bad { [Export(\"foo\")] private int Foo() => 1; }", "public")]
+    [InlineData("public partial class Bad<T> {}", "non-generic")]
+    [InlineData("[NativePackage(\"bad\")] public sealed partial class Bad : ScriptObject, IDynamicExtensible {}", "IDynamicExtensible")]
+    public void InvalidPlainContractsAreDiagnosed(string declaration, string text)
     {
-        var diagnostics = Run(
-            """
+        var diagnostics = Run("""
             using AuroraScript.Hosting;
             using AuroraScript.Runtime.Types;
             namespace Test;
-
             [NativeType("Bad")]
-            public sealed partial class Bad
-            {
-                [Export("x")]
-                public double X;
-            }
-            """);
-
-        Assert.Contains(diagnostics, diagnostic =>
-            diagnostic.Id == "AURORAEXP001" &&
-            diagnostic.GetMessage().Contains(
-                "ScriptObject",
-                StringComparison.Ordinal));
+            """ + declaration);
+        Assert.Contains(diagnostics, d => d.Severity == DiagnosticSeverity.Error &&
+            d.GetMessage().Contains(text, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -875,7 +900,9 @@ public sealed class AuroraExportGeneratorDiagnosticTests
     private static Compilation RunCore(
         string source,
         out ImmutableArray<Diagnostic> diagnostics,
-        bool allowInternalReceivers = true)
+        bool allowInternalReceivers = true,
+        string assemblyName = "GeneratorDiagnostics",
+        MetadataReference? extraReference = null)
     {
         var references = new List<MetadataReference>();
         var trustedAssemblies = (string?)AppContext.GetData(
@@ -888,13 +915,15 @@ public sealed class AuroraExportGeneratorDiagnosticTests
         references.Add(MetadataReference.CreateFromFile(
             typeof(ExportAttribute).Assembly.Location));
 
+        if (extraReference != null) references.Add(extraReference);
+
         // Only primitive fixtures use the existing test friend assembly identity.
         // Ordinary host fixtures must continue to compile without internal access.
         var internalReceiver = allowInternalReceivers &&
             (source.Contains("[NativeReceiver(", StringComparison.Ordinal) ||
              source.Contains("[ReceiverExport(", StringComparison.Ordinal));
         var compilation = CSharpCompilation.Create(
-            internalReceiver ? "AuroraScript.Tests" : "GeneratorDiagnostics",
+            internalReceiver ? "AuroraScript.Tests" : assemblyName,
             [CSharpSyntaxTree.ParseText(source)],
             references.DistinctBy(reference => reference.Display),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -908,5 +937,149 @@ public sealed class AuroraExportGeneratorDiagnosticTests
         diagnostics = generatorDiagnostics.AddRange(
             driver.GetRunResult().Diagnostics);
         return updated;
+    }
+
+    [Fact]
+    public async Task NativeInheritanceIsIndependentOfAssemblyAndSelectionOrder()
+    {
+        var parentBytes = Compile("CombatContracts", """
+            using AuroraScript.Hosting;
+            namespace Combat;
+            [NativeType("Combatant")]
+            public abstract partial class Combatant : IDynamicExtensible
+            {
+                [Export("hp")] public int Health = 80;
+                [Export("hit")] public abstract int Hit(int n);
+                [Export("max")] public static readonly int Maximum = 100;
+            }
+            """);
+        var reference = MetadataReference.CreateFromImage(parentBytes);
+        var childBytes = Compile("CombatGame", """
+            using AuroraScript.Hosting;
+            namespace Combat;
+            public abstract class Monster : Combatant { public int Secret = 17; }
+            [NativeType("Dragon")]
+            public sealed partial class Dragon : Monster
+            {
+                [Export("hit")] public override int Hit(int n) => Health -= n / 2;
+                [Export("level")] public int Level = 3;
+            }
+            """, reference);
+        var parent = Load(parentBytes);
+        var child = Load(childBytes);
+        var dragon = child.GetType("Combat.Dragon", throwOnError: true)!;
+        var instance = Activator.CreateInstance(dragon)!;
+        Assert.Empty(dragon.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly));
+        using var workspace = new TestWorkspace();
+        workspace.WriteSource("main.as", """
+            @module(TEST);
+            export func run(Combatant target) {
+                target.combo = 12;
+                return [target.hit(8), target.hp, target.level, target.combo, target.Secret, typeof target];
+            }
+            """);
+        var options = EngineOptions.Default.WithCompiler(c =>
+        {
+            c.Mode = CompilationMode.Dynamic;
+            c.SourceResolver = Core.ScriptSources.FileSystem(workspace.Root);
+            c.AddNativeTypes(child).AddNativeTypes(parent, child);
+        });
+        Assert.Equal(2, options.Compiler.NativeTypes.Count);
+        Assert.Equal(options.Compiler.GenerateNativeDeclarations(),
+            EngineOptions.Default.WithCompiler(c => c.AddNativeTypes(parent, child)).Compiler.GenerateNativeDeclarations());
+        var engine = new AuroraEngine(options);
+        await engine.BuildAsync("main.as");
+        using var domain = engine.CreateDomain();
+        ScriptAssert.Equal(new object?[] { 76, 76, 3, 12, null, "Dragon" },
+            domain.Execute("TEST", "run", engine.ToNativeDatum(instance)));
+        engine.ClearDynamicMembers((IDynamicExtensible)instance);
+        var conflict = Load(Compile("CombatConflict", """
+            using AuroraScript.Hosting;
+            namespace Combat;
+            [NativeType("BadMonster")]
+            public abstract partial class BadMonster : Combatant
+            {
+                [Export("hp")] public int Reset() => 1;
+            }
+            """, reference));
+        var error = Assert.Throws<InvalidOperationException>(() => new AuroraEngine(
+            EngineOptions.Default.WithCompiler(c => c.AddNativeTypes(parent, conflict))));
+        Assert.Contains("Combatant.hp", error.Message);
+        Assert.Contains("BadMonster.hp", error.Message);
+
+        static byte[] Compile(string assembly, string source, MetadataReference? reference = null)
+        {
+            var compiled = RunCore(source, out var diagnostics, assemblyName: assembly, extraReference: reference);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+            using var output = new MemoryStream();
+            var result = compiled.Emit(output);
+            Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+            return output.ToArray();
+        }
+
+        static Assembly Load(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes);
+            return AssemblyLoadContext.Default.LoadFromStream(stream);
+        }
+    }
+
+    [Fact]
+    public void MarkersAndHandWrittenRegisterDoNotReplaceTheGeneratedContract()
+    {
+        var input = RunCore("""
+            using AuroraScript.Hosting;
+            using AuroraScript.Runtime.Types;
+            namespace Test;
+            [NativeType("Pretend")]
+            public partial class Pretend : IAuroraNativeInstance, IDynamicExtensible
+            {
+                public static void Register(ScriptObject target, bool writable, bool enumerable) {}
+            }
+            """, out _, assemblyName: "FakeNativeType");
+        var withoutGenerator = input.RemoveSyntaxTrees(input.SyntaxTrees.Skip(1));
+        using var output = new MemoryStream();
+        Assert.True(withoutGenerator.Emit(output).Success);
+        output.Position = 0;
+        var fake = AssemblyLoadContext.Default.LoadFromStream(output).GetType("Test.Pretend")!;
+        var options = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(fake));
+        var error = Assert.Throws<InvalidOperationException>(() => new AuroraEngine(options));
+        Assert.Contains("metadata", error.Message);
+    }
+
+    [Fact]
+    public void AnExportedOverrideCannotRenameTheContract()
+    {
+        var diagnostics = Run("""
+            using AuroraScript.Hosting;
+            namespace Test;
+            [NativeType("Actor")]
+            public partial class Actor { [Export("hit")] public virtual int Hit(int n) => n; }
+            [NativeType("Boss")]
+            public sealed partial class Boss : Actor
+            {
+                [Export("strike")] public override int Hit(int n) => n / 2;
+            }
+            """);
+        Assert.Contains(diagnostics, d => d.Severity == DiagnosticSeverity.Error &&
+            d.GetMessage().Contains("Actor.Hit") && d.GetMessage().Contains("Boss.Hit"));
+    }
+
+    [Fact]
+    public void ScriptObjectReportsRedundantMarkerWithoutGeneratingAnotherSlot()
+    {
+        var updated = RunCore("""
+            using AuroraScript.Hosting;
+            using AuroraScript.Runtime.Types;
+            namespace Test;
+            [NativeType("Legacy")]
+            public sealed partial class Legacy : ScriptObject, IDynamicExtensible
+            {
+                [Export("value")] public int Value;
+            }
+            """, out var diagnostics);
+        Assert.Contains(diagnostics, d => d.Id == "AURORAEXP004" && d.Severity == DiagnosticSeverity.Warning);
+        Assert.DoesNotContain(updated.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        Assert.DoesNotContain("__auroraExtensions", string.Join(Environment.NewLine, updated.SyntaxTrees.Skip(1)));
     }
 }

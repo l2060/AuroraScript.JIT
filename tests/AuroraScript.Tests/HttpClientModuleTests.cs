@@ -168,6 +168,8 @@ public sealed class HttpClientModuleTests
             """
             @module(TEST);
             import http from 'http';
+            context player as Actor;
+            func record() { player.hit(1); }
 
             export func begin(url) {
                 var headers = {};
@@ -177,12 +179,14 @@ public sealed class HttpClientModuleTests
                         HOST_COMPLETE('error:' + error.message);
                         return;
                     }
+                    record();
                     HOST_COMPLETE(
                         response.status + '|' + response.body + '|' + response.headers['x-reply']);
                 });
             }
             """);
-        var engine = new AuroraEngine(CreateOptions(workspace.Root, enableHttpClient: true, mode));
+        var engine = new AuroraEngine(CreateOptions(workspace.Root, enableHttpClient: true, mode)
+            .WithCompiler(c => c.AddNativeType<Host.Actor>()));
         await engine.BuildAsync("main.as");
         var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var domain = engine.CreateDomain(global => global.Define(
@@ -191,17 +195,15 @@ public sealed class HttpClientModuleTests
             writeable: false,
             enumerable: false));
 
-        ScriptAssert.Equal(
-            true,
-            TestWorkspace.Execute(
-                domain,
-                "begin",
-                arguments: ScriptDatum.FromString(new Uri(server.BaseAddress, "async").ToString())));
+        var player = new Host.Actor();
+        ScriptAssert.Equal(true, domain.Execute("TEST", "begin", player,
+            ScriptDatum.FromString(new Uri(server.BaseAddress, "async").ToString())));
 
         Assert.Equal(
             "200|async response|async",
             await completion.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         await server.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(99, player.Hp);
         Assert.Equal("callback", server.Requests[0].Headers["X-Test"]);
     }
 

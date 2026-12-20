@@ -291,6 +291,8 @@ namespace AuroraScript.Runtime
                 case ValueKind.Boolean:
                 case ValueKind.String:
                     return d;
+                case ValueKind.NativeObject:
+                    throw new AuroraRuntimeException("NativeType instances cannot be cloned.");
                 default:
                     if (deepth)
                     {

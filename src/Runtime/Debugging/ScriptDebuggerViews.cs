@@ -142,6 +142,7 @@ namespace AuroraScript.Runtime.Debugging
                 ValueKind.Int64 => datum.Int64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.UInt64 => datum.UInt64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.String => Quote(datum.StringText ?? string.Empty),
+                ValueKind.NativeObject => ScriptDatum.GetTypeName(datum),
                 ValueKind.Array => FormatArray((ScriptArray)datum.Object),
                 _ => FormatObject(datum.Object)
             };

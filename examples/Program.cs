@@ -42,6 +42,9 @@ namespace Examples
             compiler.AddNativeType<Vec2>();
             compiler.AddNativeType<UserState>();
             compiler.AddNativeType<StatsSupport>();
+            compiler.AddNativeType<DamageSink>();
+            compiler.AddNativeType<DamageChain>();
+            compiler.AddNativeType<Actor>().AddNativeType<Boss>();
         })
         .WithOutput(output =>
         {
@@ -271,6 +274,8 @@ namespace Examples
         private static void Test()
         {
             var domain = engine.CreateDomain(GlobalConfiguration, userState);
+            BattleExample.Run(engine, domain);
+            DamageExample.Measure(domain);
 
             var td = new AuroraTypedDocument(engine);
             var doc = File.ReadAllText("map.tdoc");

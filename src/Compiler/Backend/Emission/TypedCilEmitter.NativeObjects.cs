@@ -37,6 +37,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldloc, offset);
             }
             _il.Emit(OpCodes.Callvirt, owner.IndexGetter);
+            _il.Emit(OpCodes.Ldarg_0);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckVisible);
             return StackValueKind.Datum;
         }
 
@@ -137,6 +139,11 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             _il.Emit(OpCodes.Ldloc, receiver);
             _il.Emit(OpCodes.Ldloc, index);
+            if (!typeof(ScriptObject).IsAssignableFrom(receiver.LocalType))
+            {
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckPlainIndex);
+                return;
+            }
             EmitInt32(write ? 1 : 0);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckNativeIndex);
         }
@@ -146,7 +153,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             if (!nonNull) EmitNativeIndexCheck(receiver, index, write: true);
             _il.Emit(OpCodes.Ldloc, receiver);
-            if (nonNull && receiver.LocalType != typeof(ScriptArray)) EmitWritableCheck();
+            if (nonNull && owner.Plain == null && receiver.LocalType != typeof(ScriptArray)) EmitWritableCheck();
             _il.Emit(OpCodes.Ldloc, index);
             _il.Emit(OpCodes.Ldloc, value);
             _il.Emit(OpCodes.Callvirt, owner.IndexSetter);
@@ -160,6 +167,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldloc, receiver);
             _il.Emit(OpCodes.Ldloc, index);
             _il.Emit(OpCodes.Callvirt, owner.IndexGetter);
+            _il.Emit(OpCodes.Ldarg_0);
+            _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckVisible);
             EmitDatum(expression.Right);
             _il.Emit(OpCodes.Call, GetDynamicBinary(op));
             var value = DeclareLocal(typeof(Runtime.ScriptDatum));
@@ -186,7 +195,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private static bool IsDirectFieldKind(AuroraExportValueKind kind)
         {
-            return kind is AuroraExportValueKind.Object or AuroraExportValueKind.Number or
+            return kind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject or AuroraExportValueKind.Number or
                 AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
                 AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or
                 AuroraExportValueKind.UInt32 or AuroraExportValueKind.Int32 or
@@ -238,11 +247,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             owner = _code.GetNativeObjectType(expression.Object);
             if (owner == null || !owner.TryGetSetter(memberName, out setter) ||
                 setter.ParameterKinds.Length != 1 ||
-                !HostExportArgumentFacts.CanPass(
-                    setter.ParameterKinds[0],
-                    setter.GetScriptParameterType(0),
-                    _code.GetExpressionType(expression.Value),
-                    _code.GetNativeObjectType(expression.Value)?.ClrType))
+                !CanStoreNative(expression.Value, setter.ParameterKinds[0], setter.GetScriptParameterType(0), owner))
             {
                 setter = null;
                 return false;
@@ -257,7 +262,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (expression is NameExpression name && !_savedOperands.ContainsKey(expression))
             {
                 var binding = _code.GetName(name);
-                if (binding.IsLocal && GetLocalStackKind(binding.Local) == StackValueKind.Object &&
+                if (binding.IsLocal && GetLocalStackKind(binding.Local) == NativeReferenceKind(descriptor) &&
                     ReferenceEquals(
                         _code.GetLocalNativeObjectType(binding.Local),
                         descriptor))
@@ -270,18 +275,44 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitNativeObjectReference(expression, descriptor);
         }
 
+        private static StackValueKind NativeReferenceKind(HostNativeObjectDescriptor descriptor) =>
+            descriptor.Plain == null ? StackValueKind.Object : StackValueKind.NativeObject;
+
+        private bool IsNativeAssignable(Expression expression, HostNativeObjectDescriptor target) =>
+            _code.GetNativeObjectType(expression) is { } source &&
+            (ReferenceEquals(source, target) || target.Plain != null && target.ClrType.IsAssignableFrom(source.ClrType));
+
         private void EmitNativeObjectReference(
             Expression expression,
             HostNativeObjectDescriptor descriptor)
         {
-            var kind = EmitExpression(expression, StackValueKind.Object);
-            if (kind == StackValueKind.Object &&
-                ReferenceEquals(_code.GetNativeObjectType(expression), descriptor))
+            var preferred = NativeReferenceKind(descriptor);
+            var kind = EmitExpression(expression, preferred);
+            if (kind == preferred && IsNativeAssignable(expression, descriptor))
             {
                 return;
             }
             ConvertToDatum(kind);
-            _il.Emit(OpCodes.Call, _session.GetNativeExtractor(descriptor.ClrType));
+            EmitArgumentCheck(_il, _session.GetNativeExtractor(descriptor.ClrType));
+        }
+
+        // A host may return an unselected annotated subclass even in a direct chain
+        // that never passes through a Datum. Exact registered sealed results are free.
+        private StackValueKind EmitNativeResult(AuroraExportValueKind kind, Type type)
+        {
+            if (kind == AuroraExportValueKind.NativeObject &&
+                (!type.IsSealed || !_session.CompileSession.HostExports.TryGetNativeObject(type, out _)))
+            {
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckPlainResult);
+            }
+            else if (kind == AuroraExportValueKind.Datum)
+            {
+                _il.Emit(OpCodes.Ldarg_0);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckVisible);
+            }
+            return GetNativeStackKind(kind);
         }
 
         // Keep the typed receiver on the stack for ldfld/stfld/callvirt.
@@ -293,14 +324,16 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void CheckNativeMember(Expression receiver, string name, bool write = false)
         {
+            var plain = _code.GetNativeObjectType(receiver)?.Plain != null;
             if (_code.Expressions.IsNonNull(receiver))
             {
-                if (write) EmitWritableCheck();
+                if (write && !plain) EmitWritableCheck();
                 return;
             }
             _il.Emit(OpCodes.Dup);
             _il.Emit(OpCodes.Ldstr, name);
-            _il.Emit(OpCodes.Call, write ? TypedRuntimeMetadata.CheckNativeWrite : TypedRuntimeMetadata.CheckNativeReceiver);
+            _il.Emit(OpCodes.Call, plain ? TypedRuntimeMetadata.CheckPlainReceiver :
+                write ? TypedRuntimeMetadata.CheckNativeWrite : TypedRuntimeMetadata.CheckNativeReceiver);
         }
 
         private StackValueKind EmitNativeFieldRead(
@@ -311,7 +344,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitNativeReceiver(receiver, owner);
             CheckNativeMember(receiver, field.MemberName);
             _il.Emit(OpCodes.Ldfld, field.Field);
-            return GetNativeStackKind(field.Kind);
+            return EmitNativeResult(field.Kind, field.Field.FieldType);
         }
 
         private StackValueKind EmitNativeGetter(
@@ -326,7 +359,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldarg_0);
             }
             _il.Emit(OpCodes.Callvirt, getter.Method);
-            return GetNativeStackKind(getter.ReturnKind);
+            return EmitNativeResult(getter.ReturnKind, getter.Method.ReturnType);
         }
 
         private bool TryEmitNativeSetterWrite(
@@ -346,7 +379,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             var parameterType = setter.GetScriptParameterType(0);
             var value = DeclareLocal(parameterType);
-            EmitHostExportArgument(expression.Value, setter.ParameterKinds[0], parameterType);
+            EmitNativeStoreValue(expression.Value, setter.ParameterKinds[0], parameterType);
             _il.Emit(OpCodes.Stloc, value);
 
             _il.Emit(OpCodes.Ldloc, receiver);
@@ -360,6 +393,22 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldloc, value);
             kind = GetNativeStackKind(setter.ParameterKinds[0]);
             return true;
+        }
+
+        private bool CanStoreNative(Expression value, AuroraExportValueKind kind, Type type, HostNativeObjectDescriptor owner)
+        {
+            var flow = _code.GetExpressionType(value);
+            // Plain setters and fields use exact int32 checks even for a Number expression.
+            return owner.Plain != null && kind == AuroraExportValueKind.Int32 && FlowValueTypeFacts.IsNumberCompatible(flow) ||
+                HostExportArgumentFacts.CanPass(kind, type, flow, _code.GetNativeObjectType(value)?.ClrType);
+        }
+
+        private void EmitNativeStoreValue(Expression value, AuroraExportValueKind kind, Type type)
+        {
+            if (kind == AuroraExportValueKind.Int32 && _code.GetExpressionType(value) != FlowValueType.Int32)
+                EmitCheckedInt32(value);
+            else
+                EmitHostExportArgument(value, kind, type);
         }
 
         /// <summary>
@@ -376,11 +425,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 return false;
             }
-            if (!HostExportArgumentFacts.CanPass(
-                    field.Kind,
-                    field.Field.FieldType,
-                    _code.GetExpressionType(expression.Value),
-                    _code.GetNativeObjectType(expression.Value)?.ClrType))
+            if (!CanStoreNative(expression.Value, field.Kind, field.Field.FieldType, owner))
             {
                 return false;
             }
@@ -390,7 +435,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, receiverLocal);
 
             var valueLocal = DeclareLocal(field.Field.FieldType);
-            EmitHostExportArgument(expression.Value, field.Kind, field.Field.FieldType);
+            EmitNativeStoreValue(expression.Value, field.Kind, field.Field.FieldType);
             _il.Emit(OpCodes.Stloc, valueLocal);
 
             _il.Emit(OpCodes.Ldloc, receiverLocal);
@@ -415,10 +460,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 !IsNumericField(field.Kind) ||
                 !FlowValueTypeFacts.IsArithmetic(op) && field.Kind != AuroraExportValueKind.Int32 ||
                 field.Kind == AuroraExportValueKind.Int32 && (op == Operator.Divide || op == Operator.Modulo) ||
-                !HostExportArgumentFacts.CanPass(
-                    field.Kind,
-                    field.Field.FieldType,
-                    _code.GetExpressionType(expression)))
+                !CanStoreNative(expression, field.Kind, field.Field.FieldType, owner))
             {
                 return false;
             }
@@ -445,7 +487,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, result);
 
             _il.Emit(OpCodes.Ldloc, receiver);
-            EmitWritableCheck();
+            if (owner.Plain == null) EmitWritableCheck();
             _il.Emit(OpCodes.Ldloc, result);
             _il.Emit(OpCodes.Stfld, field.Field);
             _il.Emit(OpCodes.Ldloc, result);
@@ -502,7 +544,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, current);
 
             _il.Emit(OpCodes.Ldloc, receiver);
-            EmitWritableCheck();
+            if (owner.Plain == null) EmitWritableCheck();
             _il.Emit(OpCodes.Ldloc, current);
             _il.Emit(OpCodes.Stfld, field.Field);
 
@@ -544,7 +586,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 _il.Emit(OpCodes.Ldloc, saved);
                 _il.Emit(OpCodes.Ldstr, method.MemberName);
-                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckNativeReceiver);
+                _il.Emit(OpCodes.Call, owner.Plain == null ? TypedRuntimeMetadata.CheckNativeReceiver : TypedRuntimeMetadata.CheckPlainReceiver);
             }
             _il.Emit(OpCodes.Callvirt, method.Method);
 
@@ -554,11 +596,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitNull();
                 return StackValueKind.Datum;
             }
-            if (method.ReturnKind == AuroraExportValueKind.Object)
-            {
-                return StackValueKind.Object;
-            }
-            return GetNativeStackKind(method.ReturnKind);
+            return EmitNativeResult(method.ReturnKind, method.Method.ReturnType);
         }
 
         private StackValueKind EmitNativeConstruction(
@@ -572,7 +610,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 descriptor.ConstructorParameters,
                 prefix: 0);
             _il.Emit(OpCodes.Newobj, descriptor.Constructor);
-            return StackValueKind.Object;
+            return NativeReferenceKind(descriptor);
         }
 
         private void EmitNativeArguments(
@@ -645,6 +683,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 AuroraExportValueKind.Boolean => StackValueKind.Boolean,
                 AuroraExportValueKind.String => StackValueKind.String,
                 AuroraExportValueKind.Object => StackValueKind.Object,
+                AuroraExportValueKind.NativeObject => StackValueKind.NativeObject,
                 AuroraExportValueKind.Datum or AuroraExportValueKind.Void => StackValueKind.Datum,
                 _ => throw new NotSupportedException($"Unsupported native value kind {kind}.")
             };

@@ -1,5 +1,4 @@
 using AuroraScript.Hosting;
-using AuroraScript.Runtime.Types;
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
@@ -53,15 +52,18 @@ namespace AuroraScript.Runtime.Serialization
                 return false;
             }
 
-            return _byType.TryGetValue(clrType, out entry);
+            if (_byType.TryGetValue(clrType, out entry)) return true;
+            // An unmarked subclass exposes its nearest declared NativeType.
+            var declared = NativeExportType.GetDeclaration(clrType).Type;
+            return declared != null && declared != clrType && _byType.TryGetValue(declared, out entry);
         }
 
         private void Add(Type nativeType)
         {
             if (nativeType == null ||
                 nativeType.Assembly == typeof(AuroraEngine).Assembly ||
-                !typeof(INativeTypedDocument).IsAssignableFrom(nativeType) ||
-                !typeof(ScriptObject).IsAssignableFrom(nativeType))
+                nativeType.IsAbstract ||
+                !typeof(INativeTypedDocument).IsAssignableFrom(nativeType))
             {
                 return;
             }
@@ -122,14 +124,22 @@ namespace AuroraScript.Runtime.Serialization
             {
                 TypeName = typeName;
                 ClrType = clrType;
-                Create = create;
+                _create = create;
             }
 
             public string TypeName { get; }
 
             public Type ClrType { get; }
 
-            public Func<INativeTypedDocument> Create { get; }
+            private readonly Func<INativeTypedDocument> _create;
+
+            public INativeTypedDocument Create()
+            {
+                var document = _create();
+                if (document == null || document.GetType() != ClrType)
+                    throw new InvalidOperationException($"The factory for '{TypeName}' must return a '{ClrType.FullName}' instance.");
+                return document;
+            }
         }
     }
 }

@@ -31,6 +31,7 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
 
         public override void Construct(ScriptContext ctx, Span<ScriptDatum> args, ref ScriptDatum result)
         {
+            RejectNativePrototype(args);
             if (args.TryGetObject(0, out var scriptObject))
             {
                 ScriptDatum.WriteAsObject(ref result, new ScriptObject(scriptObject));
@@ -44,7 +45,14 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
         /// <summary> Native implementation for Object.keys(). Returns an array of enumerable property names. </summary>
         internal static void KEYS(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
-            if (args.TryGetObject(0, out var scriptObject))
+            if (!args.IsEmpty && args[0].Kind == ValueKind.NativeObject)
+            {
+                var keys = IterationOps.GetEnumerator(args[0], ctx);
+                var array = ScriptArray.CreateWithCapacity(keys.Length);
+                while (keys.NextValue(out var key)) array.Push(key);
+                ScriptDatum.WriteAsArray(ref result, array);
+            }
+            else if (args.TryGetObject(0, out var scriptObject))
             {
                 var keys = scriptObject.EnumerationKeys();
                 var array = ScriptArray.CreateWithCapacity(keys.Count);
@@ -97,6 +105,9 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                     case ValueKind.Date:
                         ScriptDatum.WriteAsBoolean(ref result, ScriptDatum.TryGetDate(in var1, out var date1) && ScriptDatum.TryGetDate(in var2, out var date2) && date1.DateTime.Equals(date2.DateTime));
                         return;
+                    case ValueKind.NativeObject:
+                        ScriptDatum.WriteAsBoolean(ref result, ReferenceEquals(var1.Reference, var2.Reference));
+                        return;
                     default:
                         ScriptDatum.WriteAsBoolean(ref result, ScriptDatum.TryGetAnyObject(in var1, out var obj1) && ScriptDatum.TryGetAnyObject(in var2, out var obj2) && ReferenceEquals(obj1, obj2));
                         return;
@@ -140,7 +151,8 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                 case ValueKind.String:
                     return left.StringText == right.StringText;
                 default:
-                    return ShallowEqualObjects(left.Object, right.Object);
+                    return left.Kind == ValueKind.NativeObject ? ReferenceEquals(left.Reference, right.Reference) :
+                        ShallowEqualObjects(left.Object, right.Object);
             }
         }
 
@@ -239,7 +251,8 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                 case ValueKind.String:
                     return left.StringText == right.StringText;
                 default:
-                    return DeepEqualObjects(left.Object, right.Object, seen);
+                    return left.Kind == ValueKind.NativeObject ? ReferenceEquals(left.Reference, right.Reference) :
+                        DeepEqualObjects(left.Object, right.Object, seen);
             }
         }
 
@@ -352,25 +365,28 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
         /// <summary> Native implementation for Object.assign(). Copies properties from source objects to a target object. </summary>
         internal static void ASSIGN(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
-            if (args.TryGetObject(0, out var source))
-            {
-                var index = 1;
-                while (args.TryGetObject(index, out var obj))
-                {
-                    obj.CopyProperties(source, force: true, enumerableOnly: false, moduleExportsOnly: false, context: ctx);
-                    index++;
-                }
-                ScriptDatum.WriteAsObject(ref result, source);
-            }
-            else
+            if (args.IsEmpty || !args[0].Kind.Include(ValueKind.Object))
             {
                 ScriptDatum.MarkAsNull(ref result);
+                return;
             }
+            var target = args[0];
+            for (var i = 1; i < args.Length && args[i].Kind.Include(ValueKind.Object); i++)
+            {
+                var source = args[i];
+                if (target.Kind == ValueKind.NativeObject || source.Kind == ValueKind.NativeObject)
+                    ObjectOps.CopyNativeProperties(target, source, ctx);
+                else
+                    source.Object.CopyProperties(target.Object, force: true, enumerableOnly: false, moduleExportsOnly: false, context: ctx);
+            }
+            result = target;
         }
 
         /// <summary> Object.freeze protects an object or ordinary array and rejects packed arrays. </summary>
         internal static void FREEZE(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
+            if (!args.IsEmpty && args[0].Kind == ValueKind.NativeObject)
+                throw new AuroraRuntimeException("Object.freeze does not support plain NativeType instances.");
             if (args.TryGetObject(0, out var prototype))
             {
                 prototype.Frozen();
@@ -397,6 +413,13 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
         /// <summary> Native implementation for creating an object that extends another prototype. </summary>
         internal static void EXTENDS(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
+            RejectNativePrototype(args);
+        }
+
+        private static void RejectNativePrototype(Span<ScriptDatum> args)
+        {
+            if (!args.IsEmpty && args[0].Kind == ValueKind.NativeObject)
+                throw new AuroraRuntimeException("A plain NativeType instance cannot be used as a prototype.");
         }
     }
 }

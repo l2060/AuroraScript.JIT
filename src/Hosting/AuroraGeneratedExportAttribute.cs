@@ -148,5 +148,7 @@ namespace AuroraScript.Hosting
         UInt16,
         /// <summary>A CLR <see cref="uint"/> represented as a script number.</summary>
         UInt32,
+        /// <summary>An original CLR reference to a host NativeType.</summary>
+        NativeObject,
     }
 }

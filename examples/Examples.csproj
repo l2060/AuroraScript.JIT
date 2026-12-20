@@ -65,6 +65,12 @@
     <None Update="tests\astar.as">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="tests\battle.as">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="tests\damage-script.as;tests\damage-native.as">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="tests\native.global.as">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

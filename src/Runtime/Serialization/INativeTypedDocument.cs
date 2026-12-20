@@ -4,8 +4,8 @@ namespace AuroraScript.Runtime.Serialization
 {
     /// <summary>
     /// Opt-in TDoc contract for host <see cref="Hosting.NativeTypeAttribute"/> objects.
-    /// Implement this on a native instance type to participate in script
-    /// <c>tdoc</c> literals and host serialize/deserialize without CLR reflection.
+    /// A selected plain class or <see cref="ScriptObject"/> can implement this
+    /// for script <c>tdoc</c> literals and host serialization without member reflection.
     /// </summary>
     /// <remarks>
     /// Construction is supplied by the NativeType source generator: a
@@ -27,8 +27,10 @@ namespace AuroraScript.Runtime.Serialization
     /// report any of the three shapes through <see cref="ReadTypedDocument"/>.
     /// </para>
     /// <para>
-    /// Dynamic <see cref="ScriptObject"/> properties are opt-in. An object-body
-    /// implementation may call
+    /// Dynamic properties are opt-in. Plain <see cref="Hosting.IDynamicExtensible"/>
+    /// instances can call <see cref="TypedDocumentOutput.WriteDynamicMembers(Hosting.IDynamicExtensible)"/>
+    /// and <see cref="TypedDocumentInput.DefineDynamicMember(Hosting.IDynamicExtensible)"/>.
+    /// A <see cref="ScriptObject"/> implementation can call
     /// <see cref="TypedDocumentOutput.WriteDynamicMembers(ScriptObject)"/> and
     /// route accepted extra member input through
     /// <see cref="TypedDocumentInput.DefineDynamicMember(ScriptObject)"/>.

@@ -14,6 +14,18 @@ namespace AuroraScript.Compiler.Backend
         private readonly Dictionary<string, HostNativeObjectDescriptor> _nativeObjects;
         private readonly Dictionary<Type, HostNativeObjectDescriptor> _nativeObjectsByClrType;
 
+        internal NativeMembers RequirePlain(object instance)
+        {
+            var type = instance.GetType();
+            if (!_nativeObjectsByClrType.TryGetValue(type, out var descriptor))
+            {
+                var declared = NativeExportType.GetDeclaration(type).Type;
+                if (declared != null) _nativeObjectsByClrType.TryGetValue(declared, out descriptor);
+            }
+            return descriptor?.Plain ??
+                throw new AuroraRuntimeException($"NativeType '{type.FullName}' is not registered in this engine.");
+        }
+
         /// <summary>
         /// Resolves an instantiable native object type by its script constructor name.
         /// </summary>
@@ -85,13 +97,13 @@ namespace AuroraScript.Compiler.Backend
                 if (attribute.ReceiverType != null
                     ? !IsPrimitiveReceiver(attribute.ReceiverType) || attribute.Constructible ||
                         attribute.ObjectType.Assembly != typeof(ScriptObject).Assembly
-                    : !typeof(ScriptObject).IsAssignableFrom(attribute.ObjectType) ||
-                        !(typeof(IAuroraNativeInstance).IsAssignableFrom(attribute.ObjectType) ||
-                          attribute.ObjectType.Assembly == typeof(ScriptObject).Assembly))
+                    : !(typeof(IAuroraNativeInstance).IsAssignableFrom(attribute.ObjectType) ||
+                          attribute.ObjectType.Assembly == typeof(ScriptObject).Assembly &&
+                          typeof(ScriptObject).IsAssignableFrom(attribute.ObjectType)))
                 {
                     throw new InvalidOperationException(
                         $"Generated Aurora native object '{attribute.TypeName}' does not " +
-                        $"resolve to a generated ScriptObject native instance type or an engine-owned value receiver.");
+                        $"resolve to a generated native instance type or an engine-owned value receiver.");
                 }
 
                 var constructor = attribute.Constructible
@@ -141,7 +153,7 @@ namespace AuroraScript.Compiler.Backend
 
                 var field = attribute.DeclaringType.GetField(
                     attribute.FieldName,
-                    BindingFlags.Public | BindingFlags.Instance);
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 if (field == null ||
                     !MatchesClrType(attribute.Kind, field.FieldType))
                 {
@@ -155,6 +167,7 @@ namespace AuroraScript.Compiler.Backend
                     field,
                     attribute.Kind,
                     attribute.IsReadOnly || field.IsInitOnly));
+                owner.Plain?.AddField(attribute, field);
             }
 
             foreach (var attribute in
@@ -189,15 +202,19 @@ namespace AuroraScript.Compiler.Backend
                     attribute.IsGetter,
                     attribute.IsSetter,
                     attribute.UseDynamicForExtraArguments));
+                owner.Plain?.AddMethod(attribute);
             }
         }
 
         private static ConstructorInfo ResolveConstructor(
             AuroraGeneratedNativeObjectAttribute attribute)
         {
+            ConstructorInfo selected = null;
             foreach (var constructor in attribute.ObjectType.GetConstructors(
                 BindingFlags.Public | BindingFlags.Instance))
             {
+                // Object kinds do not distinguish two different host reference types.
+                if (!constructor.IsDefined(typeof(ExportAttribute), inherit: false)) continue;
                 var parameters = constructor.GetParameters();
                 if (parameters.Length != attribute.ConstructorParameterKinds.Length)
                 {
@@ -217,18 +234,22 @@ namespace AuroraScript.Compiler.Backend
                 }
                 if (matches)
                 {
-                    return constructor;
+                    if (selected != null)
+                        throw new InvalidOperationException($"Ambiguous exported constructor for '{attribute.TypeName}'.");
+                    selected = constructor;
                 }
             }
 
-            return null;
+            return selected;
         }
 
         private static MethodInfo ResolveInstanceMethod(
             AuroraGeneratedNativeMethodAttribute attribute, HostNativeObjectDescriptor owner)
         {
+            MethodInfo selected = null;
             foreach (var method in attribute.DeclaringType.GetMethods(
-                BindingFlags.Public | (owner.IsValueReceiver ? BindingFlags.Static : BindingFlags.Instance)))
+                BindingFlags.Public | BindingFlags.DeclaredOnly |
+                (owner.IsValueReceiver ? BindingFlags.Static : BindingFlags.Instance)))
             {
                 if (!StringComparer.Ordinal.Equals(method.Name, attribute.MethodName) ||
                     !MatchesClrType(attribute.ReturnKind, method.ReturnType))
@@ -240,6 +261,7 @@ namespace AuroraScript.Compiler.Backend
                 var objectExport = method.GetCustomAttribute<ExportAttribute>();
                 if ((owner.IsValueReceiver && receiverExport == null) ||
                     (!owner.IsValueReceiver && objectExport == null) ||
+                    GetScriptName(receiverExport?.ScriptName ?? objectExport?.ScriptName, method.Name) != attribute.MemberName ||
                     (receiverExport?.IsGetter ?? objectExport?.IsGetter) != attribute.IsGetter ||
                     (objectExport?.IsSetter ?? false) != attribute.IsSetter)
                 {
@@ -281,11 +303,13 @@ namespace AuroraScript.Compiler.Backend
                 }
                 if (matches)
                 {
-                    return method;
+                    if (selected != null)
+                        throw new InvalidOperationException($"Ambiguous native export '{attribute.TypeName}.{attribute.MemberName}'.");
+                    selected = method;
                 }
             }
 
-            return null;
+            return selected;
         }
 
         private static bool IsPrimitiveReceiver(Type type) => type == typeof(string) || type == typeof(bool) || type == typeof(double) ||
@@ -326,6 +350,8 @@ namespace AuroraScript.Compiler.Backend
             _methods = new Dictionary<string, HostNativeMethodDescriptor>(StringComparer.Ordinal);
             _getters = new Dictionary<string, HostNativeMethodDescriptor>(StringComparer.Ordinal);
             _setters = new Dictionary<string, HostNativeMethodDescriptor>(StringComparer.Ordinal);
+            if (!IsValueReceiver && !typeof(ScriptObject).IsAssignableFrom(ClrType))
+                Plain = new NativeMembers(ClrType);
             if (typeof(IAuroraNativeIndexer).IsAssignableFrom(ClrType))
             {
                 var map = ClrType.GetInterfaceMap(typeof(IAuroraNativeIndexer));
@@ -338,6 +364,26 @@ namespace AuroraScript.Compiler.Backend
         }
 
         public string TypeName { get; }
+        internal NativeMembers Plain { get; }
+
+        // Complete after every selected assembly has contributed its declarations.
+        internal void CompleteInheritance(HostExportCatalog catalog)
+        {
+            if (Plain == null || Plain.IsComplete) return;
+            var baseType = NativeExportType.GetDeclaration(ClrType.BaseType).Type;
+            if (baseType != null)
+            {
+                if (!catalog.TryGetNativeObject(baseType, out var parent) || parent.Plain == null)
+                    throw new InvalidOperationException($"Register native base '{baseType}' together with '{ClrType}'.");
+                parent.CompleteInheritance(catalog);
+                Plain.Inherit(parent.Plain);
+                foreach (var pair in parent._fields) _fields.Add(pair.Key, pair.Value);
+                foreach (var pair in parent._methods) _methods.Add(pair.Key, pair.Value);
+                foreach (var pair in parent._getters) _getters.Add(pair.Key, pair.Value);
+                foreach (var pair in parent._setters) _setters.Add(pair.Key, pair.Value);
+            }
+            Plain.Complete();
+        }
         public Type ClrType { get; }
         public Type DeclaringType { get; }
         public bool IsValueReceiver { get; }

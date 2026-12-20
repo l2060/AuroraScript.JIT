@@ -106,6 +106,14 @@ namespace AuroraScript.Runtime.Serialization
             _written = _writer.WriteNativeDynamicMembers(source, _written);
         }
 
+        /// <summary>Writes only script-added properties of an extensible NativeType in insertion order.</summary>
+        public void WriteDynamicMembers(Hosting.IDynamicExtensible source)
+        {
+            System.ArgumentNullException.ThrowIfNull(source);
+            EnsureKind(BodyKind.Object);
+            _written = _writer.WriteNativeDynamicMembers(source, _written);
+        }
+
         /// <summary>Writes a number array element.</summary>
         public void WriteElement(double value)
         {

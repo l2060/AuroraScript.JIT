@@ -19,7 +19,7 @@ namespace AuroraScript.Runtime
     /// <param name="userState">Optional user-defined state to pass to the method.</param>
     /// <param name="arguments">An array of arguments to pass to the method.</param>
     /// <returns>A <see cref="ScriptDatum"/> representing the result of the method execution.</returns>
-    public delegate ScriptDatum ScriptMethodDelegate(ScriptObject userState = null, params ScriptDatum[] arguments);
+    public delegate ScriptDatum ScriptMethodDelegate(object userState = null, params ScriptDatum[] arguments);
 
     /// <summary>
     /// Represents an isolated script execution domain.
@@ -42,7 +42,7 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// The default user state object associated with this domain.
         /// </summary>
-        public readonly ScriptObject UserState;
+        public readonly object UserState;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="ScriptDomain"/> class.
@@ -50,9 +50,9 @@ namespace AuroraScript.Runtime
         /// <param name="engine">The engine instance.</param>
         /// <param name="domainGlobal">The global object for this domain.</param>
         /// <param name="userState">Initial user state for the domain.</param>
-        internal ScriptDomain(AuroraEngine engine, ScriptGlobal domainGlobal, ScriptObject userState)
+        internal ScriptDomain(AuroraEngine engine, ScriptGlobal domainGlobal, object userState)
         {
-            UserState = userState;
+            UserState = engine.ValidateUserState(userState);
             Global = domainGlobal;
             Engine = engine;
         }
@@ -87,7 +87,8 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The arguments to pass to the method.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module or method is not found.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptObject> arguments)
+        // Keep this a span: a leading ScriptObject in a positional call denotes userState.
+        public ScriptDatum Execute(string moduleName, string methodName, ReadOnlySpan<ScriptObject> arguments)
         {
             return Execute(moduleName, methodName, UserState, arguments);
         }
@@ -105,6 +106,10 @@ namespace AuroraScript.Runtime
             return Execute(moduleName, methodName, UserState, arguments);
         }
 
+        /// <summary>Executes a method with a script object or registered NativeType as state and no arguments.</summary>
+        public ScriptDatum Execute(string moduleName, string methodName, object userState) =>
+            Execute(moduleName, methodName, userState, ReadOnlySpan<ScriptDatum>.Empty);
+
         /// <summary>
         /// Executes a specified method in a module with custom user state and script object arguments.
         /// </summary>
@@ -114,7 +119,7 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The script object arguments.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module or method is not found.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptObject> arguments)
+        public ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptObject> arguments)
         {
             var closure = ResolveMethod(moduleName, methodName, out var module);
             if (closure == null) return ScriptDatum.Null;
@@ -133,7 +138,7 @@ namespace AuroraScript.Runtime
             return Invoke(module, closure, userState, buffer);
         }
 
-        private ScriptDatum ExecuteMany(ScriptModule module, ClosureFunction closure, ScriptObject userState,
+        private ScriptDatum ExecuteMany(ScriptModule module, ClosureFunction closure, object userState,
             ReadOnlySpan<ScriptObject> arguments)
         {
             HostArgumentBuffer scratch = default;
@@ -151,7 +156,7 @@ namespace AuroraScript.Runtime
         /// <param name="arguments">The raw datum arguments passed to the script method.</param>
         /// <returns>The result of the execution as a <see cref="ScriptDatum"/>.</returns>
         /// <exception cref="AuroraException">Thrown if the module/method is missing or if the target is not a valid closure.</exception>
-        public ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptDatum> arguments)
+        public ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptDatum> arguments)
         {
             var closure = ResolveMethod(moduleName, methodName, out var module);
             return closure == null ? ScriptDatum.Null : Invoke(module, closure, userState, arguments);
@@ -178,7 +183,7 @@ namespace AuroraScript.Runtime
             throw new AuroraException($"{methodName} is not a valid script method");
         }
 
-        private ScriptDatum Invoke(ScriptModule module, ClosureFunction closure, ScriptObject userState, ReadOnlySpan<ScriptDatum> arguments)
+        private ScriptDatum Invoke(ScriptModule module, ClosureFunction closure, object userState, ReadOnlySpan<ScriptDatum> arguments)
         {
             var ctx = ContextPool.Rent(this, userState, module, null);
             try

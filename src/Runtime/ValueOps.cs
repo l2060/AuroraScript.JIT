@@ -77,6 +77,7 @@ namespace AuroraScript.Runtime
                 ValueKind.Int64 => value.Int64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.UInt64 => value.UInt64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.String => value.StringText,
+                ValueKind.NativeObject => ScriptDatum.GetTypeName(value),
                 _ => value.Reference?.ToString() ?? "null",
             };
         }
@@ -405,6 +406,8 @@ namespace AuroraScript.Runtime
                         return left.UInt64 == right.UInt64;
                     case ValueKind.String:
                         return string.Equals(left.StringText, right.StringText, StringComparison.Ordinal);
+                    case ValueKind.NativeObject:
+                        return ReferenceEquals(left.Reference, right.Reference);
                     default:
                         var leftObject = left.Reference as ScriptObject;
                         var rightObject = right.Reference as ScriptObject;

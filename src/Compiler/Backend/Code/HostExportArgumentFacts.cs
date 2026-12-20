@@ -176,6 +176,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     argumentType == FlowValueType.String,
                 AuroraExportValueKind.Object =>
                     CanPassObject(parameterType, argumentType, argumentClrType),
+                AuroraExportValueKind.NativeObject =>
+                    argumentClrType != null && parameterType.IsAssignableFrom(argumentClrType),
                 AuroraExportValueKind.Datum => true,
                 _ => false
             };
@@ -217,6 +219,7 @@ namespace AuroraScript.Compiler.Backend.Code
             }
             if (parameterType == typeof(ScriptObject))
             {
+                if (argumentClrType != null) return false;
                 return argumentType == FlowValueType.Object ||
                     FlowValueTypeFacts.IsPackedArray(argumentType);
             }

@@ -167,8 +167,9 @@ namespace AuroraScript.Runtime
 
         private ScriptDatum InvokeCore(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)
         {
-            if (_imports.Length == 0) return _target(context, arguments);
-            return InvokeImported(context, arguments);
+            TypeCheckOps.CheckArguments(arguments, context);
+            var result = _imports.Length == 0 ? _target(context, arguments) : InvokeImported(context, arguments);
+            return TypeCheckOps.CheckVisible(result, context);
         }
 
         private ScriptDatum InvokeImported(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)

@@ -51,7 +51,7 @@ namespace AuroraScript.Runtime.Builtin
         [Export("log", MatchFailure.Throw, DynamicAdapter = nameof(LOG))]
         public static void LogCore(ScriptContext ctx, ScriptDatum value1) =>
             ctx.Engine.Options.Runtime.ConsoleStdOut?.WriteLine(
-                value1.Kind == ValueKind.Error ? DatumToString(ctx, value1) : value1.ToString());
+                value1.Kind is ValueKind.Error or ValueKind.NativeObject ? DatumToString(ctx, value1) : value1.ToString());
 
         /// <summary>Writes mixed script values in argument order.</summary>
         [Export("log", MatchFailure.Throw, DynamicAdapter = nameof(LOG))]

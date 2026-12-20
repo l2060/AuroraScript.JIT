@@ -216,9 +216,9 @@ namespace AuroraScript.Runtime.Serialization
                 case "UInt64Array":
                     return BindPacked(typeName, value, path);
                 default:
-                    if (engine.TypedDocuments.TryGet(typeName, out _))
+                    if (engine.TypedDocuments.TryGet(typeName, out var entry))
                     {
-                        return BindNativeTypedDocument(engine, typeName, value, path);
+                        return BindNativeTypedDocument(engine, entry, value, path);
                     }
 
                     return BindClrAlias(engine, typeName, value, path);
@@ -231,10 +231,13 @@ namespace AuroraScript.Runtime.Serialization
             string path)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
-            return CreateNativeTypedDocument(context.Engine, typeName, path);
+            if (!context.Engine.TypedDocuments.TryGet(typeName, out var entry))
+                throw Error($"Unknown type '{typeName}'.", path);
+            return CreateNativeTypedDocument(entry, path);
         }
 
         public static void ReadNativeTypedDocument(
+            AuroraEngine engine,
             INativeTypedDocument target,
             string name,
             bool readOnly,
@@ -244,7 +247,7 @@ namespace AuroraScript.Runtime.Serialization
             if (target == null) throw new ArgumentNullException(nameof(target));
             try
             {
-                var input = new TypedDocumentInput(name, -1, readOnly, value, path);
+                var input = new TypedDocumentInput(name, -1, readOnly, value, path, engine);
                 target.ReadTypedDocument(ref input);
             }
             catch (TypedDocumentException)
@@ -309,56 +312,34 @@ namespace AuroraScript.Runtime.Serialization
             }
         }
 
-        internal static INativeTypedDocument CreateNativeTypedDocument(
-            AuroraEngine engine,
-            string typeName,
-            string path)
+        private static INativeTypedDocument CreateNativeTypedDocument(
+            TypedDocumentNativeCatalog.Entry entry, string path)
         {
-            ArgumentNullException.ThrowIfNull(engine);
-            if (!engine.TypedDocuments.TryGet(typeName, out var entry))
-            {
-                throw Error($"Unknown type '{typeName}'.", path);
-            }
-
-            INativeTypedDocument document;
             try
             {
-                document = entry.Create();
+                return entry.Create();
             }
             catch (Exception exception)
             {
-                throw Error($"Could not construct native type '{typeName}'.", path, exception);
+                throw Error($"Could not construct native type '{entry.TypeName}'.", path, exception);
             }
-
-            if (document is not ScriptObject)
-            {
-                throw Error($"Native type '{typeName}' must construct a ScriptObject.", path);
-            }
-
-            return document;
         }
 
         private static ScriptDatum BindNativeTypedDocument(
             AuroraEngine engine,
-            string typeName,
+            TypedDocumentNativeCatalog.Entry entry,
             ScriptDatum value,
             string path)
         {
-            if (!engine.TypedDocuments.TryGet(typeName, out var entry))
+            if (value.Reference is INativeTypedDocument existing && entry.ClrType.IsInstanceOfType(existing))
             {
-                throw Error($"Unknown type '{typeName}'.", path);
-            }
-
-            if (value.Object is INativeTypedDocument existing &&
-                entry.ClrType.IsInstanceOfType(existing))
-            {
+                if (value.IsNativeObject) engine.GetNativeMembers(existing);
                 return value;
             }
 
-            var source = value.Object;
-            if (source is ScriptArray array)
+            if (value.Reference is ScriptArray array)
             {
-                var arrayTarget = CreateNativeTypedDocument(engine, typeName, path);
+                var arrayTarget = CreateNativeTypedDocument(entry, path);
                 var length = array.Length;
                 for (var i = 0; i < length; i++)
                 {
@@ -369,23 +350,23 @@ namespace AuroraScript.Runtime.Serialization
                         ElementPath(path, i));
                 }
 
-                return ScriptDatum.FromObject((ScriptObject)arrayTarget);
+                return ScriptDatum.FromHostReference(arrayTarget);
             }
 
             if (value.Kind is ValueKind.Null or ValueKind.Boolean or ValueKind.Number or
                 ValueKind.Int64 or ValueKind.UInt64 or ValueKind.String)
             {
-                var scalarTarget = CreateNativeTypedDocument(engine, typeName, path);
+                var scalarTarget = CreateNativeTypedDocument(entry, path);
                 ReadNativeTypedDocument(scalarTarget, value, path);
-                return ScriptDatum.FromObject((ScriptObject)scalarTarget);
+                return ScriptDatum.FromHostReference(scalarTarget);
             }
 
-            if (source == null || source.GetType() != typeof(ScriptObject))
+            if (value.Reference is not ScriptObject source || source.GetType() != typeof(ScriptObject))
             {
-                throw Error($"Type '{typeName}' requires an object, array, or scalar value.", path);
+                throw Error($"Type '{entry.TypeName}' requires an object, array, or scalar value.", path);
             }
 
-            var target = CreateNativeTypedDocument(engine, typeName, path);
+            var target = CreateNativeTypedDocument(entry, path);
             var properties = source.OwnProperties;
             for (var i = 0; i < properties.Length; i++)
             {
@@ -400,6 +381,7 @@ namespace AuroraScript.Runtime.Serialization
                 }
 
                 ReadNativeTypedDocument(
+                    engine,
                     target,
                     metadata.Name,
                     readOnly: !metadata.Meta.Writable,
@@ -407,7 +389,7 @@ namespace AuroraScript.Runtime.Serialization
                     MemberPath(path, metadata.Name));
             }
 
-            return ScriptDatum.FromObject((ScriptObject)target);
+            return ScriptDatum.FromHostReference(target);
         }
 
         public static ClrInstanceObject CreateClrObject(

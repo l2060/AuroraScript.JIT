@@ -79,6 +79,10 @@ namespace AuroraScript.Runtime
                     case ValueKind.UInt64:
                         SetUInt64(currentKind == ValueKind.UInt64 ? UInt64 : 0UL);
                         return;
+                    case ValueKind.NativeObject:
+                        if (currentKind != ValueKind.NativeObject)
+                            throw new InvalidOperationException("Use AuroraEngine.ToNativeDatum to create a NativeObject.");
+                        return;
                     case ValueKind.String:
                         SetString(reference switch
                         {
@@ -97,6 +101,14 @@ namespace AuroraScript.Runtime
 
         /// <summary>Tests the physical Double tag without loading its kind or converting integers.</summary>
         internal readonly bool IsDouble => ReferenceEquals(reference, ScalarTag.Number);
+
+        // The tag can also be the raw numeric payload of a scalar. Check the
+        // payload first so ordinary object and array dispatch avoid a type test.
+        internal readonly bool IsNativeObject
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => payload == (ulong)ValueKind.NativeObject && reference is not ScalarTag;
+        }
 
         /// <summary>Reads the raw Double for ValueKind.Number. Use TryToNumber for coercion.</summary>
         public double Number
@@ -149,6 +161,22 @@ namespace AuroraScript.Runtime
 
         /// <summary>Gets the raw managed reference for internal kind-specialized code.</summary>
         internal readonly object Reference => reference;
+
+        /// <summary>Extracts the original plain host instance, including assignable derived types.</summary>
+        public readonly bool TryGetNative<T>(out T value) where T : class
+        {
+            value = IsNativeObject ? reference as T : null;
+            return value != null;
+        }
+
+        // Callers have already validated the host reference at the engine boundary.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ScriptDatum FromHostReference(object value) =>
+            value is ScriptObject script ? FromObject(script) : FromNativeReference(value);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ScriptDatum FromNativeReference(object value) =>
+            value == null ? default : new ScriptDatum(value, (ulong)ValueKind.NativeObject);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ScriptDatum CreateBoolean(bool value)
@@ -249,12 +277,18 @@ namespace AuroraScript.Runtime
                 // may collide here; equality still compares their exact values.
                 ValueKind.Int64 => ((double)Int64).GetHashCode(),
                 ValueKind.UInt64 => ((double)UInt64).GetHashCode(),
+                ValueKind.NativeObject => RuntimeHelpers.GetHashCode(reference),
                 ValueKind.String => TryToNumber(this, out var number)
                     ? number.GetHashCode()
                     : StringText.GetHashCode(StringComparison.Ordinal),
                 _ => reference.GetHashCode(),
             };
         }
+
+        /// <summary>Compares boxed storage, using reference identity for plain native instances.</summary>
+        public override readonly bool Equals(object obj) =>
+            obj is ScriptDatum other && payload == other.payload &&
+            (IsNativeObject ? ReferenceEquals(reference, other.reference) : object.Equals(reference, other.reference));
 
         /// <summary>Compares two values using AuroraScript equality semantics.</summary>
         public readonly bool Equals(ScriptDatum other)

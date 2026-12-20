@@ -698,7 +698,7 @@ namespace AuroraScript.Runtime.Package
             _ = SendWithCallbackAsync(
                 spec,
                 callback,
-                context.UserState ?? ScriptObject.Null,
+                context.UserState,
                 context.Engine?.Options.Runtime.ConsoleErrorOut);
             ScriptDatum.WriteAsBoolean(ref result, true);
         }
@@ -706,7 +706,7 @@ namespace AuroraScript.Runtime.Package
         private static async Task SendWithCallbackAsync(
             HttpRequestSpec spec,
             ClosureFunction callback,
-            ScriptObject userState,
+            object userState,
             TextWriter errorOutput)
         {
             await Task.Yield();

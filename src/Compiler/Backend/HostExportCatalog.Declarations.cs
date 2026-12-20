@@ -45,7 +45,7 @@ namespace AuroraScript.Compiler.Backend
                     .OrderBy(p => p.Key.MemberName, StringComparer.Ordinal))
                     members.Add(new NativeApiMember(MemberName(key.MemberName), "const", true, DeclarationType(field.FieldType),
                         Array.Empty<NativeApiParameter>(), Description(field),
-                        ConstantLiteral: typeof(ScriptObject).IsAssignableFrom(field.FieldType)
+                        ConstantLiteral: typeof(IAuroraNativeInstance).IsAssignableFrom(field.FieldType)
                             ? null : NativeLiteral.Format(NativeLiteral.FieldValue(field))));
                 var keys = _exports.Keys.AsEnumerable();
                 if (_dynamicSignatures != null) keys = keys.Union(_dynamicSignatures.Keys);

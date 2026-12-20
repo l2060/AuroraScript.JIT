@@ -31,6 +31,13 @@ Avoid concurrent builds and tests. Repeat unexpected results on an idle machine
 and check both default JIT settings and `DOTNET_TieredCompilation=0` before
 attributing a change to the runtime. Raw samples stay under `artifacts/datum-*`.
 
+# Plain NativeType and IDynamicExtensible
+
+The [native composition probe](native-composition/README.md) compares instance
+size, reference round trips, typed calls and optional dynamic properties with
+a ScriptObject host. Its executable is separate so the Datum comparison above
+can still load a baseline runtime without the new host APIs.
+
 # Array native benchmarks
 
 ```powershell

@@ -6,6 +6,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -428,6 +429,92 @@ public sealed class NativeObjectDirectCallTests
         Assert.DoesNotContain(
             FindMemberTokens(reader, nameof(ScriptPathValue), nameof(ScriptPathValue.OfCore)),
             token => ContainsInstruction(variadicFactoryIl, 0x28, token));
+    }
+
+    [Fact]
+    public async Task PlainAndExtensibleReferencesUseTheTypedClrSurface()
+    {
+        using var workspace = new TestWorkspace();
+        var assemblyPath = Path.Combine(workspace.Root, "native-direct.dll");
+        workspace.WriteSource("main.as", """
+            @module(TEST);
+            context player as Actor;
+            export native func contextHit() int32 {
+                var int32 damage = player.hp - 70;
+                return player.hit(damage);
+            }
+            export native func documentX(Number x) Number {
+                var p = tdoc PlainVec2 [$(x), 4];
+                return p.x;
+            }
+            export native func point(Number x) Number {
+                var PlainVec2 v = new PlainVec2(x, 2);
+                v.x += 3;
+                return v.scale(2).sum;
+            }
+            export native func strike(Actor a) int32 {
+                a.hp = a.hp - 2;
+                return a.hit(24);
+            }
+            """);
+        var engine = new AuroraEngine(EngineOptions.Default.WithCompiler(c =>
+        {
+            c.Mode = CompilationMode.Persistence;
+            c.SourceResolver = Core.ScriptSources.FileSystem(workspace.Root);
+            c.AddNativeType<PlainVec2>().AddNativeType<Actor>().AddNativeType<Boss>();
+        }).WithOutput(o => o.AssemblyFile = assemblyPath));
+        await engine.BuildAsync("main.as");
+        using var domain = engine.CreateDomain(userState: new Boss());
+        ScriptAssert.Equal(85, domain.Execute("TEST", "contextHit"));
+        ScriptAssert.Equal(7, domain.Execute("TEST", "documentX", ScriptDatum.FromNumber(7)));
+        ScriptAssert.Equal(14, domain.Execute("TEST", "point", ScriptDatum.FromNumber(3)));
+        ScriptAssert.Equal(86, domain.Execute("TEST", "strike", engine.ToNativeDatum(new Boss())));
+
+        using var stream = File.OpenRead(assemblyPath);
+        using var peReader = new PEReader(stream);
+        var reader = peReader.GetMetadataReader();
+        var point = Body("point$native");
+        var strike = Body("strike$native");
+        Require(point, 0x73, nameof(PlainVec2), ".ctor");
+        Require(point, 0x7B, nameof(PlainVec2), nameof(PlainVec2.X));
+        Require(point, 0x7D, nameof(PlainVec2), nameof(PlainVec2.X));
+        Require(point, 0x6F, nameof(PlainVec2), nameof(PlainVec2.Scale));
+        Require(point, 0x6F, nameof(PlainVec2), nameof(PlainVec2.Sum));
+        Require(strike, 0x7B, nameof(Actor), nameof(Actor.Hp));
+        Require(strike, 0x7D, nameof(Actor), nameof(Actor.Hp));
+        Require(strike, 0x6F, nameof(Actor), nameof(Actor.Hit));
+        var context = Body("contextHit$native");
+        Require(context, 0x7B, nameof(Actor), nameof(Actor.Hp));
+        Require(context, 0x6F, nameof(Actor), nameof(Actor.Hit));
+        AssertNoCallsTo(reader, context, nameof(ScriptDatum), "FromHostReference");
+        var document = Body("documentX$native");
+        Require(document, 0x7B, nameof(PlainVec2), nameof(PlainVec2.X));
+        Require(document, 0x28, "TypedDocumentBinder", "CreateNativeTypedDocument");
+        AssertNoCallsTo(reader, document, nameof(ScriptDatum), nameof(ScriptDatum.FromObject));
+        AssertNoCallsTo(reader, document, nameof(ScriptDatum), "FromHostReference");
+        AssertNoCallsTo(reader, document, nameof(TypeCheckOps), nameof(TypeCheckOps.GetNativeReference));
+        foreach (var (name, il) in new[] { ("point", point), ("strike", strike), ("contextHit", context), ("documentX", document) })
+        {
+            var constructors = 0;
+            IlReader.GetCalls(domain.GetMethod("TEST", name).NativeEntry, opcode =>
+            {
+                Assert.False(opcode == OpCodes.Box || opcode == OpCodes.Newarr);
+                if (opcode == OpCodes.Newobj) constructors++;
+            });
+            Assert.Equal(name == "point" ? 1 : 0, constructors);
+            AssertNoCallsTo(reader, il, nameof(ScriptDatum), "FromNativeReference");
+            AssertNoCallsTo(reader, il, nameof(ScriptDatum), nameof(ScriptDatum.ToObject));
+            AssertNoCallsTo(reader, il, nameof(NativeMembers), nameof(NativeMembers.Resolve));
+            AssertNoCallsTo(reader, il, nameof(ObjectOps), nameof(ObjectOps.GetProperty));
+            AssertNoCallsTo(reader, il, nameof(ObjectOps), nameof(ObjectOps.SetProperty));
+            AssertNoCallsTo(reader, il, nameof(CallOps), nameof(CallOps.InvokeProperty1));
+            AssertNoCallsTo(reader, il, nameof(ScriptObject), "EnsureWritable");
+        }
+
+        byte[] Body(string name) => peReader.GetMethodBody(
+            reader.GetMethodDefinition(FindMethod(reader, name)).RelativeVirtualAddress).GetILBytes()!;
+        void Require(byte[] body, byte opcode, string type, string member) =>
+            Assert.Contains(FindMemberTokens(reader, type, member), token => ContainsInstruction(body, opcode, token));
     }
 
     private static MethodDefinitionHandle FindMethod(MetadataReader reader, string name)

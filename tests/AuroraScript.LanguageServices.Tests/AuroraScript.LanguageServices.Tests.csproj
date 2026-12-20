@@ -23,6 +23,7 @@
       <Link>visualstudio-extension\AuroraScript.VisualStudio\Grammars\AuroraScript.tmLanguage.json</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\..\examples\tests\native.global.as" Link="examples\native.global.as" CopyToOutputDirectory="PreserveNewest" />
     <None Include="FormattingFixtures\**\*.as">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

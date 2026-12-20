@@ -275,7 +275,7 @@ namespace AuroraScript.Compiler.Analyzer
                     AuroraCompilationStage.Linking,
                     _module.Source.FullPath,
                     node.DeclaredType.Token,
-                    $"Context '{node.Name.Value}' requires a host NativeType, not '{node.DeclaredType.DisplayName}'.");
+                    $"Context '{node.Name.Value}' requires a registered host NativeType. Cannot use '{node.DeclaredType.DisplayName}'.");
             }
 
             base.VisitContextDeclaration(node);

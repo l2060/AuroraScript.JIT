@@ -60,6 +60,9 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// Represents a native script Error.
         /// </summary>
-        Error = Object | (1 << 11)
+        Error = Object | (1 << 11),
+
+        /// <summary>A plain host NativeType reference with no ScriptObject wrapper.</summary>
+        NativeObject = Object | (1 << 14)
     }
 }

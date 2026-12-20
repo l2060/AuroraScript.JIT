@@ -34,6 +34,13 @@ public sealed partial class Palette : ScriptObject
 
 public sealed class ColorNativeTests
 {
+    private static ColorSupport AsColor(ScriptDatum datum)
+    {
+        Assert.Equal(ValueKind.NativeObject, datum.Kind);
+        Assert.True(datum.TryGetNative<ColorSupport>(out var color));
+        return color;
+    }
+
     [Fact]
     public async Task ConsoleFormatsColorsInDirectAndDynamicCallsAndPreservesObjectJson()
     {
@@ -61,6 +68,40 @@ public sealed class ColorNativeTests
         var lines = output.ToString().ReplaceLineEndings("\n").TrimEnd().Split('\n');
         Assert.Equal(new[] { "RED=, #FF0000FF", "#FF0000FF", "#FF0000FF", "color, #0001AB0F" }, lines[..4]);
         Assert.Equal("object, {\"x\":1}", lines[4]);
+    }
+
+    [Fact]
+    public async Task VectorContextPreservesDynamicColorAndReadonlyMembersInTDoc()
+    {
+        var sources = ScriptSources.Memory("mem://vector-state/").Add("main.as", """
+            @module(TEST);
+            context point as Vec2;
+            export func save() {
+                point.tint = Color.RED;
+                return TDoc.stringify(point);
+            }
+            export func change() { point.label = "changed"; }
+            export func inspect() { return point.label + point.tint.toHex(); }
+            export func distance() { var p = tdoc Vec2 [3, 4]; return p.length(); }
+            """);
+        var engine = new AuroraEngine(EngineOptions.Default.WithCompiler(c =>
+        {
+            c.AddNativeType<Vec2>().AddNativeType<ColorSupport>();
+            c.SourceResolver = sources;
+        }));
+        await engine.BuildAsync("main.as");
+        var original = TypedDocumentSerializer.Deserialize(engine, """Vec2 { x 3, y 4, readonly label "offset" }""");
+        Assert.True(original.TryGetNative<Vec2>(out var point));
+        using var domain = engine.CreateDomain(userState: point);
+        Assert.Equal(5, domain.Execute("TEST", "distance").Number);
+        var saved = domain.Execute("TEST", "save").ToString();
+        Assert.Contains("Color tint 0xFF0000FF", saved);
+        Assert.True(TypedDocumentSerializer.Deserialize(engine, saved).TryGetNative<Vec2>(out var restored));
+        Assert.NotSame(point, restored);
+        Assert.Equal(5, restored.LengthCore());
+        Assert.Equal("offset#FF0000FF", domain.Execute("TEST", "inspect", userState: restored).ToString());
+        Assert.Throws<AuroraRuntimeException>(() => domain.Execute("TEST", "change", userState: restored));
+        Assert.Throws<TypedDocumentException>(() => TypedDocumentSerializer.Deserialize(engine, "Vec2 { readonly x 1 }"));
     }
 
     [Fact]
@@ -95,14 +136,14 @@ public sealed class ColorNativeTests
         await engine.BuildAsync("main.as");
         var domain = engine.CreateDomain();
         ScriptDatum Call(string name, params ScriptDatum[] args) => domain.Execute("TEST", name, ScriptObject.Null, args);
-        Assert.Same(ColorSupport.Green, Call("run").Object);
+        Assert.Same(ColorSupport.Green, AsColor(Call("run")));
         Assert.Equal(uint.MaxValue, Call("packed").Number);
         var p = ScriptDatum.FromObject(new Palette(ColorSupport.White));
         Assert.Equal(uint.MaxValue, Call("nativeRead", p).Number);
         foreach (var name in new[] { "field", "property", "method" })
         {
             Assert.Equal(ValueKind.Null, Call(name, p, ScriptDatum.Null).Kind);
-            Assert.Same(ColorSupport.Red, Call(name, p, ScriptDatum.FromObject(ColorSupport.Red)).Object);
+            Assert.Same(ColorSupport.Red, AsColor(Call(name, p, engine.ToNativeDatum(ColorSupport.Red))));
             Assert.Throws<AuroraRuntimeException>(() => Call(name, p, p));
             Assert.Equal(ColorSupport.RedRgba, Call("nativeRead", p).Number);
         }
@@ -115,11 +156,11 @@ public sealed class ColorNativeTests
     public void ColorIsAnEightDigitHexScalar(uint packed, string expected)
     {
         var engine = new AuroraEngine(EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(ColorSupport))));
-        var value = ScriptDatum.FromObject(ColorSupport.FromRgba(packed));
+        var value = engine.ToNativeDatum(ColorSupport.FromRgba(packed));
         var text = TypedDocumentSerializer.Serialize(engine, value, new TypedDocumentOptions { Indented = false });
         Assert.Equal(expected, text);
         var restored = TypedDocumentSerializer.Deserialize(engine, text);
-        var color = Assert.IsType<ColorSupport>(restored.Object);
+        var color = AsColor(restored);
         Assert.Equal(packed, color.ToRgba());
         if (packed == 0x0102CAFEu)
             Assert.Equal((1, 2, 202, 254), ((int)color.R, (int)color.G, (int)color.B, (int)color.A));
@@ -157,6 +198,7 @@ public sealed class ColorNativeTests
             export func literal() { var Color c = tdoc Color 0xFFFFFFFF; return c.toRgba(); }
             export func red() Color { return Color.RED; }
             export func frozen() { Color.RED.r = 1; }
+            export func channels() { return JSON.stringify(Color.RED); }
             export func color() {
                 var Color c = Color.RED.clone();
                 c.g = 128;
@@ -194,18 +236,19 @@ public sealed class ColorNativeTests
             Assert.Equal(0xFE02FEFFu, Call("pack", ScriptDatum.FromNumber(254)).Number);
             Assert.Equal(uint.MaxValue, Call("literal").Number);
             var red = Call("red");
-            Assert.Same(ColorSupport.Red, red.Object);
+            Assert.Same(ColorSupport.Red, AsColor(red));
+            Assert.Equal("""{"a":255,"b":0,"g":0,"r":255}""", Call("channels").ToString());
             Assert.Throws<AuroraRuntimeException>(() => Call("frozen"));
             Assert.Throws<AuroraRuntimeException>(() => Call("dynamic", red, ScriptDatum.FromNumber(1)));
             Assert.Equal(ColorSupport.RedRgba, ColorSupport.Red.ToRgba());
             var c = Call("color");
-            var color = Assert.IsType<ColorSupport>(c.Object);
+            var color = AsColor(c);
             Assert.Equal(0xFF8000FFu, color.ToRgba());
             Assert.Equal(0xFF4000FFu, Call("dynamic", c, ScriptDatum.FromNumber(64)).Number);
             Assert.Equal(0x80808010u, Call("mix").Number);
             foreach (var value in new uint[] { 0, 1, 0x80ABCDEF, uint.MaxValue })
                 Assert.Equal(value, Call("unpack", ScriptDatum.FromNumber(value)).Number);
-            var sample = ScriptDatum.FromObject(new ColorSupport(0, 1, 171, 15));
+            var sample = engine.ToNativeDatum(new ColorSupport(0, 1, 171, 15));
             Assert.Equal("#0001AB", Call("rgb", sample).ToString());
             Assert.Equal("#0001AB", Call("hex", sample, ScriptDatum.FromBoolean(false)).ToString());
             Assert.Equal("#0001AB0F", Call("hex", sample, ScriptDatum.FromBoolean(true)).ToString());

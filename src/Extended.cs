@@ -321,14 +321,14 @@ namespace AuroraScript
         /// <param name="source">The span of script data.</param>
         /// <param name="index">The index of the datum to retrieve.</param>
         /// <param name="value">The retrieved script object, or null if retrieval fails.</param>
-        /// <returns>True if the datum kind is Object or higher; otherwise, false.</returns>
+        /// <returns>True if this value has a ScriptObject representation.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryGetObject(this Span<ScriptDatum> source, int index, out ScriptObject value)
         {
             if ((uint)index < (uint)source.Length)
             {
                 ref readonly var d = ref source[index];
-                if (d.Kind.Include(ValueKind.Object))
+                if (d.Kind != ValueKind.NativeObject && d.Kind.Include(ValueKind.Object))
                 {
                     value = d.Object;
                     return true;

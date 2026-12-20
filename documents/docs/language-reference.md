@@ -78,7 +78,7 @@ export func current() UserState {
 }
 ```
 
-A typed context is loaded once at the start of each function that uses it (`ldfld UserState` plus one `castclass`), then native field and method access applies. An untyped context stays dynamic. Script NativeType names are valid function return contracts. An `export native func player() UserState` entry returns the CLR `UserState` instance on the `$native` path; proven call sites invoke members without wrapping through `ScriptDatum`. Context names cannot be exported. A parameter or local of the same name shadows the context. The type listed after `as` must be a `[NativeType]` selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`.
+Each function loads a typed context once and casts it to the selected host class. Field reads and method calls can then use that CLR reference directly. An untyped context uses the same exported members and dynamic properties as a regular argument. Script NativeType names are valid function return contracts. An `export native func player() UserState` entry returns the CLR `UserState` instance on the `$native` path; proven call sites invoke members without wrapping through `ScriptDatum`. Context names cannot be exported. A parameter or local of the same name shadows the context. The type listed after `as` must be a host `[NativeType]` selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`.
 
 ### 4. Declare variables and constants
 
@@ -775,7 +775,7 @@ func createProfile(user) {
 
 The `tdoc` prefix is valid only in script expressions. It accepts optional explicit type names, `readonly` object members, arrays, objects, scalars (`null` / boolean / number / string), and `$(expression)` in value positions. Property names and type names are static. Standalone `.tdoc` documents start directly with the root value and do not allow the prefix or interpolation. Use `TDoc.parse` and `TDoc.stringify` to convert between text and runtime values.
 
-Script NativeTypes participate when the CLR class implements `INativeTypedDocument` and is selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Then `tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, and `tdoc Flag false` construct the native instance directly. `WriteTypedDocument` chooses the canonical stored shape (object members, array elements, or a scalar null/boolean/number/string); deserialize and literals accept the shapes that type implements.
+Concrete NativeTypes participate when the CLR class implements `INativeTypedDocument` and is selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Then `tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, and `tdoc Flag false` construct the native instance directly. `WriteTypedDocument` chooses the canonical stored shape (object members, array elements, or a scalar null/boolean/number/string); deserialize and literals accept the shapes that type implements.
 
 Lambdas:
 
@@ -799,6 +799,8 @@ typeof new StringBuffer("");   // "StringBuffer"
 typeof new HashMap();          // "HashMap"
 typeof new Path("mem://app");  // "Path"
 ```
+
+A plain host entity uses `ValueKind.NativeObject` and reports its nearest declared `[NativeType]` name. For example, a `Boss` passed through an `Actor` parameter still reports `"Boss"`. Added properties require an extensible instance. See [native instances](host-integration.md#native-instances).
 
 `value as Number` (and other builtin native type names) is a runtime assertion and is not a substitute for `typeof`. `value as Point` checks for a compatible script instance or null. Host code should call `ScriptDatum.TypeOf` / `GetTypeName` for the same names; `ValueKind` is only the datum storage tag.
 

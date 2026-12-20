@@ -13,6 +13,7 @@ namespace AuroraScript.Runtime.Types
         private enum IteratorKind
         {
             DatumArray,
+            KeyArrays,
             ScriptArray,
             PackedArray,
             String
@@ -20,6 +21,7 @@ namespace AuroraScript.Runtime.Types
 
         private readonly IteratorKind _kind;
         private readonly ScriptDatum[] _datumItems;
+        private readonly ScriptDatum[] _extensionKeys;
         private readonly ScriptArray _array;
         private readonly ScriptPackedArray _packedArray;
         private readonly string _stringValue;
@@ -63,6 +65,17 @@ namespace AuroraScript.Runtime.Types
             _index = 0;
         }
 
+        // Shapes expose immutable snapshots. Keep both ranges without copying keys on every loop.
+        internal ScriptEnumerator(ScriptDatum[] nativeKeys, ScriptDatum[] extensionKeys)
+        {
+            _kind = IteratorKind.KeyArrays;
+            _datumItems = nativeKeys;
+            _extensionKeys = extensionKeys;
+            _length = nativeKeys.Length + extensionKeys.Length;
+        }
+
+        internal readonly int Length => _length;
+
         private ScriptEnumerator(string value)
         {
             _kind = IteratorKind.String;
@@ -85,6 +98,8 @@ namespace AuroraScript.Runtime.Types
                 IteratorKind.ScriptArray => _array._items[_index],
                 IteratorKind.PackedArray => _packedArray.GetElementDatumUnchecked(_index),
                 IteratorKind.DatumArray => _datumItems[_index],
+                IteratorKind.KeyArrays => _index < _datumItems.Length
+                    ? _datumItems[_index] : _extensionKeys[_index - _datumItems.Length],
                 IteratorKind.String => ScriptDatum.FromString(StringValue.TextFromChar(_stringValue[_index])),
                 _ => throw new InvalidOperationException("Unknown iterator kind."),
             };

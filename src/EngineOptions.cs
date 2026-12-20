@@ -503,6 +503,13 @@ namespace AuroraScript
                 copy[i] = type;
                 registrations[i] = registration;
             }
+            foreach (var type in copy)
+            {
+                if (typeof(ScriptObject).IsAssignableFrom(type)) continue;
+                var parent = NativeExportType.GetDeclaration(type.BaseType).Type;
+                if (parent != null && Array.IndexOf(copy, parent) < 0)
+                    throw new ArgumentException($"Register native base '{parent.FullName}' together with '{type.FullName}'.", nameof(value));
+            }
             return new NativeTypeSnapshot(copy, registrations);
         }
     }
@@ -651,7 +658,7 @@ namespace AuroraScript
         /// Types already listed are skipped.
         /// </summary>
         public CompilerOptionsBuilder AddNativeType<T>()
-            where T : ScriptObject
+            where T : class
         {
             var type = typeof(T);
             var pending = _pendingNativeTypes ??= new List<Type>(_nativeTypes);
@@ -687,11 +694,11 @@ namespace AuroraScript
         public CompilerOptionsBuilder AddNativeTypes(params Assembly[] assemblies)
         {
             ArgumentNullException.ThrowIfNull(assemblies);
-            NativeTypes = CollectNativeTypes(_pendingNativeTypes ?? _nativeTypes, assemblies);
+            _pendingNativeTypes = CollectNativeTypes(_pendingNativeTypes ?? _nativeTypes, assemblies);
             return this;
         }
 
-        private static IReadOnlyList<Type> CollectNativeTypes(
+        private static List<Type> CollectNativeTypes(
             IReadOnlyList<Type> existing,
             Assembly[] assemblies)
         {

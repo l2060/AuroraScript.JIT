@@ -1,11 +1,10 @@
 using AuroraScript.Hosting;
-using AuroraScript.Runtime.Types;
 using System;
 
 namespace Examples
 {
     [NativeType("UserState")]
-    public sealed partial class UserState : ScriptObject
+    public sealed partial class UserState
     {
         [Export("x")] public double X;
         [Export("y")] public double Y;

@@ -19,7 +19,11 @@ export func testFileSystem() {
 export func testHttpGet() {
 
 	http.getAsync("https://www.baidu.com", (error, res) => {
-			console.log(error, res.status);
+			if (error != null) {
+				console.log(error.message);
+				return;
+			}
+			console.log(res.status);
 		});
 }
 

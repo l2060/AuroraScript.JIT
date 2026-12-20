@@ -1,6 +1,7 @@
 using AuroraScript.Runtime.Types;
 using System;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Hosting
 {
@@ -13,10 +14,25 @@ namespace AuroraScript.Hosting
     {
         internal readonly record struct Registration(string Name, Action<ScriptObject, bool, bool> Register);
 
+        // Unmarked subclasses inherit the nearest declared contract. No engine-specific
+        // registration or access decision is shared by this cache.
+        private static readonly ConditionalWeakTable<Type, Declaration> Declarations = new();
+        internal sealed record Declaration(Type Type, string Name);
+
+        internal static Declaration GetDeclaration(Type type) => Declarations.GetValue(type, static actual =>
+        {
+            for (var current = actual; current != null; current = current.BaseType)
+                if (current.GetCustomAttribute<NativeTypeAttribute>(inherit: false) is { } attribute)
+                    return new Declaration(current, attribute.TypeName);
+            return new Declaration(null, null);
+        });
+
         public static Registration RequireHostNativeType(Type type, string paramName)
         {
             ArgumentNullException.ThrowIfNull(type, paramName);
-            RequireGeneratedClass(type, paramName);
+            if (!IsHostClass(type))
+                throw new ArgumentException(
+                    $"Type '{type.FullName}' must be a generated NativeType or a sealed ScriptObject host class.", paramName);
             var native = RequireNativeTypeAttribute(type, paramName);
             if (type.GetCustomAttribute<NativePackageAttribute>() != null)
             {
@@ -74,7 +90,7 @@ namespace AuroraScript.Hosting
         {
             return type != null &&
                 type.IsPublic && type.Assembly != typeof(AuroraEngine).Assembly &&
-                IsGeneratedClass(type) &&
+                IsHostClass(type) &&
                 type.IsDefined(typeof(NativeTypeAttribute), inherit: false) &&
                 !type.IsDefined(typeof(NativeReceiverAttribute), inherit: false) &&
                 type.GetCustomAttribute<NativePackageAttribute>() == null &&
@@ -84,7 +100,7 @@ namespace AuroraScript.Hosting
 
         private static NativeTypeAttribute RequireNativeTypeAttribute(Type type, string paramName)
         {
-            return type.GetCustomAttribute<NativeTypeAttribute>() ??
+            return type.GetCustomAttribute<NativeTypeAttribute>(inherit: false) ??
                 throw new ArgumentException(
                     $"Type '{type.FullName}' is not marked with NativeTypeAttribute.",
                     paramName);
@@ -112,6 +128,11 @@ namespace AuroraScript.Hosting
                 typeof(ScriptObject).IsAssignableFrom(type);
         }
 
+        private static bool IsHostClass(Type type) =>
+            typeof(ScriptObject).IsAssignableFrom(type) ? IsGeneratedClass(type) :
+            type.IsClass && !type.IsGenericType && !type.IsNested && !(type.IsAbstract && type.IsSealed) &&
+            typeof(IAuroraNativeInstance).IsAssignableFrom(type);
+
         private static MethodInfo RequireMethod(Type type, string name, params Type[] parameterTypes)
         {
             var method = FindMethod(type, name, parameterTypes);
@@ -125,12 +146,13 @@ namespace AuroraScript.Hosting
 
         private static MethodInfo FindMethod(Type type, string name, params Type[] parameterTypes)
         {
-            return type.GetMethod(
+            var method = type.GetMethod(
                 name,
-                BindingFlags.Public | BindingFlags.Static,
+                BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly | BindingFlags.ExactBinding,
                 binder: null,
                 types: parameterTypes,
                 modifiers: null);
+            return method is { IsGenericMethod: false } && method.ReturnType == typeof(void) ? method : null;
         }
     }
 }

@@ -172,13 +172,20 @@ var next = domain.Execute("MAIN", "add", sum, ScriptDatum.FromNumber(1));
 
 Temporary argument storage uses up to 32 inline slots per call. An imported block needs a contiguous buffer with its modules first, so each import occupies one slot. When the required buffer exceeds 32 slots the runtime creates an exact-sized array. For wide calls without imports, passing a reusable `ScriptDatum[]` or a slice avoids that allocation.
 
-Pass a `ScriptObject` as `userState` when a module needs per-execution host state. Script code binds that object with module-level `context` aliases. A typed alias requires a `[NativeType]` selected with `WithNativeTypes` or `AddNativeType`:
+Pass a registered NativeType instance or a `ScriptObject` as `userState`. The domain, call frames and detached callbacks carry the original reference. The engine checks plain instances against its own native catalog. A typed `context` alias requires a selected NativeType assignable from the supplied instance.
+
+Use the `userState` argument to override the domain default for one call. Pass script arguments as `ScriptDatum` values or a span. A leading positional `ScriptObject` denotes the state. To pass a plain host instance as a script argument, use `engine.ToNativeDatum(instance)`.
 
 ```csharp
-using var domain = engine.CreateDomain(userState: new UserState());
+var state = new UserState();
+using var domain = engine.CreateDomain(userState: state);
+var result = domain.Execute("MAIN", "player");
+if (result.TryGetNative<UserState>(out var current))
+    Console.WriteLine(ReferenceEquals(current, state)); // True for a plain UserState.
 ```
 
 ```as
+@module(MAIN);
 context bag;
 context user as UserState;
 
@@ -187,7 +194,7 @@ export native func player() UserState {
 }
 ```
 
-`player$native` returns `UserState`. Proven callers invoke members on that instance. The `$typed` shell still returns `ScriptDatum` for `Execute` and other dynamic calls. An untyped `context bag;` stays on the dynamic property path. There is no `$state` identifier.
+`player$native` returns `UserState`. Proven callers invoke members on that instance. The `$typed` shell still returns `ScriptDatum` for `Execute` and other dynamic calls. An untyped `context bag;` resolves properties by name. Use a typed alias for frequently accessed fields. There is no `$state` identifier.
 
 ## Numeric values in ScriptDatum
 
@@ -684,13 +691,13 @@ Register each referenced type with the compiler. Use its concrete CLR type for
 exported fields, getters, setters, parameters and results. A public `static readonly`
 field of a registered native type exports a shared reference. Its declaration
 records the type and name, for example `static const Color RED;`. The binding
-is constant. Call `Frozen()` on the instance before publishing it to protect
-its fields and dynamic properties from script writes. Host code remains responsible
-for writes from C#.
+is constant. On a `ScriptObject` instance, call `Frozen()` before publishing
+it to block script writes. Plain classes can expose read-only fields or getters.
+The host remains responsible for C# writes.
 
 The example host registers `Color` with byte channels and a packed `uint32`
 in `0xRRGGBBAA` order. A new color defaults to alpha 255. Named colors are
-frozen and `clone()` returns a writable copy.
+shared instances. Their channel setters reject writes. Call `clone()` to edit a copy.
 
 ```as
 const Color shade = Color.RED.clone();
@@ -752,17 +759,19 @@ AuroraScript has three host identities:
 
 This is distinct from script `native func` (a module ABI). Do not list a package type in `WithNativeTypes`.
 
-Declare a public sealed partial class derived from `ScriptObject`, including
-types that expose only static members. Omit the exported constructor for a
-static-only type.
+Choose a public, top-level, non-generic `partial class` in a namespace.
+A plain class can keep its business base class. Both plain classes and sealed
+`ScriptObject` hosts can serve as context state and opt into TDoc. A type with
+only static exports uses an ordinary class with no exported constructor.
 
 ```csharp
 using AuroraScript.Hosting;
 using AuroraScript.Runtime;
-using AuroraScript.Runtime.Types;
+
+namespace Game;
 
 [NativeType("Stats")]
-public sealed partial class StatsSupport : ScriptObject
+public sealed partial class StatsSupport
 {
     [Export("mean", MatchFailure.ReturnNaN)]
     public static double MeanCore(double a, double b) => (a + b) / 2D;
@@ -772,10 +781,9 @@ public sealed partial class StatsSupport : ScriptObject
 }
 ```
 
-`Register` is optional when the type is listed with `WithNativeTypes` or
-`AddNativeType`. Call it
-only to attach the Type to a nested object, or to register a type that is not
-in the engine catalog:
+The engine publishes selected types automatically. The generated `Register`
+method can also attach a Type to another script object. Selecting plain classes
+in the compiler options is required for instance access in that engine.
 
 ```csharp
 StatsSupport.Register(global);
@@ -828,19 +836,129 @@ Hosts describe exported members with `NativeType` and `Export`. The engine owns 
 
 ### Native instances
 
-The same `[NativeType]` supports fixed-shape native instances. A type with
-instance exports must derive `ScriptObject`. Generated code adds the native
-instance marker, so unannotated CLR members are not exposed through reflection.
-Native fields and exported getter/setter pairs stay on the instance and use generated
-property-access overrides. Ordinary exported instance methods instead live on a
-generated, frozen prototype owned by that NativeType.
+Use a plain class for host-owned entities. The generator exposes only `[Export]`
+members. The CLR reference keeps its identity in fields, arrays, closures and
+method results. See the `BattleExample.cs` and `tests/battle.as` example pair.
 
 ```csharp
 using AuroraScript.Hosting;
+
+namespace Game;
+
+public abstract class Entity
+{
+    public int Id { get; init; }
+}
+
+[NativeType("Actor")]
+public partial class Actor : Entity, IDynamicExtensible
+{
+    [Export("hp")] public int Hp = 100;
+    [Export("hit")] public virtual int Hit(int damage) => Hp -= damage;
+}
+
+[NativeType("Boss")]
+public sealed partial class Boss : Actor
+{
+    [Export("phase")] public int Phase = 1;
+    public override int Hit(int damage) => base.Hit(damage / 2);
+}
+```
+
+Select both classes before building the script. A host-created object needs
+no exported constructor. Only a concrete class with a public `[Export]`
+constructor supports script `new`.
+
+```as
+@module(BATTLE);
+
+export native func strike(Actor target) int32 {
+    if (target.combo == null) target.combo = 0;
+    target.combo += 1;
+    return target.hit(24);
+}
+
+export func pass(Actor target) { return target; }
+```
+
+```csharp
+var options = EngineOptions.Default.WithCompiler(c =>
+{
+    c.SourceResolver = ScriptSources.FileSystem(scriptDirectory);
+    c.AddNativeType<Actor>().AddNativeType<Boss>();
+});
+var engine = new AuroraEngine(options);
+await engine.BuildAsync("battle.as");
+using var domain = engine.CreateDomain();
+var boss = new Boss { Id = 42 };
+var target = engine.ToNativeDatum(boss);
+var first = domain.Execute("BATTLE", "strike", target);   // 88
+var second = domain.Execute("BATTLE", "strike", target);  // 76
+var returned = domain.Execute("BATTLE", "pass", target);
+if (!returned.TryGetNative<Actor>(out var actor) || !ReferenceEquals(actor, boss))
+    throw new InvalidOperationException("Expected the same entity.");
+engine.ClearDynamicMembers(boss); // removes combo, leaves Hp at 76
+```
+
+`Actor` accepts a `Boss` and dispatches virtual methods to its override.
+Register every annotated base and subclass that will enter the script.
+A subclass without its own annotation uses the nearest annotated contract.
+An annotated subclass missing from the receiving engine is rejected. Only
+instance exports are inherited. An override keeps the base export name and
+signature. Hiding an inherited export under the same script name is invalid.
+
+`ValueKind.NativeObject` holds a plain instance by reference. `typeof target`
+returns `"Boss"`. Equality and hash keys use reference identity. Script
+`Object` parameters accept the value. In C#, use the exported CLR type or
+`ScriptDatum`. The `ScriptDatum.Object` view returns null, `TryGetScriptObject`
+returns false and `ToObject` throws. A null CLR reference becomes script null.
+`TryGetNative<T>` returns false for null or an incompatible type.
+
+#### Dynamic properties on plain instances
+
+- `IDynamicExtensible` lets the script add properties directly on a selected
+  instance. It requires no dictionary or callback implementation. The first
+  capable class in the inheritance chain gets one private reference. The
+  first added key allocates its storage. A class without this capability
+  gets no extra instance field.
+- The Type itself stays fixed. A shared object returned by a static member
+  follows its own instance contract. A constructor export is independent of
+  this choice.
+- Dot access and calculated keys resolve actual instance exports first.
+  `target["phase"]` updates the field on `Boss`. A null getter, a read-only
+  member or an invalid assignment cannot create a shadow property. Integer
+  indexing honors `IAuroraNativeIndexer`. Unexported CLR members stay private.
+- Added names use ordinal comparison. A missing key reads as null. Assigning
+  null keeps the key. `delete target.combo` removes it. Deleting the final key
+  releases the storage. Reinserted keys go to the end. A fixed instance rejects
+  unknown writes. A misspelled dot member on a known sealed, fixed type is a
+  compile-time error.
+- `Object.keys`, `for in`, object spread and JSON visit enumerable exports
+  followed by added keys in insertion order. `Object.assign` writes one key
+  at a time. Successful writes survive a later error. Freezing, cloning a
+  host entity and using it as a prototype raise script errors. Only entities
+  implementing [INativeTypedDocument](#native-types-in-tdoc) participate in TDoc.
+- Domains that share an entity share its added properties. Serialize mutations
+  in host code. Retire old aliases before pool reuse, then call
+  `engine.ClearDynamicMembers(entity)`. Clearing does not revoke a retained
+  reference. A stored closure can keep its domain state alive. Use an
+  exported field for a value present on most instances in a hot loop.
+
+#### ScriptObject instances
+
+Choose a sealed `ScriptObject` subclass for prototype behavior or script freezing. Native fields and exported getter/setter pairs use
+generated property overrides. Ordinary exported methods live on a generated
+prototype. Additional properties use the existing script object storage.
+
+```csharp
+using System;
+using AuroraScript.Hosting;
 using AuroraScript.Runtime.Types;
 
-[NativeType("Vec2")]
-public sealed partial class Vec2 : ScriptObject
+namespace Game;
+
+[NativeType("Point")]
+public sealed partial class Point : ScriptObject
 {
     [Export("x")]
     public double X;
@@ -849,7 +967,7 @@ public sealed partial class Vec2 : ScriptObject
     public double Y;
 
     [Export]
-    public Vec2(double x, double y) : base(NativePrototype)
+    public Point(double x, double y) : base(NativePrototype)
     {
         X = x;
         Y = y;
@@ -860,39 +978,39 @@ public sealed partial class Vec2 : ScriptObject
 }
 ```
 
-When `Vec2` is selected with `WithNativeTypes` or `AddNativeType`, the engine already
-registers the constructor Type. Call `Vec2.Register` only for a nested object
+When `Point` is selected with `WithNativeTypes` or `AddNativeType`, the engine already
+registers the constructor Type. Call `Point.Register` only for a nested object
 or a type outside that catalog:
 
 ```csharp
-Vec2.Register(global);
+Point.Register(global);
 ```
 
 Script code can then construct and use instances:
 
 ```as
-var vec = new Vec2(3, 4);
-return vec.length();
+var point = new Point(3, 4);
+return point.length();
 ```
 
-Host code can also `new Vec2(3, 4)` and pass the instance as `ScriptDatum.FromObject(vec)`.
+Host code can also `new Point(3, 4)` and pass the instance as `ScriptDatum.FromObject(point)`.
 
-If a NativeType has at least one ordinary instance method, every user-written
+If a `ScriptObject` host exports an ordinary instance method, every user-written
 constructor must explicitly call `base(NativePrototype)`, as in the example. The
-generator does this automatically for constructors that it creates. If a NativeType
+generator does this automatically for constructors that it creates. If the host
 has only native fields, getter/setter exports, or static exports, no per-type prototype
 is generated and `base(NativePrototype)` must not be used; the normal `ScriptObject`
 constructor remains valid.
 
-For application NativeTypes, `RegisterNativeMembers` populates the shared prototype. Exported methods are
+For `ScriptObject` hosts, `RegisterNativeMembers` populates the shared prototype. Exported methods are
 non-writable and non-enumerable by default. A script can add a new property
-such as `vec.label`. Assigning to `vec.length`, including through an alias,
+such as `point.label`. Assigning to `point.length`, including through an alias,
 an index or `Object.assign`, fails. An explicit `[Export("name", Writable = true)]`
 keeps that method dynamically replaceable and excludes it from direct calls.
 Fixed built-in methods such as `Array.push` follow the same rule. Writes to
 read-only fields and getter-only properties raise a script error.
 
-Use `new Vec2(3, 4)` to invoke an exported constructor. A type annotation or
+Use `new Point(3, 4)` to invoke an exported constructor. A type annotation or
 an `as` assertion checks an existing value. Neither turns `{ x: 3, y: 4 }`
 into a CLR instance. TDoc deserialization has a separate opt-in contract.
 
@@ -949,31 +1067,33 @@ an argument array.
 
 ### Native types in TDoc
 
-Implement `INativeTypedDocument` on a native instance class so script `tdoc Type { ... }` / `tdoc Type [ ... ]` / `tdoc Type "a,b"` literals and host `TDoc.parse` / `TDoc.stringify` construct that NativeType directly. The engine indexes selected NativeType classes that implement the interface and derive `ScriptObject`. There is no CLR wrapper and no property-slot reflection on this path.
+Implement `INativeTypedDocument` on a concrete `[NativeType]` class and register it with the compiler. Script literals, `TDoc.parse`, `TDoc.stringify` and `TypedDocumentSerializer` use the same contract. Plain classes keep their CLR base class. Pass the instance to the serializer with `engine.ToNativeDatum(instance)` and recover a plain result with `datum.TryGetNative<T>(out var value)`. A `ScriptObject` host keeps its script representation.
 
 `WriteTypedDocument` chooses the canonical stored shape. The first `WriteMember` call emits an object body (`Vec2 {x 3,y 4}`); the first `WriteElement` call emits an array body (`Vec2 [3,4]`); the first `WriteValue` call emits a scalar body (`User "a,b,c"`, `State 10000000000`, `Flag false`). Do not mix those calls on one write. `WriteValue` accepts only null, boolean, number, or string. `ReadTypedDocument` handles all three shapes through one input: inspect `IsMember` / `IsElement` / `IsValue`, then get `MemberName`, `ElementIndex`, and `Value`. Array form is the compact layout for vectors; scalar form is the compact layout for ids, flags, and packed strings.
 
-Dynamic ScriptObject properties are not included by default: each NativeType
-decides whether they belong to its persistent contract. An object-body type can
+For extra properties, implement `IDynamicExtensible` on a plain host or use
+a `ScriptObject` host. Each type chooses which names to persist. An object-body type can
 opt in by calling `output.WriteDynamicMembers(this)` after its native
 `WriteMember` calls, then route accepted extra input through
 `input.DefineDynamicMember(this)`. These helpers preserve enumerable readonly
-metadata. They cannot be mixed with array or scalar bodies.
+metadata. A readonly extra property rejects assignment and deletion. An extra
+name cannot replace an exported member. Array and scalar bodies have no named properties.
 
 `JSON.stringify` follows runtime property enumeration instead of the TDoc
 contract. It includes exported enumerable native fields and enumerable dynamic
 properties automatically; native methods remain excluded.
 
-Construction is automatic. If the type has no user constructor, the NativeType generator already emits a parameterless constructor. If the type has a script constructor such as `Vec2(double x, double y)`, the generator emits `CreateTypedDocument()` so TDoc does not call that constructor with dummy arguments. Write a factory yourself only when construction needs extra setup. Member, element, and scalar assignment receive `ScriptDatum` (numbers and booleans do not allocate). Serialization writes through `TypedDocumentOutput`, a ref struct that must not be stored.
+TDoc uses a parameterless constructor or a public static `CreateTypedDocument()` factory. The generator supplies a factory when a class has only parameterized constructors. Supply your own when a business base class needs arguments or construction requires extra setup. Return a new instance of the registered class. The script constructor can stay unexported. The engine binds the factory once. Member, element and scalar input use `ScriptDatum`. The output is a ref struct that must not be stored.
 
 ```csharp
 using AuroraScript.Hosting;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Serialization;
-using AuroraScript.Runtime.Types;
+
+namespace Game;
 
 [NativeType("Vec2")]
-public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
+public sealed partial class Vec2 : INativeTypedDocument, IDynamicExtensible
 {
     [Export("x")] public double X;
     [Export("y")] public double Y;
@@ -987,8 +1107,9 @@ public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
 
     public void WriteTypedDocument(ref TypedDocumentOutput output)
     {
-        output.WriteElement(X);
-        output.WriteElement(Y);
+        output.WriteMember("x", X);
+        output.WriteMember("y", Y);
+        output.WriteDynamicMembers(this);
     }
 
     public void ReadTypedDocument(ref TypedDocumentInput input)
@@ -1000,21 +1121,20 @@ public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
                 case 0: X = ReadNumber(ref input); return;
                 case 1: Y = ReadNumber(ref input); return;
                 default:
-                    throw input.Error("Vec2 array form requires exactly two numbers.");
+                    throw input.Error("Vec2 accepts at most two coordinates.");
             }
         }
 
-        if (input.IsReadOnly)
-        {
-            throw input.Error("readonly is not supported by Vec2 TDoc members.");
-        }
+        if (input.IsReadOnly && input.MemberName is "x" or "y")
+            throw input.Error("Coordinates must be writable.");
 
         switch (input.MemberName)
         {
             case "x": X = ReadNumber(ref input); return;
             case "y": Y = ReadNumber(ref input); return;
             default:
-                throw input.Error($"Unknown field '{input.MemberName}' for native type 'Vec2'.");
+                input.DefineDynamicMember(this);
+                return;
         }
     }
 
@@ -1032,16 +1152,15 @@ public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
 ```
 
 ```as
-var named = tdoc Vec2 { x 3, y 4 };
+var named = tdoc Vec2 { x 3, y 4, readonly label "offset" };
 var packed = tdoc Vec2 [3, 4];
-var off = tdoc Flag false;
-var user = tdoc User "xxx,xx,xxx,xx";
-return packed.length();
+var restored = TDoc.parse(TDoc.stringify(named));
+return [restored.label, packed.x, packed.y];
 ```
 
 The TDoc type-name prefix comes from `[NativeType]` through the engine catalog, so the implementation never declares its own script name. A NativeType that does not implement `INativeTypedDocument` is omitted from TDoc output (serialized as `null`) and is not a valid TDoc type name.
 
-When flow analysis proves a local always holds one native object type, the compiler stores that local as the CLR type (`Vec2`) instead of `ScriptDatum`. Proven `new`, field reads/writes, `++`/`--`, compound assignments such as `+=`, and method calls bind to CLR constructors, fields, and methods (`newobj` / `ldfld` / `stfld` / `callvirt`) without boxing through `ScriptDatum`. Locals captured by closures, values reassigned to an unproven type, and receivers the compiler cannot prove (for example a function parameter) stay on the dynamic property protocol.
+When flow analysis proves a local always holds one native object type, the compiler stores that local as the CLR type (`Vec2`) instead of `ScriptDatum`. Proven `new`, field reads/writes, `++`/`--`, compound assignments such as `+=`, and method calls bind to CLR constructors, fields, and methods (`newobj` / `ldfld` / `stfld` / `callvirt`) without boxing through `ScriptDatum`. Typed parameters can also retain the native CLR reference. Unknown receivers use the dynamic property protocol.
 
 Static `[Export]` methods and [exported constants](#exported-constants)
 live on the generated Type (`Vec2.Type`), like JavaScript class statics.
@@ -1058,7 +1177,7 @@ Rules:
 - Exported static methods remain methods of the instance CLR class and may
   access its private fields. Only members called directly from generated script
   IL must themselves be public.
-- Do not store native fields in HiddenClass slots. Extra script properties still use the normal object path.
+- Exported fields use CLR storage. Extra script properties require `IDynamicExtensible` on a plain class or the regular `ScriptObject` storage.
 
 
 ### Core signatures
@@ -1079,6 +1198,7 @@ Supported Core parameter and return types:
   kinds; a declared `Number` parameter rejects an `int64` argument.
 - `void` returns: a CLR `void` method is a procedure. Direct native calls used as statements do not materialize a result. Dynamic, exported, or otherwise value-producing calls observe script `null`, matching script `native func work(...) void`.
 - `ScriptDatum`
+- selected plain `[NativeType]` classes, including abstract base contracts
 - any `ScriptObject` subclass (`ScriptArray`, packed arrays, `Path`, `Proxy`, `Regex`, `Date`, `HashMap`, `Error`, `ClosureFunction`, wrappers)
 
 Optional implicit prefixes, in this order only:
@@ -1131,9 +1251,11 @@ signature use the adapter.
 
 ### Type and generator rules
 
-- The class must be a public sealed, non-abstract, non-generic, top-level `partial` `ScriptObject` in a namespace. Persistence and OnlyRun emit direct calls into a generated assembly, so internal NativeTypes are not supported.
-- `WithNativeTypes`, `AddNativeType<T>()`, and `NativePackageDefinition` reject types that are not generated in that shape, package types listed as NativeTypes, value receivers, engine infrastructure types, and types missing `Register` / `RegisterPackage`.
-- Implementing `INativeTypedDocument` does not require a factory. The generator emits construction for TDoc. Write `CreateTypedDocument()` only when the empty instance needs extra setup.
+- Application types must be public, top-level, non-generic `partial` classes in a namespace. Plain classes may be abstract. `ScriptObject` hosts and packages must be sealed. C# static classes are unsupported.
+- `AddNativeType<T>()` accepts class type arguments. The options snapshot checks each type’s own annotation, generated registration method, script name and required bases. Engine construction checks the generated metadata. Package types, value receivers and engine infrastructure have separate registration rules.
+- Plain instance exports must be public. Plain classes use fixed method and static bindings. Plain setters apply exact field checks. Keep replaceable methods and `ScriptObject` adapters on `ScriptObject` hosts.
+- `AURORAEXP004` warns about redundant `IDynamicExtensible` on a `ScriptObject` host. A package cannot opt in.
+- Concrete NativeTypes can implement `INativeTypedDocument`. A TDoc factory is independent of the script-visible constructor.
 - Invalid globals are `AURORAEXP001`; unsupported members/signatures are `AURORAEXP002`; duplicate script names are `AURORAEXP003`.
 - Unsupported: `async`, `Span`/`ref`/`out`/`in`, generic methods, nested types, records, empty export names, `params` with `[AuroraParam]`, `ctx`/`thisObject` after script parameters.
 

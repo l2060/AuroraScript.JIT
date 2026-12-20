@@ -43,7 +43,7 @@ Version target: AuroraScript.JIT 5.0.0
 - Block: `{ statement* }`
 - Function body: `func name(args) { ... }`
 - Callable type: `type Name();` (weak) or `type Name(Type arg) ReturnType;` (strong). A parameter list distinguishes it from a structural `type Name { ... }`; only `func` defines a body.
-- Execution context: `context name;` or `context name as NativeType;` at module scope. Each name aliases `ScriptContext.UserState`. Typed names require a `[NativeType]` selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Do not generate `$state`.
+- Execution context: `context name;` or `context name as NativeType;` at module scope. Each name aliases `ScriptContext.UserState`. Typed names require a host `[NativeType]` selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Do not generate `$state`.
 - External declaration in an `@global()` file: `declare func name(args);`, `declare var name;`, `declare const name;`, `declare type Name { ... }`
 - Dynamic binding: `var name;`, `var name = expr;`, `const name = expr;`
 - Typed module or local binding: `var Number rate = 1.5;`, `const Array cases = [];`, `export const int32 limit = 10;`
@@ -244,7 +244,7 @@ Assignments are right-associative.
 - `"type"` for infrastructure NativeTypes (`Math`, `JSON`, `XML`, `XmlDocument`, `XmlElement`, `TDoc`, `console`, `Conv8`, `HotPatch`) and host types registered with `WithNativeTypes` / `AddNativeType`
 - constructor names for native objects stored as `ValueKind.Object`: `"Int8Array"`, `"UInt8Array"`, `"Int16Array"`, `"UInt16Array"`, `"Int32Array"`, `"UInt32Array"`, `"Int64Array"`, `"UInt64Array"`, `"Float32Array"`, `"Float64Array"`, `"BooleanArray"`, `"StringBuffer"`, `"HashMap"`, `"Path"`
 - Do not assume JavaScript `typeof new Int8Array() === "object"`. Use `typeof bytes == "Int8Array"` or `check Int8Array bytes`.
-- Do not add a new `ValueKind` member for a native type; identity lives on the object (`TypeOfValue`).
+- Plain host classes share `ValueKind.NativeObject`. `typeof` returns the nearest `[NativeType]` name. They expose only exported members and optional instance properties enabled by `IDynamicExtensible`.
 
 ## Template Strings
 
@@ -275,7 +275,7 @@ Common APIs:
 - `JSON.parse(text)`, `JSON.stringify(value, indented = false)`
 - `JSON.stringify` enumerates NativeType instances normally: exported enumerable Native fields and enumerable dynamic properties are included; Native methods are not.
 - `TDoc.parse(text)`, `TDoc.stringify(value, indented = false, emitTypes = false)`；`emitTypes = true` 强制输出所有可用类型名
-- Native TDoc literals use `tdoc [TypeName] value`, for example `const value = tdoc Object { readonly String id $(user.id), enabled true, };`. Script NativeTypes that implement `INativeTypedDocument` can be named directly (`tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, `tdoc Flag false`, `tdoc User "a,b"`). `WriteTypedDocument` chooses the canonical object, array, or scalar body. Only value positions may use `$(expression)`; property names and type names are static. Standalone `.tdoc` documents omit the `tdoc` prefix and do not allow interpolation.
+- Native TDoc literals use `tdoc [TypeName] value`, for example `const value = tdoc Object { readonly String id $(user.id), enabled true, };`. Concrete registered NativeTypes that implement `INativeTypedDocument` can be named directly (`tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, `tdoc Flag false`, `tdoc User "a,b"`). `WriteTypedDocument` chooses the canonical object, array, or scalar body. Only value positions may use `$(expression)`; property names and type names are static. Standalone `.tdoc` documents omit the `tdoc` prefix and do not allow interpolation.
 - `Math.PI`, `Math.E`, `Math.Tau`, `Math.abs`, `Math.max`, `Math.min`, `Math.random`, `Math.log`, `Math.pow`, `Math.exp`, `Math.cos`, `Math.sin`, `Math.tan`, `Math.acos`, `Math.asin`, `Math.atan`, `Math.floor`, `Math.round`
 - `Env.ticks()` returns monotonic 100-nanosecond ticks as `int64`; `Env.elapsedMs()` returns elapsed milliseconds as `Number`.
 - `Conv8` on `UInt8Array` only: `BYTES1`/`BYTES2`/`BYTES4`/`BYTES8`; `get`/`set` for bool, int8–64, uint8–64, float32/64 (`littleEndian` default `true`); `getString(buffer, offset, byteLength)` / `setString(buffer, offset, value)` as UTF-8. `Conv8.getInt64`/`getUInt64` still round-trip through `Number`; prefer `Int64Array`/`UInt64Array` or `int64`/`uint64` locals for exact 64-bit values.

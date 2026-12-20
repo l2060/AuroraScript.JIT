@@ -57,6 +57,14 @@ namespace AuroraScript.Hosting.Generators
             DiagnosticSeverity.Error,
             isEnabledByDefault: true);
 
+        private static readonly DiagnosticDescriptor RedundantExtension = new(
+            "AURORAEXP004",
+            "Redundant dynamic extension",
+            "ScriptObject already owns dynamic properties. IDynamicExtensible has no effect.",
+            "AuroraScript.Hosting",
+            DiagnosticSeverity.Warning,
+            isEnabledByDefault: true);
+
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
             var nativeTypes = context.SyntaxProvider.ForAttributeWithMetadataName(
@@ -79,7 +87,8 @@ namespace AuroraScript.Hosting.Generators
             IMethodSymbol methodSymbol,
             AttributeData exportAttribute,
             string adapterPrefix = "",
-            ITypeSymbol? receiverType = null)
+            ITypeSymbol? receiverType = null,
+            bool exactSetter = false)
         {
             if (methodSymbol.TypeParameters.Length != 0 ||
                 methodSymbol.ReturnsByRef ||
@@ -162,7 +171,7 @@ namespace AuroraScript.Hosting.Generators
                     return null;
                 }
 
-                var coercion = ParseCoercion(parameter);
+                var coercion = exactSetter ? HostParamCoercion.Exact : ParseCoercion(parameter);
                 var parameterAttribute = parameter.GetAttributes()
                     .FirstOrDefault(data =>
                         data.AttributeClass?.ToDisplayString() == ParamAttribute);
@@ -247,6 +256,7 @@ namespace AuroraScript.Hosting.Generators
                 SpecialType.System_UInt64 => "ScriptDatum.FromUInt64",
                 SpecialType.System_Boolean => "ScriptDatum.FromBoolean",
                 SpecialType.System_String => "TypeCheckOps.FromNullableString",
+                _ when IsPlainNative(fieldSymbol.Type) => "TypeCheckOps.FromNativeExport",
                 _ when IsNativeReference(fieldSymbol.Type) => "ScriptDatum.FromObject",
                 _ => null
             };
@@ -328,6 +338,7 @@ namespace AuroraScript.Hosting.Generators
                         AppendStringCoercion(builder, export, parameter);
                         break;
                     case ParameterKind.Object:
+                    case ParameterKind.NativeObject:
                         AppendObjectCoercion(builder, export, parameter);
                         break;
                     case ParameterKind.Datum:
@@ -380,6 +391,10 @@ namespace AuroraScript.Hosting.Generators
                     builder.AppendLine("                {");
                     builder.AppendLine("                    " + parameter.VariableName + " = " + parameter.VariableName + "Specified;");
                     builder.AppendLine("                }");
+                    break;
+                case ParameterKind.NativeObject:
+                    builder.AppendLine("                " + parameter.VariableName + " = TypeCheckOps.GetNativeReference<" +
+                        parameter.ClrTypeDisplayName + ">(args[" + parameter.Index + "], ctx);");
                     break;
                 case ParameterKind.Object when parameter.NativeReference:
                     builder.AppendLine("                " + parameter.VariableName + " = TypeCheckOps.GetNullableNativeObject<" +
@@ -548,14 +563,16 @@ namespace AuroraScript.Hosting.Generators
             ExportModel export,
             ParameterModel parameter)
         {
-            if (parameter.NativeReference)
+            if (parameter.NativeReference || parameter.Kind == ParameterKind.NativeObject)
             {
                 builder.AppendLine("            if ((uint)" + parameter.Index + " >= (uint)args.Length)");
                 builder.AppendLine("            {");
                 AppendFailureReturn(builder, export, indent: "                ");
                 builder.AppendLine("            }");
-                builder.AppendLine("            var " + parameter.VariableName + " = TypeCheckOps.GetNullableNativeObject<" +
-                    parameter.ClrTypeDisplayName + ">(args[" + parameter.Index + "]);");
+                var plain = parameter.Kind == ParameterKind.NativeObject;
+                builder.AppendLine("            var " + parameter.VariableName + " = TypeCheckOps." +
+                    (plain ? "GetNativeReference<" : "GetNullableNativeObject<") +
+                    parameter.ClrTypeDisplayName + ">(args[" + parameter.Index + "]" + (plain ? ", ctx" : "") + ");");
                 return;
             }
             builder.AppendLine(
@@ -667,6 +684,9 @@ namespace AuroraScript.Hosting.Generators
                 case ReturnKind.Object:
                     builder.AppendLine("            ScriptDatum.WriteObject(ref result, coreResult);");
                     break;
+                case ReturnKind.NativeObject:
+                    builder.AppendLine("            result = TypeCheckOps.FromNativeExport(coreResult, ctx);");
+                    break;
                 case ReturnKind.Datum:
                     builder.AppendLine("            result = coreResult;");
                     break;
@@ -760,6 +780,7 @@ namespace AuroraScript.Hosting.Generators
             {
                 return ParameterKind.Object;
             }
+            if (IsPlainNative(typeSymbol)) return ParameterKind.NativeObject;
 
             if (typeSymbol.ToDisplayString() == "AuroraScript.Runtime.ScriptDatum")
             {
@@ -801,6 +822,7 @@ namespace AuroraScript.Hosting.Generators
             {
                 return ReturnKind.Object;
             }
+            if (IsPlainNative(typeSymbol)) return ReturnKind.NativeObject;
 
             if (typeSymbol.ToDisplayString() == "AuroraScript.Runtime.ScriptDatum")
             {
@@ -827,6 +849,11 @@ namespace AuroraScript.Hosting.Generators
         }
 
         private static bool IsNativeReference(ITypeSymbol type) => IsScriptObjectType(type) &&
+            type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == NativeTypeAttribute);
+
+        // The marker is generated in this same compilation and cannot be queried yet.
+        private static bool IsPlainNative(ITypeSymbol type) =>
+            type.TypeKind == TypeKind.Class && !IsScriptObjectType(type) &&
             type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == NativeTypeAttribute);
 
         private static bool IsScriptObjectType(ITypeSymbol typeSymbol)
@@ -1188,6 +1215,7 @@ namespace AuroraScript.Hosting.Generators
             Boolean,
             String,
             Object,
+            NativeObject,
             Datum
         }
 
@@ -1207,6 +1235,7 @@ namespace AuroraScript.Hosting.Generators
             Boolean,
             String,
             Object,
+            NativeObject,
             Datum
         }
     }

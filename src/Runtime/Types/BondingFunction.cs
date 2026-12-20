@@ -50,7 +50,7 @@ namespace AuroraScript.Runtime.Types
             var target = Target;
             ScriptDatum result = default;
             DatumMethod.Invoke(ctx, target, args, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx)
@@ -58,7 +58,7 @@ namespace AuroraScript.Runtime.Types
             var target = Target;
             ScriptDatum result = default;
             DatumMethod.Invoke(ctx, target, Span<ScriptDatum>.Empty, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1)
@@ -68,7 +68,7 @@ namespace AuroraScript.Runtime.Types
             DatumBuffer1 buf = default;
             buf[0] = arg1;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2)
@@ -79,7 +79,7 @@ namespace AuroraScript.Runtime.Types
             buf[0] = arg1;
             buf[1] = arg2;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3)
@@ -91,7 +91,7 @@ namespace AuroraScript.Runtime.Types
             buf[1] = arg2;
             buf[2] = arg3;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4)
@@ -104,7 +104,7 @@ namespace AuroraScript.Runtime.Types
             buf[2] = arg3;
             buf[3] = arg4;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5)
@@ -118,7 +118,7 @@ namespace AuroraScript.Runtime.Types
             buf[3] = arg4;
             buf[4] = arg5;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5, ScriptDatum arg6)
@@ -133,7 +133,7 @@ namespace AuroraScript.Runtime.Types
             buf[4] = arg5;
             buf[5] = arg6;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5, ScriptDatum arg6, ScriptDatum arg7)
@@ -149,7 +149,7 @@ namespace AuroraScript.Runtime.Types
             buf[5] = arg6;
             buf[6] = arg7;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
         internal override ScriptDatum Invoke(ScriptContext ctx, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5, ScriptDatum arg6, ScriptDatum arg7, ScriptDatum arg8)
@@ -166,7 +166,7 @@ namespace AuroraScript.Runtime.Types
             buf[6] = arg7;
             buf[7] = arg8;
             DatumMethod.Invoke(ctx, target, buf, ref result);
-            return result;
+            return TypeCheckOps.CheckVisible(result, ctx);
         }
 
 

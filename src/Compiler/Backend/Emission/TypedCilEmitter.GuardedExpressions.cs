@@ -25,8 +25,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (saved.Kind == StackValueKind.Datum && preferred != StackValueKind.Datum)
             {
                 var type = _code.GetExpressionType(expression);
-                if (preferred == StackValueKind.Object && _code.GetNativeObjectType(expression) is { } native)
+                if (preferred is StackValueKind.Object or StackValueKind.NativeObject &&
+                    _code.GetNativeObjectType(expression) is { } native)
                 {
+                    if (native.Plain != null)
+                    {
+                        _il.Emit(OpCodes.Ldloc, saved.Local);
+                        EmitArgumentCheck(_il, _session.GetNativeExtractor(native.ClrType));
+                        kind = StackValueKind.NativeObject;
+                        return true;
+                    }
                     _il.Emit(OpCodes.Ldloca, saved.Local);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumReference);
                     _il.Emit(OpCodes.Castclass, native.ClrType);

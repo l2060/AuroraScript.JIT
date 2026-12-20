@@ -89,7 +89,8 @@ namespace AuroraScript.Compiler.Backend.Code
                 type == typeof(bool) ? AuroraExportValueKind.Boolean :
                 type == typeof(string) ? AuroraExportValueKind.String :
                 type == typeof(ScriptDatum) ? AuroraExportValueKind.Datum :
-                typeof(ScriptObject).IsAssignableFrom(type) ? AuroraExportValueKind.Object : (AuroraExportValueKind)255;
+                typeof(ScriptObject).IsAssignableFrom(type) ? AuroraExportValueKind.Object :
+                typeof(IAuroraNativeInstance).IsAssignableFrom(type) ? AuroraExportValueKind.NativeObject : (AuroraExportValueKind)255;
             return kind != (AuroraExportValueKind)255;
         }
 

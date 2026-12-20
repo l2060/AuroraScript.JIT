@@ -10,7 +10,7 @@ namespace Examples
 {
     [ScriptDoc("Straight-alpha RGBA channels in [0, 255]. Packed values use 0xRRGGBBAA.")]
     [NativeType("Color")]
-    public sealed partial class ColorSupport : ScriptObject, INativeTypedDocument, ISpanFormattable
+    public sealed partial class ColorSupport : INativeTypedDocument, ISpanFormattable
     {
         [Export("RED_RGBA")] public const uint RedRgba = 0xFF0000FF;
         [Export("GREEN_RGBA")] public const uint GreenRgba = 0x00FF00FF;
@@ -36,18 +36,30 @@ namespace Examples
         private static ColorSupport Shared(uint rgba)
         {
             var color = FromRgba(rgba);
-            color.Frozen();
+            color._shared = true;
             return color;
         }
 
-        [Export("r")] public byte R;
-        [Export("g")] public byte G;
-        [Export("b")] public byte B;
-        [Export("a")] public byte A = byte.MaxValue;
+        // Constants share one instance. Both typed and dynamic writes use these setters.
+        private bool _shared;
+        public byte R { [Export("r", IsGetter = true, Enumerable = true)] get; private set; }
+        public byte G { [Export("g", IsGetter = true, Enumerable = true)] get; private set; }
+        public byte B { [Export("b", IsGetter = true, Enumerable = true)] get; private set; }
+        public byte A { [Export("a", IsGetter = true, Enumerable = true)] get; private set; } = byte.MaxValue;
+
+        [Export("r", IsSetter = true, Enumerable = true)] public void SetR(byte value) { EnsureMutable(); R = value; }
+        [Export("g", IsSetter = true, Enumerable = true)] public void SetG(byte value) { EnsureMutable(); G = value; }
+        [Export("b", IsSetter = true, Enumerable = true)] public void SetB(byte value) { EnsureMutable(); B = value; }
+        [Export("a", IsSetter = true, Enumerable = true)] public void SetA(byte value) { EnsureMutable(); A = value; }
+
+        private void EnsureMutable()
+        {
+            if (_shared) throw new AuroraRuntimeException("Shared colors are read-only. Clone the color before editing it.");
+        }
 
         [ScriptDoc("Creates a color from red, green, blue and optional alpha channels.")]
         [Export]
-        public ColorSupport(byte r, byte g, byte b, byte a = byte.MaxValue) : base(NativePrototype)
+        public ColorSupport(byte r, byte g, byte b, byte a = byte.MaxValue)
         {
             R = r;
             G = g;
@@ -132,7 +144,9 @@ namespace Examples
             var value = input.Value;
             if (!input.IsValue || value.Kind != ValueKind.Number || !TypeCheckOps.IsUInt32(value.Number))
                 throw input.Error("Color requires a uint32 scalar in 0xRRGGBBAA format.");
-            Unpack((uint)value.Number, out R, out G, out B, out A);
+            EnsureMutable();
+            Unpack((uint)value.Number, out var r, out var g, out var b, out var a);
+            (R, G, B, A) = (r, g, b, a);
         }
 
         private static void Unpack(uint value, out byte r, out byte g, out byte b, out byte a)
@@ -149,7 +163,7 @@ namespace Examples
 
     [ScriptDoc("Two-dimensional vector.")]
     [NativeType("Vec2")]
-    public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
+    public sealed partial class Vec2 : INativeTypedDocument, IDynamicExtensible
     {
         [ScriptDoc("Horizontal coordinate.")]
         [Export("x")] public double X;
@@ -160,7 +174,7 @@ namespace Examples
 
         [ScriptDoc("Creates a vector from two coordinates.")]
         [Export]
-        public Vec2(double x, double y) : base(NativePrototype)
+        public Vec2(double x, double y)
         {
             X = x;
             Y = y;
@@ -177,8 +191,16 @@ namespace Examples
         {
             if (input.IsElement)
             {
-                throw input.Error("Not a valid format for Vec2 type documentation value.");
+                switch (input.ElementIndex)
+                {
+                    case 0: X = ReadFiniteNumber(ref input); return;
+                    case 1: Y = ReadFiniteNumber(ref input); return;
+                    default: throw input.Error("Vec2 accepts at most two coordinates.");
+                }
             }
+
+            if (input.IsReadOnly && input.MemberName is "x" or "y")
+                throw input.Error("Coordinates must be writable.");
 
             switch (input.MemberName)
             {
@@ -222,7 +244,7 @@ namespace Examples
     /// Experimental script global used to validate <see cref="ExportAttribute"/> source generation.
     /// </summary>
     [NativeType("Stats")]
-    public sealed partial class StatsSupport : ScriptObject
+    public sealed partial class StatsSupport
     {
 
         /// <summary>Circle constant pi.</summary>

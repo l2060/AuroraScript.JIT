@@ -37,14 +37,14 @@ namespace AuroraScript.Compiler.Backend
         private static readonly HostExportCatalog Builtins = new();
         private static readonly ConditionalWeakTable<EngineOptions, Lazy<HostExportCatalog>> Catalogs = new();
 
-        internal static HostExportCatalog ForCompilation(EngineOptions options)
-        {
-            var metadata = options.Compiler.NativeTypes.Count == 0 && options.Packages.Count == 0
+        internal static HostExportCatalog Metadata(EngineOptions options) =>
+            options.Compiler.NativeTypes.Count == 0 && options.Packages.Count == 0
                 ? Builtins
                 : Catalogs.GetValue(options, static key => new Lazy<HostExportCatalog>(
                     () => new HostExportCatalog(key.Compiler.NativeTypes, key.Packages))).Value;
-            return new HostExportCatalog(metadata, options.Runtime);
-        }
+
+        internal static HostExportCatalog ForCompilation(EngineOptions options) =>
+            new HostExportCatalog(Metadata(options), options.Runtime);
 
         private HostExportCatalog()
         {
@@ -114,8 +114,16 @@ namespace AuroraScript.Compiler.Backend
             _nativeObjects = new(Builtins._nativeObjects, StringComparer.Ordinal);
             _nativeObjectsByClrType = new(Builtins._nativeObjectsByClrType);
             foreach (var entry in assemblies) AddAssembly(entry.Key, entry.Value);
+            foreach (var type in nativeTypes)
+            {
+                if (!TryGetNativeObject(type, out var descriptor) ||
+                    descriptor.TypeName != type.GetCustomAttribute<NativeTypeAttribute>(false)?.TypeName)
+                    throw new InvalidOperationException($"Missing generated NativeType metadata for '{type.FullName}'.");
+                descriptor.CompleteInheritance(this);
+            }
             foreach (var field in _constants.Values)
-                if (typeof(ScriptObject).IsAssignableFrom(field.FieldType) && !TryGetNativeObject(field.FieldType, out _))
+                if ((typeof(ScriptObject).IsAssignableFrom(field.FieldType) || typeof(IAuroraNativeInstance).IsAssignableFrom(field.FieldType)) &&
+                    !TryGetNativeObject(field.FieldType, out _))
                     throw new InvalidOperationException($"Register NativeType '{field.FieldType.Name}' for '{field.DeclaringType.Name}.{field.Name}'.");
         }
 
@@ -408,9 +416,13 @@ namespace AuroraScript.Compiler.Backend
             AuroraExportValueKind kind,
             Type type)
         {
-            return kind == AuroraExportValueKind.Object
-                ? typeof(ScriptObject).IsAssignableFrom(type)
-                : type == GetClrType(kind);
+            return kind switch
+            {
+                AuroraExportValueKind.Object => typeof(ScriptObject).IsAssignableFrom(type),
+                AuroraExportValueKind.NativeObject => !typeof(ScriptObject).IsAssignableFrom(type) &&
+                    typeof(IAuroraNativeInstance).IsAssignableFrom(type),
+                _ => type == GetClrType(kind)
+            };
         }
 
         private static Type GetClrType(AuroraExportValueKind kind)

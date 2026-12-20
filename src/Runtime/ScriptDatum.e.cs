@@ -1,5 +1,6 @@
 ﻿using AuroraScript.Runtime.Interop;
 using AuroraScript.Runtime.Types;
+using AuroraScript.Hosting;
 using System;
 using System.Runtime.CompilerServices;
 
@@ -488,7 +489,13 @@ namespace AuroraScript.Runtime
         /// Boxes the script datum into a <see cref="ScriptObject"/> wrapper if necessary.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptObject ToObject(ScriptDatum d)
+        public static ScriptObject ToObject(ScriptDatum d) =>
+            d.reference as ScriptObject ?? BoxPrimitive(d);
+
+        // Property and call sites normally already hold a ScriptObject. Keep scalar
+        // boxing and conversion errors out of the inlined receiver path.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ScriptObject BoxPrimitive(ScriptDatum d)
         {
             switch (d.Kind)
             {
@@ -504,6 +511,8 @@ namespace AuroraScript.Runtime
                     return new UInt64Value(d.UInt64);
                 case ValueKind.String:
                     return d.String;
+                case ValueKind.NativeObject:
+                    throw new AuroraRuntimeException($"NativeType '{GetTypeName(d)}' cannot be converted to ScriptObject.");
                 default:
                     return d.Object;
             }
@@ -529,6 +538,8 @@ namespace AuroraScript.Runtime
                     return d.UInt64 != 0;
                 case ValueKind.String:
                     return !string.IsNullOrEmpty(d.StringText);
+                case ValueKind.NativeObject:
+                    return true;
                 default:
                     return d.Object != ScriptObject.Null;
             }
@@ -555,10 +566,11 @@ namespace AuroraScript.Runtime
         /// identity comes from <see cref="ScriptObject.TypeOfValue"/>.
         /// </summary>
         public static ScriptDatum TypeOf(ScriptDatum d) =>
-            d.Reference is ScriptObject obj ? obj.TypeOfValue : PrimitiveTypeName(d.Kind);
+            d.Reference is ScriptObject obj ? obj.TypeOfValue :
+            d.Kind == ValueKind.NativeObject ? FromString(NativeExportType.GetDeclaration(d.Reference.GetType()).Name) :
+            PrimitiveTypeName(d.Kind);
 
-        internal static string TypeOfString(ScriptDatum value) =>
-            value.Reference is ScriptObject obj ? obj.TypeOfValue.StringText : PrimitiveTypeName(value.Kind).StringText;
+        internal static string TypeOfString(ScriptDatum value) => TypeOf(value).StringText;
 
         private static ref readonly ScriptDatum PrimitiveTypeName(ValueKind kind)
         {
@@ -592,6 +604,8 @@ namespace AuroraScript.Runtime
                     return d.UInt64.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 case ValueKind.String:
                     return d.StringText;
+                case ValueKind.NativeObject:
+                    return GetTypeName(d);
                 default:
                     return d.Object.ToString();
             }

@@ -56,7 +56,44 @@ namespace AuroraScript
         /// Configuration options for the engine. These cannot be changed after initialization.
         /// </summary>
         internal readonly EngineOptions Options;
+        private readonly HostExportCatalog _nativeExports;
+        private volatile NativeMembers _lastNativeMembers;
         private EngineOptions _blockOptions;
+
+        // Cache one immutable descriptor per engine, never a receiver. Compare exact CLR
+        // types so a new annotated subclass cannot reuse its parent's registration.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal NativeMembers GetNativeMembers(object instance)
+        {
+            var cached = _lastNativeMembers;
+            if (cached != null && cached.ClrType == instance.GetType()) return cached;
+            return _lastNativeMembers = _nativeExports.RequirePlain(instance);
+        }
+
+        /// <summary>Validates the instance against this engine's NativeTypes and retains its original reference.</summary>
+        public ScriptDatum ToNativeDatum(object instance)
+        {
+            if (instance == null) return ScriptDatum.Null;
+            if (instance is ScriptObject script && _nativeExports.TryGetNativeObject(instance.GetType(), out _))
+                return ScriptDatum.FromObject(script);
+            GetNativeMembers(instance);
+            return ScriptDatum.FromNativeReference(instance);
+        }
+
+        // Validate only host-supplied states. Call frames retain the original reference.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal object ValidateUserState(object state)
+        {
+            if (state != null && state is not ScriptObject) GetNativeMembers(state);
+            return state;
+        }
+
+        /// <summary>Discards script-added properties on an extensible host instance before reuse.</summary>
+        public void ClearDynamicMembers(IDynamicExtensible instance)
+        {
+            ArgumentNullException.ThrowIfNull(instance);
+            GetNativeMembers(instance).Clear(instance);
+        }
 
         /// <summary>
         /// Native types that opted into TDoc through <see cref="INativeTypedDocument"/>.
@@ -100,6 +137,7 @@ namespace AuroraScript
                 ? options
                 : options.WithCompiler(compiler => compiler.SourceResolver =
                     new NativePackageScriptSourceResolver(sourceResolver, PackageRegistry));
+            _nativeExports = HostExportCatalog.Metadata(Options);
             TypedDocuments = new TypedDocumentNativeCatalog(Options.Compiler.NativeTypes);
             ClrRegistry = new ClrTypeRegistry(Options.Runtime);
             Global = new ScriptGlobal(this);
@@ -576,24 +614,23 @@ namespace AuroraScript
         /// Creates an empty script domain with optional custom global configuration and user state.
         /// </summary>
         /// <param name="globalConfiguration">A callback to configure the global environment for the domain.</param>
-        /// <param name="userState">Optional script object state to pass to the domain context.</param>
+        /// <param name="userState">Optional script object or registered NativeType instance for the domain context.</param>
         /// <returns>A new <see cref="ScriptDomain"/> instance.</returns>
-        public ScriptDomain CreateEmptyDomain(Action<ScriptGlobal> globalConfiguration, ScriptObject userState = null)
+        public ScriptDomain CreateEmptyDomain(Action<ScriptGlobal> globalConfiguration, object userState = null)
         {
             var domainGlobal = ScriptGlobal.With(this, Global);
             globalConfiguration?.Invoke(domainGlobal);
-            var stateObject = userState ?? ScriptObject.Null;
-            return new ScriptDomain(this, domainGlobal, stateObject);
+            return new ScriptDomain(this, domainGlobal, userState);
         }
 
         /// <summary>
         /// Creates a script domain and initializes it by executing the script entry point.
         /// </summary>
         /// <param name="globalConfiguration">A callback to configure the global environment for the domain.</param>
-        /// <param name="userState">Optional script object state to pass to the domain context.</param>
+        /// <param name="userState">Optional script object or registered NativeType instance for the domain context.</param>
         /// <returns>A new <see cref="ScriptDomain"/> instance.</returns>
         /// <exception cref="Exception">Thrown if assembly initialization fails.</exception>
-        public ScriptDomain CreateDomain(Action<ScriptGlobal> globalConfiguration, ScriptObject userState = null)
+        public ScriptDomain CreateDomain(Action<ScriptGlobal> globalConfiguration, object userState = null)
         {
             var domainGlobal = ScriptGlobal.With(this, Global);
             globalConfiguration?.Invoke(domainGlobal);
@@ -605,17 +642,16 @@ namespace AuroraScript
         /// Each script domain has its own global object but shares prototypes.
         /// </summary>
         /// <param name="domainGlobal">An environment from this engine's <see cref="NewEnvironment"/>, or null to create one.</param>
-        /// <param name="userState">Optional script object state to pass to the domain context.</param>
+        /// <param name="userState">Optional script object or registered NativeType instance for the domain context.</param>
         /// <returns>A new <see cref="ScriptDomain"/> instance after initialization.</returns>
         /// <exception cref="Exception">Thrown if assembly initialization fails.</exception>
         /// <exception cref="ArgumentException">The supplied environment does not inherit from this engine's global.</exception>
-        public ScriptDomain CreateDomain(ScriptGlobal domainGlobal = null, ScriptObject userState = null)
+        public ScriptDomain CreateDomain(ScriptGlobal domainGlobal = null, object userState = null)
         {
             domainGlobal ??= ScriptGlobal.With(this, Global);
             if (!ReferenceEquals(domainGlobal.Prototype, Global))
                 throw new ArgumentException("Use a domain environment created by this engine's NewEnvironment().", nameof(domainGlobal));
-            ScriptObject stateObject = userState ?? ScriptObject.Null;
-            var domain = new ScriptDomain(this, domainGlobal, stateObject);
+            var domain = new ScriptDomain(this, domainGlobal, userState);
             var ctx = new ScriptContext(domain);
             var entryPoint = _entryPointDelegate ?? throw new AuroraException("The engine has not been built.");
             entryPoint(ctx, ReadOnlySpan<ScriptDatum>.Empty);

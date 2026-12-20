@@ -51,6 +51,8 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty0(ScriptDatum receiver, ScriptContext context, string name)
         {
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, Span<ScriptDatum>.Empty);
             var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, Span<ScriptDatum>.Empty, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context);
@@ -59,9 +61,11 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty1(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer1 args = default;
             args[0] = arg0;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0);
         }
@@ -69,10 +73,12 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty2(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0, ScriptDatum arg1)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer2 args = default;
             args[0] = arg0;
             args[1] = arg1;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0, arg1);
         }
@@ -80,11 +86,13 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty3(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer3 args = default;
             args[0] = arg0;
             args[1] = arg1;
             args[2] = arg2;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0, arg1, arg2);
         }
@@ -92,12 +100,14 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty4(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer4 args = default;
             args[0] = arg0;
             args[1] = arg1;
             args[2] = arg2;
             args[3] = arg3;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0, arg1, arg2, arg3);
         }
@@ -105,13 +115,15 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty5(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer5 args = default;
             args[0] = arg0;
             args[1] = arg1;
             args[2] = arg2;
             args[3] = arg3;
             args[4] = arg4;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0, arg1, arg2, arg3, arg4);
         }
@@ -119,7 +131,6 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty6(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer6 args = default;
             args[0] = arg0;
             args[1] = arg1;
@@ -127,6 +138,9 @@ namespace AuroraScript.Runtime
             args[3] = arg3;
             args[4] = arg4;
             args[5] = arg5;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0, arg1, arg2, arg3, arg4, arg5);
         }
@@ -134,7 +148,6 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum InvokeProperty7(ScriptDatum receiver, ScriptContext context, string name, ScriptDatum arg0, ScriptDatum arg1, ScriptDatum arg2, ScriptDatum arg3, ScriptDatum arg4, ScriptDatum arg5, ScriptDatum arg6)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             DatumBuffer7 args = default;
             args[0] = arg0;
             args[1] = arg1;
@@ -143,6 +156,9 @@ namespace AuroraScript.Runtime
             args[4] = arg4;
             args[5] = arg5;
             args[6] = arg6;
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, args);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, args, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, arg0, arg1, arg2, arg3, arg4, arg5, arg6);
         }
@@ -166,6 +182,7 @@ namespace AuroraScript.Runtime
             {
                 result = default;
                 native.DatumMethod.Invoke(context, receiver, arguments, ref result);
+                result = TypeCheckOps.CheckVisible(result, context);
                 return true;
             }
             result = default;
@@ -260,8 +277,10 @@ namespace AuroraScript.Runtime
             ScriptDatum[] arguments,
             int count)
         {
-            var instance = ScriptDatum.ToObject(receiver);
             var span = arguments.AsSpan(0, count);
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Invoke(receiver.Reference, context, name, span);
+            var instance = ScriptDatum.ToObject(receiver);
             if (TryInvokeNative(instance, context, name, span, out var result)) return result;
             return instance.GetPropertyValue(context, name).Invoke(context, span);
         }

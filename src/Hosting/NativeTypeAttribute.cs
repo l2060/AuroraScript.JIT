@@ -5,9 +5,9 @@ namespace AuroraScript.Hosting
     /// <summary>
     /// Marks a partial CLR type whose exported static members form a script type and
     /// whose exported instance members, when present, belong to native instances.
-    /// Ordinary instance methods use a generated frozen prototype; native fields and
-    /// accessor exports use generated property overrides. An exported constructor
-    /// makes the script type constructible.
+    /// Plain classes keep their CLR base class and can implement <see cref="IDynamicExtensible"/>.
+    /// ScriptObject hosts retain their generated prototype and property overrides.
+    /// Only an exported constructor makes the script type constructible.
     /// </summary>
     [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
     public sealed class NativeTypeAttribute : Attribute

@@ -74,13 +74,23 @@
           "kind": "method",
           "summary": "Creates an initialized execution domain for compiled modules.",
           "overloads": [
-            "ScriptDomain CreateDomain(Action<ScriptGlobal> globalConfiguration, ScriptObject userState = null)",
-            "ScriptDomain CreateDomain(ScriptGlobal domainGlobal = null, ScriptObject userState = null)"
+            "ScriptDomain CreateDomain(Action<ScriptGlobal> globalConfiguration, object userState = null)",
+            "ScriptDomain CreateDomain(ScriptGlobal domainGlobal = null, object userState = null)"
           ]
+        },
+        "ToNativeDatum": {
+          "kind": "method",
+          "signature": "ScriptDatum ToNativeDatum(object instance)",
+          "summary": "Validates the selected NativeType and retains the original CLR reference. Null becomes script null. Plain classes use ValueKind.NativeObject. ScriptObject hosts keep their existing representation."
+        },
+        "ClearDynamicMembers": {
+          "kind": "method",
+          "signature": "void ClearDynamicMembers(IDynamicExtensible instance)",
+          "summary": "Releases script-added properties on a selected extensible instance. Exported host fields remain intact. Call before pool reuse after retiring old script aliases."
         },
         "CreateEmptyDomain": {
           "kind": "method",
-          "signature": "ScriptDomain CreateEmptyDomain(Action<ScriptGlobal> globalConfiguration, ScriptObject userState = null)",
+          "signature": "ScriptDomain CreateEmptyDomain(Action<ScriptGlobal> globalConfiguration, object userState = null)",
           "summary": "Creates a domain without running the compiled module initializer."
         },
         "NewEnvironment": {
@@ -420,7 +430,7 @@
         "NativeTypes": {
           "kind": "property",
           "signature": "IReadOnlyList<Type> NativeTypes",
-          "summary": "Application NativeType classes selected for this engine. Each type must be a sealed top-level ScriptObject with [NativeType], a generated Register method, and no [NativePackage]."
+          "summary": "Application NativeTypes selected for this engine. Select each public generated class and its annotated bases. Packages have their own registration path."
         },
         "WithMode": {
           "kind": "method",
@@ -444,7 +454,8 @@
         },
         "AddNativeType": {
           "kind": "method",
-          "signature": "CompilerOptionsBuilder AddNativeType<T>()"
+          "signature": "CompilerOptionsBuilder AddNativeType<T>() where T : class",
+          "summary": "Adds a generated NativeType once. The options snapshot validates its own annotation and Register method. The engine checks generated metadata."
         },
         "ClearNativeTypes": {
           "kind": "method",
@@ -965,17 +976,19 @@
         },
         "UserState": {
           "kind": "field",
-          "signature": "ScriptObject UserState"
+          "signature": "object UserState",
+          "summary": "The default script object or registered NativeType instance for the domain."
         },
         "Execute": {
           "kind": "method",
           "summary": "Executes an exported method in a module with an explicit @module name.",
           "overloads": [
             "ScriptDatum Execute(string moduleName, string methodName)",
-            "ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(string moduleName, string methodName, ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(string moduleName, string methodName, object userState)",
             "ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptDatum> arguments)",
-            "ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptObject> arguments)",
-            "ScriptDatum Execute(string moduleName, string methodName, ScriptObject userState, params ReadOnlySpan<ScriptDatum> arguments)"
+            "ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptDatum> arguments)"
           ],
           "notes": [
             "moduleName is matched only against explicit @module metadata. Anonymous modules cannot be executed by host name."
@@ -1108,7 +1121,7 @@
       "members": {
         "Invoke": {
           "kind": "method",
-          "signature": "ScriptDatum Invoke(ScriptObject userState = null, params ScriptDatum[] arguments)"
+          "signature": "ScriptDatum Invoke(object userState = null, params ScriptDatum[] arguments)"
         }
       }
     },
@@ -1132,7 +1145,7 @@
           "kind": "constructor",
           "overloads": [
             "ScriptContext(ScriptDomain domain)",
-            "ScriptContext(ScriptDomain domain, ScriptObject userState)"
+            "ScriptContext(ScriptDomain domain, object userState)"
           ]
         },
         "Domain": {
@@ -1152,8 +1165,9 @@
           "signature": "ScriptModule Module"
         },
         "UserState": {
-          "kind": "field",
-          "signature": "ScriptObject UserState"
+          "kind": "property",
+          "signature": "object UserState",
+          "summary": "The current script object or selected NativeType instance. Assignments validate plain objects against the current engine."
         },
         "Target": {
           "kind": "field",
@@ -1168,7 +1182,7 @@
           "overloads": [
             "ScriptContext With(ScriptModule module, ClosureFunction closure = null)",
             "ScriptContext With(ClosureFunction closure)",
-            "ScriptContext With(ScriptModule module, ClosureFunction closure, ScriptObject userState)"
+            "ScriptContext With(ScriptModule module, ClosureFunction closure, object userState)"
           ]
         },
         "CallStack": {
@@ -1256,7 +1270,7 @@
           "kind": "method",
           "overloads": [
             "ScriptDatum InvokeClrDetached(params ReadOnlySpan<ScriptDatum> args)",
-            "ScriptDatum InvokeClrDetached(ScriptObject userState, params ReadOnlySpan<ScriptDatum> args)"
+            "ScriptDatum InvokeClrDetached(object userState, params ReadOnlySpan<ScriptDatum> args)"
           ],
           "summary": "Invokes the closure from a new root context; use for deferred or asynchronous host calls."
         }
@@ -1469,7 +1483,7 @@
     "ScriptDatum": {
       "kind": "struct",
       "namespace": "AuroraScript.Runtime",
-      "summary": "Primary host-visible runtime value. Use factories or ClrMarshaller to create values and Kind/TryGet helpers to inspect them.",
+      "summary": "Primary host-visible runtime value. Use AuroraEngine.ToNativeDatum for a plain NativeType, ScriptDatum factories for script values and ClrMarshaller for CLR interop.",
       "members": {
         "Null": {
           "kind": "field",
@@ -1491,7 +1505,7 @@
           "kind": "property",
           "signature": "ValueKind Kind",
           "notes": [
-            "Storage and hot-path dispatch tag. Packed arrays, StringBuffer, Path, and HashMap use ValueKind.Object; call TypeOf or GetTypeName for the script type name."
+            "Storage tag. Plain NativeType references use NativeObject. Packed arrays, StringBuffer, Path and HashMap use Object. Call TypeOf or GetTypeName for the script type name."
           ]
         },
         "Number": {
@@ -1512,7 +1526,8 @@
         },
         "Object": {
           "kind": "property",
-          "signature": "ScriptObject Object"
+          "signature": "ScriptObject Object",
+          "summary": "The ScriptObject view is null for plain NativeType references. Inspect Kind to distinguish them from script null."
         },
         "String": {
           "kind": "property",
@@ -1603,7 +1618,8 @@
         },
         "ToObject": {
           "kind": "method",
-          "signature": "static ScriptObject ToObject(ScriptDatum d)"
+          "signature": "static ScriptObject ToObject(ScriptDatum d)",
+          "summary": "Converts a script value to its ScriptObject representation. Throws for a plain NativeType reference."
         },
         "IsTrue": {
           "kind": "method",
@@ -1642,6 +1658,11 @@
         "TryGetAnyObject": {
           "kind": "method",
           "signature": "static bool TryGetAnyObject(in ScriptDatum d, out ScriptObject value)"
+        },
+        "TryGetNative": {
+          "kind": "method",
+          "signature": "bool TryGetNative<T>(out T value) where T : class",
+          "summary": "Extracts a plain host reference of an assignable CLR type. Returns false for null, ScriptObject values and incompatible types."
         },
         "TryGetScriptObject": {
           "kind": "method",
@@ -1711,9 +1732,10 @@
     "ValueKind": {
       "kind": "enum",
       "namespace": "AuroraScript.Runtime",
-      "values": ["Null", "Boolean", "Number", "String", "Object", "Int64", "UInt64", "Array", "Date", "Regex", "Function", "Type", "ClrFunction", "ClrBonding", "Error"],
+      "values": ["Null", "Boolean", "Number", "String", "Object", "Int64", "UInt64", "Array", "Date", "Regex", "Function", "Type", "ClrFunction", "ClrBonding", "Error", "NativeObject"],
       "summary": "Storage and hot-path dispatch tags for ScriptDatum. Not the script type-name registry.",
       "notes": [
+        "NativeObject includes the Object flag and stores a plain NativeType instance by reference. Its script name comes from the closest annotated class.",
         "Native objects such as Int8Array, StringBuffer, Path, and HashMap stay Object and report identity through ScriptObject.TypeOfValue / ScriptDatum.TypeOf.",
         "Int64 and UInt64 hold exact integers. typeof reports \"int64\" / \"uint64\"."
       ]
@@ -2280,11 +2302,11 @@
         }
       },
       "notes": [
-        "Implement on a NativeType ScriptObject. Select the type with WithNativeTypes or AddNativeType.",
+        "Implement on a concrete NativeType and select it with WithNativeTypes, AddNativeType or AddNativeTypes. Plain classes use ValueKind.NativeObject, accessible through TryGetNative<T>.",
         "Construction is supplied by the NativeType generator: a parameterless constructor when the type has none, otherwise CreateTypedDocument(). Host code may still write that factory to customize construction. Factories are compiled once per engine.",
         "WriteTypedDocument chooses the canonical body: WriteMember for Vec2 {x 3,y 4}, WriteElement for Vec2 [3,4], WriteValue for User \"a,b\" / State 1 / Flag false. Do not mix those calls on one write.",
         "ReadTypedDocument handles object members, array elements, and scalar values through one TypedDocumentInput.",
-        "Dynamic ScriptObject properties are opt-in per NativeType. Object-body implementations call TypedDocumentOutput.WriteDynamicMembers(this) and TypedDocumentInput.DefineDynamicMember(this); array and scalar bodies cannot contain named dynamic members.",
+        "Object-body implementations on IDynamicExtensible or ScriptObject instances can call WriteDynamicMembers(this) and DefineDynamicMember(this) to preserve extra properties and readonly flags.",
         "The TDoc type-name prefix comes from NativeTypeAttribute through the engine catalog; the implementation does not declare its own script name.",
         "Number and boolean ScriptDatum values do not allocate."
       ]
@@ -2307,7 +2329,10 @@
         },
         "WriteDynamicMembers": {
           "kind": "method",
-          "signature": "void WriteDynamicMembers(ScriptObject source)"
+          "overloads": [
+            "void WriteDynamicMembers(ScriptObject source)",
+            "void WriteDynamicMembers(IDynamicExtensible source)"
+          ]
         },
         "WriteElement": {
           "kind": "method",
@@ -2372,7 +2397,10 @@
         },
         "DefineDynamicMember": {
           "kind": "method",
-          "signature": "void DefineDynamicMember(ScriptObject target)"
+          "overloads": [
+            "void DefineDynamicMember(ScriptObject target)",
+            "void DefineDynamicMember(IDynamicExtensible target)"
+          ]
         },
         "Error": {
           "kind": "method",
@@ -2691,7 +2719,7 @@
     "NativeTypeAttribute": {
       "kind": "class",
       "namespace": "AuroraScript.Hosting",
-      "summary": "Marks a sealed partial CLR class whose exported static members form a script Type and whose optional exported instance surface uses native CLR storage.",
+      "summary": "Marks a public top-level partial class for generated script exports. Plain classes can retain a business base class. ScriptObject hosts must be sealed.",
       "members": {
         "Constructor": {
           "kind": "constructor",
@@ -2703,12 +2731,21 @@
         }
       },
       "notes": [
-        "A type with instance exports or an exported constructor must derive ScriptObject. Generated code adds the native-instance marker.",
+        "Plain classes may be abstract and only expose explicit exports. Register annotated bases and derived classes together. A virtual override keeps the original contract.",
         "Exactly one public constructor may be marked [Export] to enable native instance construction.",
-        "Ordinary instance methods are registered as non-writable, non-enumerable members of a generated lazy frozen NativePrototype. A user-written constructor on such a type must explicitly call base(NativePrototype); generated constructors do so automatically.",
-        "Native fields and getter/setter exports use generated property access overrides rather than prototype members. A type with no ordinary instance methods does not receive NativePrototype and can use the normal ScriptObject constructor.",
-        "Select application types with CompilerOptionsBuilder.WithNativeTypes before creating the engine.",
+        "ScriptObject hosts with ordinary instance methods use a generated NativePrototype. Their user-written constructors must explicitly call base(NativePrototype).",
+        "Plain classes use AuroraEngine.ToNativeDatum for host-created instances. Use IDynamicExtensible for script-defined properties on instances.",
+        "Select application types with AddNativeType, WithNativeTypes or AddNativeTypes before creating the engine.",
         "Static factory returns of a native instance preserve concrete type inference and direct instance member calls."
+      ]
+    },
+    "IDynamicExtensible": {
+      "kind": "interface",
+      "namespace": "AuroraScript.Hosting",
+      "summary": "Allows scripts to add own data properties to instances of a plain NativeType. Each instance has one reference slot shared across the inheritance chain. The first added property allocates its storage. Exports always take precedence. The script Type stays fixed. No exported constructor is required.",
+      "notes": [
+        "Domains sharing one instance share its properties. Serialize mutations in the host. Use ClearDynamicMembers before returning the object to a pool.",
+        "Object.keys, for-in, object spread and JSON enumerate exported keys first, then added keys in insertion order."
       ]
     },
     "IAuroraNativeInstance": {
@@ -2778,14 +2815,14 @@
       "notes": [
         "Use the parameterless constructor on at most one public constructor to enable script new.",
         "CLR static members become script Type members and CLR instance members become script instance members.",
-        "Core methods may prefix ScriptContext ctx and ScriptObject thisObject. Script parameters support double, sbyte, byte, short, ushort, int, uint, bool, string, ScriptDatum, ScriptObject subclasses, trailing defaults, and params double[] or params ScriptDatum[].",
+        "Core methods may prefix ScriptContext ctx and ScriptObject thisObject. Script parameters support double, sbyte, byte, short, ushort, int, uint, bool, string, ScriptDatum, ScriptObject subclasses, selected plain NativeTypes, trailing defaults, and params double[] or params ScriptDatum[].",
         "A CLR void return is a procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null, matching native func ... void.",
         "params exports generate Datum adapters only; they are not compiler direct-call candidates.",
         "DynamicAdapter names a callback and suppresses generation of a dynamic wrapper. IsGetter exports a zero-argument instance Core or CLR get accessor as a property getter. IsSetter exports a one-required-argument void native-instance Core as the matching setter.",
         "CallableType links a callback argument to a package declaration such as export type Callback(Object value) void;. The ordinary ScriptObject callback ABI remains available. A compatible non-capturing lambda may additionally expose a context-aware native target; capturing lambdas retain their dynamic closure entry.",
         "For a CLR property, put Export with an explicit script name and IsGetter = true on its get accessor, not on the property declaration. Proven reads call get_Property directly; dynamic reads use the usual adapter. Preserve script value kinds and conversion behavior when removing a Core wrapper.",
         "Public const and static readonly fields support bool, string, sbyte, byte, short, ushort, int, uint, long, ulong, float and double. GenerateNativeDeclarations includes their values in static const declarations. Registered native object fields preserve their concrete type and identity across constants, properties, parameters and returns. Native object constants have no literal initializer.",
-        "Writable and Enumerable default to false for methods and constants. Mutable native instance fields default to writable and all native instance fields default to enumerable unless explicitly overridden. Writable method and constant slots are omitted from the compiler native-call catalog. Native fields and getter/setter exports are routed by generated instance property overrides."
+        "Writable and Enumerable default to false for methods and constants. Mutable native instance fields default to writable and all native instance fields default to enumerable unless explicitly overridden. Writable method and constant slots are omitted from the compiler native-call catalog. Plain NativeType instance methods and static exports have fixed bindings."
       ]
     },
     "AuroraParamAttribute": {
@@ -2821,11 +2858,12 @@
     "AuroraExportValueKind": {
       "kind": "enum",
       "namespace": "AuroraScript.Hosting",
-      "values": ["Void", "Number", "Int32", "Boolean", "String", "Object", "Datum", "Int64", "UInt64", "DatumParams", "NumberParams", "DatumSpan", "Int8", "UInt8", "Int16", "UInt16", "UInt32"],
+      "values": ["Void", "Number", "Int32", "Boolean", "String", "Object", "Datum", "Int64", "UInt64", "DatumParams", "NumberParams", "DatumSpan", "Int8", "UInt8", "Int16", "UInt16", "UInt32", "NativeObject"],
       "summary": "Native representations recorded on generated assembly catalog attributes.",
       "notes": [
         "Void is a CLR void procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null.",
-        "Int64 and UInt64 map to CLR long/ulong and script int64/uint64."
+        "Int64 and UInt64 map to CLR long/ulong and script int64/uint64.",
+        "NativeObject is a reference to the selected plain NativeType in the CLR signature."
       ]
     },
     "AuroraGeneratedExportAttribute": {
@@ -2954,8 +2992,8 @@
     },
     {
       "id": "interop.native-host-exports",
-      "summary": "Implement static-only and constructible host Types with [NativeType] and [Export]. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Write CompilerOptions.GenerateNativeDeclarations() to a resolver-visible @global() file for editor assistance and contract checking. Each exported overload has a separate declaration, including defaults and rest parameters. Implement INativeTypedDocument on a native instance type so script tdoc literals and host TDoc serialize/deserialize construct that NativeType directly.",
-      "apis": ["NativeTypeAttribute", "ExportAttribute", "ScriptDocAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
+      "summary": "Use [NativeType] and [Export] for static members, host-created entities and script-constructible types. Select exact application types with WithNativeTypes or AddNativeType, scan assemblies with AddNativeTypes, or clear the catalog with ClearNativeTypes; they are registered once on the engine global and available to every domain. Write CompilerOptions.GenerateNativeDeclarations() to a resolver-visible @global() file for editor assistance and contract checking. Each exported overload has a separate declaration, including defaults and rest parameters. Implement INativeTypedDocument on a concrete NativeType for TDoc literals and serialization.",
+      "apis": ["NativeTypeAttribute", "IDynamicExtensible", "AuroraEngine.ToNativeDatum", "ScriptDatum.TryGetNative", "AuroraEngine.ClearDynamicMembers", "ExportAttribute", "ScriptDocAttribute", "AuroraParamAttribute", "CompilerOptions.NativeTypes", "CompilerOptions.GenerateNativeDeclarations", "CompilerOptionsBuilder.WithNativeTypes", "CompilerOptionsBuilder.AddNativeType", "CompilerOptionsBuilder.ClearNativeTypes", "CompilerOptionsBuilder.AddNativeTypes", "INativeTypedDocument", "TypedDocumentOutput", "TypedDocumentInput"]
     },
     {
       "id": "interop.register-clr-type",
@@ -2969,7 +3007,7 @@
     },
     {
       "id": "runtime.typeof-native-objects",
-      "summary": "Use ScriptDatum.TypeOf or GetTypeName for script type names. Packed arrays and other native objects remain ValueKind.Object; Kind is not a complete type registry.",
+      "summary": "Use ScriptDatum.TypeOf or GetTypeName for script type names. Plain NativeTypes share ValueKind.NativeObject. Packed arrays and many ScriptObject hosts use ValueKind.Object.",
       "apis": ["ScriptDatum.TypeOf", "ScriptDatum.GetTypeName", "ValueKind", "ScriptObject"]
     },
     {

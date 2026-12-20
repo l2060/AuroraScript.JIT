@@ -26,6 +26,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo DatumFromString = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.FromNullableString), typeof(string));
         public static readonly MethodInfo DatumFromPackedArray = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromPackedArray), typeof(ScriptPackedArray));
         public static readonly MethodInfo DatumFromObject = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromObject), typeof(ScriptObject));
+        public static readonly MethodInfo DatumFromNative = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromNativeReference), typeof(object));
         public static readonly MethodInfo DatumToObject = Method(typeof(ScriptDatum), nameof(ScriptDatum.ToObject), typeof(ScriptDatum));
         public static readonly MethodInfo DatumToString = Method(typeof(ScriptDatum), nameof(ScriptDatum.ToString), typeof(ScriptDatum));
         public static readonly FieldInfo DatumNull = typeof(ScriptDatum).GetField(nameof(ScriptDatum.Null));
@@ -66,10 +67,11 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo DatumInt64 = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.Int64)).GetMethod;
         public static readonly MethodInfo DatumUInt64 = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.UInt64)).GetMethod;
         public static readonly MethodInfo DatumBoolean = typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.Boolean)).GetMethod;
+        public static readonly FieldInfo ContextEngine = typeof(ScriptContext).GetField(nameof(ScriptContext.Engine));
         public static readonly FieldInfo ContextDomain = typeof(ScriptContext).GetField(nameof(ScriptContext.Domain));
         public static readonly FieldInfo ContextModule = typeof(ScriptContext).GetField(nameof(ScriptContext.Module));
         public static readonly FieldInfo ContextGlobal = typeof(ScriptContext).GetField(nameof(ScriptContext.Global));
-        public static readonly FieldInfo ContextUserState = typeof(ScriptContext).GetField(nameof(ScriptContext.UserState));
+        public static readonly MethodInfo ContextUserState = typeof(ScriptContext).GetProperty(nameof(ScriptContext.UserState)).GetMethod;
         public static readonly FieldInfo ContextUpvalues = typeof(ScriptContext).GetField(nameof(ScriptContext.Upvalues), BindingFlags.NonPublic | BindingFlags.Instance);
         public static readonly FieldInfo ContextLocation = typeof(ScriptContext).GetField(nameof(ScriptContext.Location));
         public static readonly FieldInfo UpvalueValue = typeof(Upvalue).GetField(nameof(Upvalue.Value));
@@ -132,10 +134,13 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CheckNativeReceiver = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeReceiver), typeof(ScriptObject), typeof(string));
         public static readonly MethodInfo CheckNativeWrite = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeWrite), typeof(ScriptObject), typeof(string));
         public static readonly MethodInfo CheckNativeIndex = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckNativeIndex), typeof(ScriptObject), typeof(int), typeof(bool));
+        public static readonly MethodInfo CheckPlainReceiver = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckPlainReceiver), typeof(object), typeof(string));
+        public static readonly MethodInfo CheckPlainIndex = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckPlainIndex), typeof(object), typeof(int));
+        public static readonly MethodInfo CheckPlainResult = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckPlainResult), typeof(object), typeof(ScriptContext));
+        public static readonly MethodInfo CheckVisible = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckVisible), typeof(ScriptDatum), typeof(ScriptContext));
         public static readonly MethodInfo GetProperty = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptDatum), typeof(ScriptContext), typeof(string));
         public static readonly MethodInfo GetPropertyDirect = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptDatum), typeof(string));
         public static readonly MethodInfo GetObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string));
-        public static readonly MethodInfo GetObjectPropertyDirect = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptObject), typeof(string));
         public static readonly MethodInfo SetProperty = Method(typeof(ObjectOps), nameof(ObjectOps.SetProperty), typeof(ScriptDatum), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo SetObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.SetProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo GetElementContext = Method(typeof(ObjectOps), nameof(ObjectOps.GetElementContext), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptContext));
@@ -150,8 +155,8 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo ChangeObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.ChangeProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string), typeof(double), typeof(bool));
         public static readonly MethodInfo CreateObject3 = Method(typeof(ObjectOps), nameof(ObjectOps.CreateObject3), typeof(string), typeof(ScriptDatum), typeof(string), typeof(ScriptDatum), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo SpreadIntoArray = Method(typeof(ObjectOps), nameof(ObjectOps.SpreadInto), typeof(ScriptArray), typeof(ScriptDatum));
-        public static readonly MethodInfo CopyProperties = Method(typeof(ObjectOps), nameof(ObjectOps.CopyProperties), typeof(ScriptObject), typeof(ScriptDatum));
-        public static readonly MethodInfo Includes = Method(typeof(ObjectOps), nameof(ObjectOps.Includes), typeof(ScriptDatum), typeof(ScriptDatum));
+        public static readonly MethodInfo CopyProperties = Method(typeof(ObjectOps), nameof(ObjectOps.CopyProperties), typeof(ScriptObject), typeof(ScriptDatum), typeof(ScriptContext));
+        public static readonly MethodInfo Includes = Method(typeof(ObjectOps), nameof(ObjectOps.Includes), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptContext));
         public static readonly MethodInfo GetDestructureElement = Method(typeof(ObjectOps), nameof(ObjectOps.GetDestructureElement), typeof(ScriptDatum), typeof(int), typeof(int));
         public static readonly MethodInfo SliceDestructureArray = Method(typeof(ObjectOps), nameof(ObjectOps.SliceDestructureArray), typeof(ScriptDatum), typeof(int), typeof(int));
 
@@ -181,9 +186,10 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo GetGlobal = Method(typeof(ScopeOps), nameof(ScopeOps.GetGlobal), typeof(ScriptContext), typeof(string));
         public static readonly MethodInfo SetGlobal = Method(typeof(ScopeOps), nameof(ScopeOps.SetGlobal), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo GetGlobalObject = Method(typeof(ScopeOps), nameof(ScopeOps.GetGlobalObject), typeof(ScriptContext));
-        public static readonly MethodInfo GetUserStateObject = Method(typeof(ScopeOps), nameof(ScopeOps.GetUserStateObject), typeof(ScriptContext));
+        public static readonly MethodInfo GetUserState = Method(typeof(ScopeOps), nameof(ScopeOps.GetUserState), typeof(ScriptContext));
+        public static readonly MethodInfo GetDatumEnumerator = Method(typeof(IterationOps), nameof(IterationOps.GetEnumerator), typeof(ScriptDatum), typeof(ScriptContext));
         public static readonly MethodInfo GetEnumerator = Method(typeof(IterationOps), nameof(IterationOps.GetEnumerator), typeof(ScriptObject));
-        public static readonly MethodInfo MoveNext = Method(typeof(IterationOps), nameof(IterationOps.MoveNext), typeof(ScriptEnumerator).MakeByRefType(), typeof(ScriptDatum).MakeByRefType());
+        public static readonly MethodInfo MoveNext = Method(typeof(IterationOps), nameof(IterationOps.MoveNext), typeof(ScriptEnumerator).MakeByRefType(), typeof(ScriptDatum).MakeByRefType(), typeof(ScriptContext));
         public static readonly MethodInfo ResolveRegex = Method(typeof(RegexManager), nameof(RegexManager.Resolve), typeof(string), typeof(string));
         public static readonly MethodInfo ResolveRegexLiteral = Method(typeof(RegexManager), nameof(RegexManager.ResolveLiteral),
             typeof(string), typeof(string), typeof(WeakReference<ScriptRegex>).MakeByRefType());
@@ -205,7 +211,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CreateTypedDocumentClrObject = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.CreateClrObject), typeof(ScriptContext), typeof(string), typeof(string));
         public static readonly MethodInfo SetTypedDocumentClrMember = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.SetClrObjectMember), typeof(ClrInstanceObject), typeof(string), typeof(string), typeof(bool), typeof(ScriptDatum), typeof(string));
         public static readonly MethodInfo CreateTypedDocumentNativeObject = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.CreateNativeTypedDocument), typeof(ScriptContext), typeof(string), typeof(string));
-        public static readonly MethodInfo ReadTypedDocumentNativeMember = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.ReadNativeTypedDocument), typeof(INativeTypedDocument), typeof(string), typeof(bool), typeof(ScriptDatum), typeof(string));
+        public static readonly MethodInfo ReadTypedDocumentNativeMember = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.ReadNativeTypedDocument), typeof(AuroraEngine), typeof(INativeTypedDocument), typeof(string), typeof(bool), typeof(ScriptDatum), typeof(string));
         public static readonly MethodInfo ReadTypedDocumentNativeElement = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.ReadNativeTypedDocument), typeof(INativeTypedDocument), typeof(int), typeof(ScriptDatum), typeof(string));
         public static readonly MethodInfo ReadTypedDocumentNativeValue = Method(typeof(TypedDocumentBinder), nameof(TypedDocumentBinder.ReadNativeTypedDocument), typeof(INativeTypedDocument), typeof(ScriptDatum), typeof(string));
 

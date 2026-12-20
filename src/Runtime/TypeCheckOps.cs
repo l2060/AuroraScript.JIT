@@ -484,9 +484,69 @@ namespace AuroraScript.Runtime
         /// <summary>Validates an exact Object value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum CheckObject(ScriptDatum value) =>
-            value.Kind == ValueKind.Null || value.Kind == ValueKind.Object && value.Reference is ScriptObject
+            value.Kind is ValueKind.Null or ValueKind.NativeObject ||
+            value.Kind == ValueKind.Object && value.Reference is ScriptObject
                 ? value
                 : Mismatch(CheckedType.Object, value);
+
+        /// <summary>Reads a nullable ordinary NativeType argument in a generated adapter.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T GetNativeReference<T>(ScriptDatum value, ScriptContext context) where T : class
+        {
+            if (value.Kind == ValueKind.Null) return null;
+            if (value.TryGetNative<T>(out var result))
+            {
+                context.Engine.GetNativeMembers(result);
+                return result;
+            }
+            throw new AuroraRuntimeException($"Type check failed: expected {typeof(T).Name}, actual {ScriptDatum.GetTypeName(value)}.");
+        }
+
+        /// <summary>Stores a generated static native reference. Its actual type is checked by the receiving engine.</summary>
+        public static ScriptDatum FromNativeExport(IAuroraNativeInstance value, ScriptContext context = null)
+        {
+            // Static registration and JSON getters have no execution context. Their
+            // consumers validate against the selected catalog before exposing members.
+            if (context != null) return context.Engine.ToNativeDatum(value);
+            return ScriptDatum.FromHostReference(value);
+        }
+
+        internal static ScriptDatum CheckNativeReference<T>(ScriptDatum value, ScriptContext context) where T : class
+        {
+            _ = GetNativeReference<T>(value, context);
+            return value;
+        }
+
+        internal static void CheckPlainReceiver(object receiver, string name)
+        {
+            if (receiver == null) ScriptObject.Null.GetPropertyDatum(null, name);
+        }
+
+        internal static void CheckPlainIndex(object receiver, int index)
+        {
+            if (receiver == null) ScriptObject.Null.GetPropertyDatum(null, index.ToString());
+        }
+
+        // Avoid inlining the engine cache and catalog lookup into every property and array read.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void CheckPlainResult(object instance, ScriptContext context)
+        {
+            if (instance != null) context.Engine.GetNativeMembers(instance);
+        }
+
+        // Check at host and container boundaries. Never walk an entire object graph on entry.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ScriptDatum CheckVisible(ScriptDatum value, ScriptContext context)
+        {
+            if (value.IsNativeObject && context != null) CheckPlainResult(value.Reference, context);
+            return value;
+        }
+
+        internal static void CheckArguments(ReadOnlySpan<ScriptDatum> arguments, ScriptContext context)
+        {
+            foreach (ref readonly var argument in arguments)
+                if (argument.IsNativeObject) context.Engine.GetNativeMembers(argument.Reference);
+        }
 
         /// <summary>
         /// Converts a nullable object-backed callable argument to its native

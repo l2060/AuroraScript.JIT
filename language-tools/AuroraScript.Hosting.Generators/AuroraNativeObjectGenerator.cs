@@ -36,13 +36,18 @@ namespace AuroraScript.Hosting.Generators
                 SymbolEqualityComparer.Default.Equals(typeSymbol.ContainingAssembly, scriptObjectBase.ContainingAssembly) &&
                 typeSymbol.GetMembers("TypeOfValue").OfType<IPropertySymbol>().Any(static property => property.IsOverride);
             var diagnostics = new List<Diagnostic>();
-            if (typeSymbol.IsRecord || typeSymbol.IsAbstract || (!typeSymbol.IsSealed && !preservesRuntimeSurface))
+            var plain = scriptObjectBase == null && receiverAttribute == null;
+            if (typeSymbol.TypeKind != TypeKind.Class || typeSymbol.IsRecord || typeSymbol.IsStatic ||
+                !plain && (typeSymbol.IsAbstract || !typeSymbol.IsSealed && !preservesRuntimeSurface))
             {
                 diagnostics.Add(Diagnostic.Create(
                     InvalidGlobal,
                     GetLocation(typeSymbol),
-                    $"Type '{typeSymbol.ToDisplayString()}' must be a sealed non-abstract class."));
+                    plain ? "A plain NativeType must be a non-static class." :
+                        $"Type '{typeSymbol.ToDisplayString()}' must be a sealed non-abstract class."));
             }
+            if (plain && typeSymbol.DeclaredAccessibility != Accessibility.Public)
+                diagnostics.Add(Diagnostic.Create(InvalidGlobal, GetLocation(typeSymbol), "A plain NativeType must be public."));
             if (!IsPartialClass(typeSymbol))
             {
                 diagnostics.Add(Diagnostic.Create(
@@ -89,6 +94,12 @@ namespace AuroraScript.Hosting.Generators
             var packageAttribute = typeSymbol.GetAttributes().FirstOrDefault(
                 attribute => attribute.AttributeClass?.ToDisplayString() == NativePackageAttribute);
             var isPackage = packageAttribute != null;
+            var extensible = IsExtensible(typeSymbol);
+            if (isPackage && (plain || extensible))
+                diagnostics.Add(Diagnostic.Create(InvalidGlobal, GetLocation(typeSymbol),
+                    "NativePackage requires a ScriptObject class without IDynamicExtensible."));
+            else if (!plain && extensible)
+                diagnostics.Add(Diagnostic.Create(RedundantExtension, GetLocation(typeSymbol)));
             var packageImportPath = packageAttribute?.ConstructorArguments.Length > 0
                 ? packageAttribute.ConstructorArguments[0].Value as string
                 : null;
@@ -131,6 +142,12 @@ namespace AuroraScript.Hosting.Generators
                 var exportAttribute = receiverExportAttribute ?? regularExportAttribute;
                 if (exportAttribute == null || member is IMethodSymbol { MethodKind: MethodKind.Constructor })
                 {
+                    continue;
+                }
+                if (plain && member.IsStatic && exportAttribute.NamedArguments.Any(p => p.Key == "Writable" && p.Value.Value is true))
+                {
+                    diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(member),
+                        "Plain NativeType static exports do not support Writable."));
                     continue;
                 }
                 if (regularExportAttribute != null && receiverExportAttribute != null)
@@ -254,10 +271,18 @@ namespace AuroraScript.Hosting.Generators
                         typeSymbol,
                         methodSymbol,
                         exportAttribute,
-                        adapterPrefix: isGetter ? "__Get_" : isSetter ? "__Set_" : "");
+                        adapterPrefix: isGetter ? "__Get_" : isSetter ? "__Set_" : "",
+                        exactSetter: plain && isSetter);
                     if (export != null && ConfigureNativeAccessorExport(export, isGetter, isSetter) &&
                         ConfigureObjectDynamicAdapter(typeSymbol, export, exportAttribute, allowGetter: preservesRuntimeSurface))
                     {
+                        if (plain && (!export.CanDirectCall || export.Writable || export.DynamicAdapter != null))
+                        {
+                            diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(member),
+                                "Plain NativeType instance exports must be public and cannot use Writable or a ScriptObject DynamicAdapter."));
+                            continue;
+                        }
+                        if (plain && InheritsExport(methodSymbol, export, diagnostics)) continue;
                         var sameName = exports.Where(candidate =>
                             candidate.ScriptName == export.ScriptName).ToList();
                         var canPair = sameName.Count == 1 &&
@@ -448,13 +473,12 @@ namespace AuroraScript.Hosting.Generators
             if (receiverType != null && constructor != null)
                 diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(typeSymbol),
                     "Value-receiver types cannot export a constructor."));
-            if (receiverType == null && scriptObjectBase == null)
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    InvalidGlobal,
-                    GetLocation(typeSymbol),
-                    $"Type '{typeSymbol.ToDisplayString()}' must derive from ScriptObject to register a NativeType."));
-            }
+            if (plain && constructor?.DynamicAdapter != null)
+                diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(typeSymbol),
+                    "A plain NativeType constructor cannot use a ScriptObject DynamicAdapter."));
+            if (plain && typeSymbol.IsAbstract && constructor != null)
+                diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(typeSymbol),
+                    "An abstract NativeType cannot export a constructor."));
             var hasUserConstructor = typeSymbol.InstanceConstructors.Any(
                 static candidate => !candidate.IsImplicitlyDeclared);
             var generateConstructor = scriptObjectBase != null && !hasUserConstructor;
@@ -469,7 +493,7 @@ namespace AuroraScript.Hosting.Generators
                         "Native packages cannot export constructors, instance fields, or instance methods."));
                 }
             }
-            var generateTypedDocumentFactory = ImplementsTypedDocument(typeSymbol) &&
+            var generateTypedDocumentFactory = !typeSymbol.IsAbstract && ImplementsTypedDocument(typeSymbol) &&
                 !HasCreateTypedDocumentFactory(typeSymbol) &&
                 !HasParameterlessConstructor(typeSymbol) &&
                 !generateConstructor;
@@ -498,12 +522,48 @@ namespace AuroraScript.Hosting.Generators
                 staticExports,
                 staticConstants,
                 constructor,
-                receiverType == null && scriptObjectBase != null && !isPackage,
+                receiverType == null && !isPackage,
                 diagnostics,
                 receiverType?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 factory,
                 isPackage,
-                preservesRuntimeSurface);
+                preservesRuntimeSurface,
+                plain,
+                plain && extensible && !HasExtensibleNativeBase(typeSymbol));
+        }
+
+        private static bool IsExtensible(INamedTypeSymbol type) =>
+            type.AllInterfaces.Any(i => IsType(i, "AuroraScript.Hosting.IDynamicExtensible"));
+
+        private static bool HasExtensibleNativeBase(INamedTypeSymbol type)
+        {
+            for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
+                if (IsPlainNative(parent) && IsExtensible(parent)) return true;
+            return false;
+        }
+
+        // One base declaration owns the adapter and its argument contract. A virtual
+        // call on that declaration already dispatches to the most derived override.
+        private static bool InheritsExport(IMethodSymbol method, ExportModel export, List<Diagnostic> diagnostics)
+        {
+            for (var parent = method.OverriddenMethod; parent != null; parent = parent.OverriddenMethod)
+            {
+                if (!IsPlainNative(parent.ContainingType)) continue;
+                var attribute = parent.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == ExportAttribute);
+                if (attribute == null) continue;
+                var inherited = ParseExport(parent.ContainingType, parent, attribute, exactSetter: export.IsSetter);
+                if (inherited == null || inherited.ScriptName != export.ScriptName ||
+                    inherited.Enumerable != export.Enumerable || inherited.EffectiveFailure != export.EffectiveFailure ||
+                    !SymbolEqualityComparer.Default.Equals(method.ReturnType, parent.ReturnType) ||
+                    export.IsGetter != attribute.NamedArguments.Any(p => p.Key == "IsGetter" && p.Value.Value is true) ||
+                    export.IsSetter != attribute.NamedArguments.Any(p => p.Key == "IsSetter" && p.Value.Value is true) ||
+                    !inherited.Parameters.Select(p => (p.Coercion, p.DefaultLiteral)).SequenceEqual(
+                        export.Parameters.Select(p => (p.Coercion, p.DefaultLiteral))))
+                    diagnostics.Add(Diagnostic.Create(InvalidExport, GetLocation(method),
+                        $"Override '{method}' must preserve the export contract of '{parent}'."));
+                return true;
+            }
+            return false;
         }
 
         private static bool ImplementsTypedDocument(INamedTypeSymbol typeSymbol)
@@ -925,6 +985,7 @@ namespace AuroraScript.Hosting.Generators
                         builder.Append("global::AuroraScript.Hosting.AuroraExportValueKind.")
                             .Append(GetCatalogKind(field.Kind)).Append(", ");
                         builder.Append(field.IsReadOnly ? "true" : "false");
+                        if (model.IsPlain && !field.Enumerable) builder.Append(", Enumerable = false");
                         builder.AppendLine(")]");
                         count++;
                     }
@@ -951,6 +1012,11 @@ namespace AuroraScript.Hosting.Generators
                         builder.Append(export.TakesContext ? "true" : "false");
                         builder.Append(", IsGetter = ").Append(export.IsGetter ? "true" : "false");
                         builder.Append(", IsSetter = ").Append(export.IsSetter ? "true" : "false");
+                        if (model.IsPlain)
+                        {
+                            builder.Append(", AdapterName = \"__Aurora_").Append(export.AdapterMethodName).Append('"');
+                            if (export.Enumerable) builder.Append(", Enumerable = true");
+                        }
                         if (model.ReceiverType != null)
                             builder.Append(", ReceiverType = typeof(").Append(export.ReceiverType).Append(')');
                         if (export.DynamicAdapter != null && !export.Parameters.Any(static parameter =>
@@ -1164,13 +1230,13 @@ namespace AuroraScript.Hosting.Generators
                 builder.AppendLine("}");
                 return builder.ToString();
             }
-            if (model.HasNativeInstances && !model.PreservesRuntimeSurface)
+            if (model.HasNativeInstances && !model.PreservesRuntimeSurface && !model.IsPlain)
             {
                 builder.AppendLine("        private static readonly ScriptDatum NativeTypeName = ScriptDatum.FromString(\"" +
                     EscapeString(model.TypeName) + "\");");
             }
             var prototypeExports = model.Exports
-                .Where(export => model.PreservesRuntimeSurface || !export.IsGetter && !export.IsSetter)
+                .Where(export => !model.IsPlain && (model.PreservesRuntimeSurface || !export.IsGetter && !export.IsSetter))
                 .GroupBy(static export => export.ScriptName)
                 .Select(static group => group.OrderBy(static export => export.IsSetter).First())
                 .ToList();
@@ -1274,7 +1340,11 @@ namespace AuroraScript.Hosting.Generators
                 "\", Type, writeable, enumerable);");
             builder.AppendLine("        }");
             builder.AppendLine();
-            if (model.HasNativeInstances && !model.PreservesRuntimeSurface)
+            if (model.IsPlain)
+            {
+                AppendPlainMembers(builder, model);
+            }
+            else if (model.HasNativeInstances && !model.PreservesRuntimeSurface)
             {
                 builder.AppendLine("        " + model.OverrideAccessibility +
                     " override ScriptDatum TypeOfValue => NativeTypeName;");
@@ -1285,7 +1355,7 @@ namespace AuroraScript.Hosting.Generators
                     AppendNativePropertyAccess(builder, model);
                 }
             }
-            if (model.HasNativeInstances)
+            if (model.HasNativeInstances && !model.IsPlain)
                 AppendNativeMembers(builder, model);
 
             foreach (var export in model.Exports)
@@ -1294,7 +1364,9 @@ namespace AuroraScript.Hosting.Generators
                 {
                     continue;
                 }
-                builder.AppendLine("        public static void " + export.AdapterMethodName + "(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)");
+                builder.AppendLine(model.IsPlain
+                    ? "        private static void __Aurora_" + export.AdapterMethodName + "(ScriptContext ctx, object thisObject, Span<ScriptDatum> args, ref ScriptDatum result)"
+                    : "        public static void " + export.AdapterMethodName + "(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)");
                 builder.AppendLine("        {");
                 builder.AppendLine("            if (thisObject is not " + model.ClassName + " self)");
                 builder.AppendLine("            {");
@@ -1525,7 +1597,8 @@ namespace AuroraScript.Hosting.Generators
                     takesContext: false,
                     takesThisObject: false);
                 AppendParameterCoercion(builder, export);
-                builder.Append("                ScriptDatum.WriteObject(ref result, new ");
+                builder.Append(model.IsPlain ? "                result = ctx.Engine.ToNativeDatum(new " :
+                    "                ScriptDatum.WriteObject(ref result, new ");
                 builder.Append(model.ClassName);
                 builder.Append('(');
                 for (var i = 0; i < model.Constructor.Parameters.Count; i++)
@@ -1542,20 +1615,49 @@ namespace AuroraScript.Hosting.Generators
             builder.AppendLine("        }");
         }
 
-        private static string GetFieldReadExpression(InstanceFieldModel field)
+        private static void AppendPlainMembers(StringBuilder builder, NativeObjectModel model)
+        {
+            if (model.OwnsExtensions)
+            {
+                builder.AppendLine("        [global::System.NonSerialized] private object __auroraExtensions;");
+                builder.AppendLine("        private static ref object __GetExtensionSlot(object receiver)");
+                builder.AppendLine("            => ref ((" + model.ClassName + ")receiver).__auroraExtensions;");
+            }
+            foreach (var field in model.Fields)
+            {
+                builder.Append("        private static void __AuroraField_").Append(field.FieldName)
+                    .AppendLine("(ScriptContext ctx, object receiver, Span<ScriptDatum> args, ref ScriptDatum result)");
+                builder.AppendLine("        {");
+                builder.AppendLine("            var self = (" + model.ClassName + ")receiver;");
+                if (!field.IsReadOnly)
+                {
+                    builder.AppendLine("            if (!args.IsEmpty)");
+                    builder.AppendLine("            {");
+                    builder.AppendLine("                var value = args[0];");
+                    AppendFieldWrite(builder, field, "self");
+                    builder.AppendLine("                return;");
+                    builder.AppendLine("            }");
+                }
+                builder.AppendLine("            result = " + GetFieldReadExpression(field, "self") + ";");
+                builder.AppendLine("        }");
+            }
+        }
+
+        private static string GetFieldReadExpression(InstanceFieldModel field, string receiver = "this")
         {
             return field.Kind switch
             {
                 ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
-                ParameterKind.UInt32 or ParameterKind.Number or ParameterKind.Int32 => "ScriptDatum.FromNumber(this." + field.FieldName + ")",
-                ParameterKind.Object => "ScriptDatum.FromObject(this." + field.FieldName + ")",
-                ParameterKind.Boolean => "ScriptDatum.FromBoolean(this." + field.FieldName + ")",
-                ParameterKind.String => "ScriptDatum.FromString(this." + field.FieldName + ")",
+                ParameterKind.UInt32 or ParameterKind.Number or ParameterKind.Int32 => "ScriptDatum.FromNumber(" + receiver + "." + field.FieldName + ")",
+                ParameterKind.NativeObject => "TypeCheckOps.FromNativeExport(" + receiver + "." + field.FieldName + ", ctx)",
+                ParameterKind.Object => "ScriptDatum.FromObject(" + receiver + "." + field.FieldName + ")",
+                ParameterKind.Boolean => "ScriptDatum.FromBoolean(" + receiver + "." + field.FieldName + ")",
+                ParameterKind.String => "ScriptDatum.FromString(" + receiver + "." + field.FieldName + ")",
                 _ => "ScriptDatum.Null"
             };
         }
 
-        private static void AppendFieldWrite(StringBuilder builder, InstanceFieldModel field)
+        private static void AppendFieldWrite(StringBuilder builder, InstanceFieldModel field, string receiver = "this")
         {
             var expression = field.Kind switch
             {
@@ -1563,12 +1665,13 @@ namespace AuroraScript.Hosting.Generators
                 ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
                 ParameterKind.UInt32 => ExactIntegerReader(field.Kind) + "(value)",
                 ParameterKind.Int32 => "TypeCheckOps.CheckInt32Value(value)",
+                ParameterKind.NativeObject => "TypeCheckOps.GetNativeReference<" + field.ClrType + ">(value, ctx)",
                 ParameterKind.Object => "TypeCheckOps.GetNullableNativeObject<" + field.ClrType + ">(value)",
                 ParameterKind.Boolean => "TypeCheckOps.CheckBoolean(value).Boolean",
                 ParameterKind.String => "TypeCheckOps.GetStringValue(TypeCheckOps.CheckString(value))",
                 _ => throw new InvalidOperationException("Unsupported native field type.")
             };
-            builder.AppendLine("                    this." + field.FieldName + " = " + expression + ";");
+            builder.AppendLine("                    " + receiver + "." + field.FieldName + " = " + expression + ";");
         }
 
         private static bool IsReservedInfrastructureName(string typeName)
@@ -1603,7 +1706,9 @@ namespace AuroraScript.Hosting.Generators
                 string? receiverType = null,
                 ExportModel? factory = null,
                 bool isPackage = false,
-                bool preservesRuntimeSurface = false)
+                bool preservesRuntimeSurface = false,
+                bool isPlain = false,
+                bool ownsExtensions = false)
             {
                 Namespace = namespaceName;
                 ClassName = className;
@@ -1625,6 +1730,8 @@ namespace AuroraScript.Hosting.Generators
                 Factory = factory;
                 IsPackage = isPackage;
                 PreservesRuntimeSurface = preservesRuntimeSurface;
+                IsPlain = isPlain;
+                OwnsExtensions = ownsExtensions;
             }
 
             public string Namespace { get; }
@@ -1647,6 +1754,8 @@ namespace AuroraScript.Hosting.Generators
             public ExportModel? Factory { get; }
             public bool IsPackage { get; }
             public bool PreservesRuntimeSurface { get; }
+            public bool IsPlain { get; }
+            public bool OwnsExtensions { get; }
         }
 
         private sealed class InstanceFieldModel

@@ -1531,6 +1531,12 @@ namespace AuroraScript.Runtime.Serialization
             return ScriptDatum.FromObject(new ClrInstanceObject(registration._descriptor, instance));
         }
 
+        [InlineArray(4)]
+        private struct FirstMemberNames
+        {
+            private string _first;
+        }
+
         private ScriptDatum ReadNativeTypedDocument(
             string alias,
             TypedDocumentNativeCatalog.Entry entry,
@@ -1546,32 +1552,34 @@ namespace AuroraScript.Runtime.Serialization
                 throw Error(typeToken, $"Could not construct native type '{alias}'.", exception);
             }
 
-            if (document is not ScriptObject scriptObject)
-            {
-                throw Error(typeToken, $"Native type '{alias}' must construct a ScriptObject.");
-            }
-
             if (Match(TypedDocumentTokenKind.LeftBracket))
             {
                 ReadNativeTypedDocumentArray(alias, document, typeToken);
-                return ScriptDatum.FromObject(scriptObject);
+                return ScriptDatum.FromHostReference(document);
             }
 
             if (Match(TypedDocumentTokenKind.LeftBrace))
             {
                 if (!Match(TypedDocumentTokenKind.RightBrace))
                 {
-                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    // Most native records fit in four names. Keep the extra set local to
+                    // this body so nested documents cannot share duplicate-key state.
+                    FirstMemberNames names = default;
+                    Span<string> first = names;
+                    var count = 0;
+                    HashSet<string> overflow = null;
                     while (true)
                     {
                         var header = ReadMemberHeader();
                         _path.PushProperty(header.Name);
                         try
                         {
-                            if (!seen.Add(header.Name))
+                            if (first[..count].Contains(header.Name) ||
+                                count == first.Length && !(overflow ??= new(StringComparer.Ordinal)).Add(header.Name))
                             {
                                 throw Error(header.NameToken, $"Duplicate property '{header.Name}'.");
                             }
+                            if (count < first.Length) first[count++] = header.Name;
 
                             var memberValue = ReadMemberValue(header);
                             try
@@ -1581,7 +1589,8 @@ namespace AuroraScript.Runtime.Serialization
                                     -1,
                                     header.ReadOnly,
                                     memberValue,
-                                    _path.Format());
+                                    _path,
+                                    _engine);
                                 document.ReadTypedDocument(ref input);
                             }
                             catch (TypedDocumentException)
@@ -1605,13 +1614,13 @@ namespace AuroraScript.Runtime.Serialization
                     }
                 }
 
-                return ScriptDatum.FromObject(scriptObject);
+                return ScriptDatum.FromHostReference(document);
             }
 
             var scalar = ReadTypedValue();
             try
             {
-                var input = new TypedDocumentInput(null, -1, false, scalar, _path.Format());
+                var input = new TypedDocumentInput(null, -1, false, scalar, _path);
                 document.ReadTypedDocument(ref input);
             }
             catch (TypedDocumentException)
@@ -1623,7 +1632,7 @@ namespace AuroraScript.Runtime.Serialization
                 throw Error(typeToken, $"Native TDoc value read failed.", exception);
             }
 
-            return ScriptDatum.FromObject(scriptObject);
+            return ScriptDatum.FromHostReference(document);
         }
 
         private void ReadNativeTypedDocumentArray(
@@ -1650,7 +1659,7 @@ namespace AuroraScript.Runtime.Serialization
                             index,
                             false,
                             value,
-                            _path.Format());
+                            _path);
                         document.ReadTypedDocument(ref input);
                     }
                     catch (TypedDocumentException)

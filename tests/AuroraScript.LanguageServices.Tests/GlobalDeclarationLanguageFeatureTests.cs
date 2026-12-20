@@ -78,6 +78,25 @@ public sealed class GlobalDeclarationLanguageFeatureTests : IDisposable
     }
 
     [Fact]
+    public void InheritedNativeMembersCompleteAndNavigateToTheSelectedType()
+    {
+        using var service = CreateService();
+        var path = Path.Combine(_root, "main.as");
+        var globalsPath = Path.Combine(_root, "native.global.as");
+        var declarations = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "examples", "native.global.as"));
+        service.OpenOrUpdateDocument(globalsPath, declarations);
+        const string source = "@module(MAIN);\nfunc strike(Boss b) { return b.hit(4) + b.phase; }";
+        service.OpenOrUpdateDocument(path, source);
+        var items = service.GetCompletions(path, PositionAfter(source, "b.")).Items;
+        foreach (var name in new[] { "hp", "phase", "hit" })
+            Assert.Single(items, i => i.Label == name);
+        Assert.DoesNotContain(items, i => i.Label is "Id" or "combo" or "__auroraExtensions");
+        var definition = service.GetDefinition(path, PositionOf(source, "hit("));
+        Assert.NotNull(definition);
+        Assert.Equal(PositionOfLast(declarations, "hit(int32 damage)"), definition!.Range.Start);
+    }
+
+    [Fact]
     public void NativeMembersExcludeUnrelatedObjectsWithTheSameName()
     {
         using var service = CreateService();

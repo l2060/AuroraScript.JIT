@@ -48,6 +48,8 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetProperty(ScriptDatum receiver, ScriptContext context, string name)
         {
+            if (receiver.IsNativeObject)
+                return NativeMembers.Resolve(receiver, context).Get(receiver.Reference, context, name);
             if (StringComparer.Ordinal.Equals(name, "length"))
             {
                 if (receiver.Kind == ValueKind.String)
@@ -64,7 +66,7 @@ namespace AuroraScript.Runtime
                 }
             }
 
-            return ScriptDatum.ToObject(receiver).GetPropertyDatum(context, name);
+            return TypeCheckOps.CheckVisible(ScriptDatum.ToObject(receiver).GetPropertyDatum(context, name), context);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -76,7 +78,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetProperty(ScriptObject receiver, ScriptContext context, string name)
         {
-            return (receiver ?? ScriptObject.Null).GetPropertyDatum(context, name);
+            return TypeCheckOps.CheckVisible((receiver ?? ScriptObject.Null).GetPropertyDatum(context, name), context);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -86,6 +88,11 @@ namespace AuroraScript.Runtime
             string name,
             ScriptDatum value)
         {
+            if (receiver.IsNativeObject)
+            {
+                NativeMembers.Resolve(receiver, context).Set(receiver.Reference, context, name, value);
+                return value;
+            }
             ScriptDatum.ToObject(receiver).SetPropertyDatum(context, name, value);
             return value;
         }
@@ -122,16 +129,17 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context)
         {
+            if (receiver.IsNativeObject) return GetNativeElement(receiver, index, context);
             if (receiver.Reference is ScriptArray array)
             {
-                return TryIndex(index, out var offset)
+                return TypeCheckOps.CheckVisible(TryIndex(index, out var offset)
                     ? array[offset]
-                    : array.GetPropertyDatum(context, ScriptDatum.ToString(index));
+                    : array.GetPropertyDatum(context, ScriptDatum.ToString(index)), context);
             }
             if (receiver.Reference is IAuroraNativeIndexer indexed &&
                 TryIndex(index, out var numericIndex))
             {
-                return indexed[numericIndex];
+                return TypeCheckOps.CheckVisible(indexed[numericIndex], context);
             }
 
             if (receiver.Reference is ScriptPackedArray packedArray &&
@@ -141,7 +149,7 @@ namespace AuroraScript.Runtime
             }
 
             var instance = ScriptDatum.ToObject(receiver);
-            return instance.GetPropertyDatum(context, ScriptDatum.ToString(index));
+            return TypeCheckOps.CheckVisible(instance.GetPropertyDatum(context, ScriptDatum.ToString(index)), context);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -151,14 +159,16 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementNumber(ScriptDatum receiver, double index, in ScriptContext context)
         {
-            if (receiver.Reference is ScriptArray array) return array[NumberIndex(index)];
+            if (receiver.Reference is ScriptArray array) return TypeCheckOps.CheckVisible(array[NumberIndex(index)], context);
             if (receiver.Reference is ScriptPackedArray packedArray)
             {
                 return packedArray.GetElementDatum(NumberIndex(index));
             }
+            if (receiver.IsNativeObject)
+                return GetNativeElement(receiver, ScriptDatum.FromNumber(index), context);
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
-                return indexed[NumberIndex(index)];
+                return TypeCheckOps.CheckVisible(indexed[NumberIndex(index)], context);
             }
             return GetNumericProperty(receiver, index, context);
         }
@@ -174,11 +184,13 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetElementIndex(ScriptDatum receiver, int index, in ScriptContext context)
         {
-            if (receiver.Reference is ScriptArray array) return array[index];
+            if (receiver.Reference is ScriptArray array) return TypeCheckOps.CheckVisible(array[index], context);
             if (ScriptPackedArray.TryRead(receiver.Reference, index, out var element)) return element;
+            if (receiver.IsNativeObject)
+                return GetNativeElement(receiver, ScriptDatum.FromNumber(index), context);
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
-                return indexed[index];
+                return TypeCheckOps.CheckVisible(indexed[index], context);
             }
             return GetNumericProperty(receiver, index, context);
         }
@@ -190,6 +202,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum SetElementContext(ScriptDatum receiver, ScriptDatum index, ScriptContext context, ScriptDatum value)
         {
+            if (receiver.IsNativeObject) return SetNativeElement(receiver, index, context, value);
             if (receiver.Reference is ScriptArray array)
             {
                 if (TryIndex(index, out var offset)) array.SetElement(offset, in value);
@@ -231,6 +244,8 @@ namespace AuroraScript.Runtime
                 packedArray.SetElementDatum(NumberIndex(index), value);
                 return value;
             }
+            if (receiver.IsNativeObject)
+                return SetNativeElement(receiver, ScriptDatum.FromNumber(index), context, value);
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
                 ((ScriptObject)indexed).EnsureWritable();
@@ -261,6 +276,8 @@ namespace AuroraScript.Runtime
                 packedArray.SetElementDatum(index, value);
                 return value;
             }
+            if (receiver.IsNativeObject)
+                return SetNativeElement(receiver, ScriptDatum.FromNumber(index), context, value);
             if (receiver.Reference is IAuroraNativeIndexer indexed)
             {
                 ((ScriptObject)indexed).EnsureWritable();
@@ -270,12 +287,31 @@ namespace AuroraScript.Runtime
             return SetNumericProperty(receiver, index, context, value);
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ScriptDatum GetNativeElement(ScriptDatum receiver, ScriptDatum index, ScriptContext context)
+        {
+            var members = NativeMembers.Resolve(receiver, context);
+            return members.Indexable && TryIndex(index, out var i)
+                ? TypeCheckOps.CheckVisible(((IAuroraNativeIndexer)receiver.Reference)[i], context)
+                : members.Get(receiver.Reference, context, ScriptDatum.ToString(index));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ScriptDatum SetNativeElement(ScriptDatum receiver, ScriptDatum index, ScriptContext context, ScriptDatum value)
+        {
+            var members = NativeMembers.Resolve(receiver, context);
+            if (members.Indexable && TryIndex(index, out var i))
+                ((IAuroraNativeIndexer)receiver.Reference)[i] = value;
+            else members.Set(receiver.Reference, context, ScriptDatum.ToString(index), value);
+            return value;
+        }
+
         // Keep the context by reference until we actually dispatch a property.
         // Numeric property keys use Number formatting, including culture and negative zero.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum GetNumericProperty(ScriptDatum receiver, double index, in ScriptContext context)
         {
-            return ScriptDatum.ToObject(receiver).GetPropertyDatum(context, index.ToString());
+            return TypeCheckOps.CheckVisible(ScriptDatum.ToObject(receiver).GetPropertyDatum(context, index.ToString()), context);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -289,7 +325,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum GetNumericProperty(ScriptDatum receiver, int index, in ScriptContext context)
         {
-            return ScriptDatum.ToObject(receiver).GetPropertyDatum(context, index.ToString());
+            return TypeCheckOps.CheckVisible(ScriptDatum.ToObject(receiver).GetPropertyDatum(context, index.ToString()), context);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -379,6 +415,14 @@ namespace AuroraScript.Runtime
             double delta,
             bool postfix)
         {
+            if (receiver.IsNativeObject)
+            {
+                var members = NativeMembers.Resolve(receiver, context);
+                var previous = members.Get(receiver.Reference, context, name);
+                var current = ValueOps.ChangeByOne(previous, delta);
+                members.Set(receiver.Reference, context, name, current);
+                return postfix ? previous : current;
+            }
             return ChangeProperty(ScriptDatum.ToObject(receiver), context, name, delta, postfix);
         }
 
@@ -433,9 +477,42 @@ namespace AuroraScript.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static void CopyProperties(ScriptObject target, ScriptDatum source)
-        {
+        public static void CopyProperties(ScriptObject target, ScriptDatum source) =>
             target.CopyPropertysFrom(ScriptDatum.ToObject(source), force: false);
+
+        internal static void CopyProperties(ScriptObject target, ScriptDatum source, ScriptContext context)
+        {
+            if (source.Kind == ValueKind.NativeObject)
+                CopyNativeProperties(ScriptDatum.FromObject(target), source, context);
+            else
+                CopyProperties(target, source);
+        }
+
+        // Object spread and assign share the same exported view and ordinary write rules.
+        internal static void CopyNativeProperties(ScriptDatum target, ScriptDatum source, ScriptContext context)
+        {
+            var reader = source.Kind == ValueKind.NativeObject ? NativeMembers.Resolve(source, context) : null;
+            var writer = target.Kind == ValueKind.NativeObject ? NativeMembers.Resolve(target, context) : null;
+            var keys = reader == null ? source.Object.OwnEnumerableKeys() : reader.GetEnumerator(source.Reference);
+            while (keys.NextValue(out var key))
+            {
+                if (key.Kind != ValueKind.String) continue;
+                var name = key.StringText;
+                var value = reader == null ? GetProperty(source.Object, context, name) :
+                    reader.Get(source.Reference, context, name);
+                if (writer == null) target.Object.SetPropertyDatum(context, name, value);
+                else writer.Set(target.Reference, context, name, value);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool Includes(ScriptDatum collection, ScriptDatum value, ScriptContext context)
+        {
+            if (collection.Kind != ValueKind.NativeObject) return Includes(collection, value);
+            var keys = NativeMembers.Resolve(collection, context).GetEnumerator(collection.Reference);
+            while (keys.NextValue(out var key))
+                if (key.Equals(value)) return true;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -485,6 +562,11 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void DeleteProperty(ScriptContext context, ScriptDatum receiver, string name)
         {
+            if (receiver.IsNativeObject)
+            {
+                NativeMembers.Resolve(receiver, context).Delete(receiver.Reference, name);
+                return;
+            }
             var instance = ScriptDatum.ToObject(receiver);
             if (instance is ScriptArray array && int.TryParse(name, out var index)) array.Remove(index);
             else if (instance is ScriptPackedArray && int.TryParse(name, out _))
@@ -495,6 +577,14 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void DeleteElement(ScriptContext context, ScriptDatum receiver, ScriptDatum index)
         {
+            if (receiver.IsNativeObject)
+            {
+                var members = NativeMembers.Resolve(receiver, context);
+                if (members.Indexable && TryIndex(index, out _))
+                    throw new AuroraRuntimeException("Cannot delete a native index.");
+                members.Delete(receiver.Reference, ScriptDatum.ToString(index));
+                return;
+            }
             var instance = ScriptDatum.ToObject(receiver);
             if (instance is ScriptArray array && TryIndex(index, out var numericIndex))
             {

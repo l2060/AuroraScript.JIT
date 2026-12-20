@@ -1,8 +1,18 @@
 ﻿@module(MAIN);
 
+import scriptDamage from "./damage-script";
+import nativeDamage from "./damage-native";
+
 var Array _testCases = [];
 
 export func main() {
+	// 攻击者 7 对目标 42 发起一次两段连击。每种实现都向 CLR 提交 270 和 80。
+	const battle = new DamageSink();
+	const scriptTotal = scriptDamage.combo(battle, 7, 42, 100, 1);
+	const nativeTotal = nativeDamage.combo(battle, 7, 42, 100, 1);
+	console.log(`Script chain damage: ${scriptTotal}`);
+	console.log(`NativeType chain damage: ${nativeTotal}`);
+
 	var modules = global.modules;
 	var moduleNames = Object.keys(modules);
 	console.log('===============================================================');

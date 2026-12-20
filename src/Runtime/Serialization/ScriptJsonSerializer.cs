@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Backend;
 using AuroraScript.Runtime.Interop;
 using AuroraScript.Runtime.Types;
 using System;
@@ -22,6 +23,9 @@ namespace AuroraScript.Runtime.Serialization
 
         [ThreadStatic]
         private static HashSet<ScriptObject> s_visited;
+
+        [ThreadStatic]
+        private static HashSet<object> s_visitedNative;
 
         private const int MaxRetainedBufferSize = 1024 * 1024;
 
@@ -251,6 +255,9 @@ namespace AuroraScript.Runtime.Serialization
                 case ValueKind.UInt64:
                     writer.WriteNumberValue(datum.UInt64);
                     return;
+                case ValueKind.NativeObject:
+                    WriteNativeObject(writer, datum.Reference, context);
+                    return;
                 case ValueKind.String:
                 case ValueKind.Date:
                 case ValueKind.Regex:
@@ -266,6 +273,34 @@ namespace AuroraScript.Runtime.Serialization
                 default:
                     writer.WriteStringValue(ScriptDatum.ToString(datum));
                     return;
+            }
+        }
+
+        private void WriteNativeObject(Utf8JsonWriter writer, object value, in ScriptSerializationContext context)
+        {
+            var members = HostExportCatalog.Metadata(context.Options).RequirePlain(value);
+            var visited = s_visitedNative ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+            if (!visited.Add(value))
+            {
+                WriteCircularReference(writer, null, context);
+                return;
+            }
+            try
+            {
+                writer.WriteStartObject();
+                var keys = members.GetEnumerator(value);
+                while (keys.NextValue(out var key))
+                {
+                    var name = key.StringText;
+                    var property = members.Get(value, null, name);
+                    writer.WritePropertyName(name);
+                    WriteDatum(writer, in property, context);
+                }
+                writer.WriteEndObject();
+            }
+            finally
+            {
+                visited.Remove(value);
             }
         }
 

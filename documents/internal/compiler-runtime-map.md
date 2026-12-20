@@ -51,6 +51,7 @@ Use this map when changing language behavior.
 - NativeType / NativePackage validation: `src/Hosting/NativeExportType.cs`
 - Opt-in extension packages (`fs`, `http`): `src/Core/NativePackages.cs`, `src/Core/NativePackageRegistry.cs`, `src/Source/NativePackageScriptSourceResolver.cs`
 - Compiler native-type catalog: `src/Compiler/Backend/HostExportCatalog.cs`; application types come from `CompilerOptions.NativeTypes` (`AddNativeType` / `WithNativeTypes` / `ClearNativeTypes`)
+- NativeType business inheritance and optional dynamic properties in [NativeMembers](../../src/Runtime/NativeMembers.cs) and [NativeDynamicFields](../../src/Runtime/Property/NativeDynamicFields.cs). See the [contract](native-type-composition.md) and [verification checklist](native-type-composition-tasks.md).
 - Hot-patch graph and path matching: `src/Compiler/IncrementalCompiler.cs`, `src/Compiler/Backend/Emission/HotPatchEmitter.cs`
 
 ## Tests To Update

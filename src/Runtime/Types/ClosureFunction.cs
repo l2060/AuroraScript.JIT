@@ -424,7 +424,8 @@ namespace AuroraScript.Runtime.Types
         {
             try
             {
-                return InvokeSpan(ctx, args);
+                TypeCheckOps.CheckArguments(args, ctx);
+                return TypeCheckOps.CheckVisible(InvokeSpan(ctx, args), ctx);
             }
             catch (Exception ex)
             {
@@ -457,7 +458,7 @@ namespace AuroraScript.Runtime.Types
         /// Invokes the closure from a new root context with the specified user state. Use this
         /// overload when the invocation outlives the active script call stack.
         /// </summary>
-        public ScriptDatum InvokeClrDetached(ScriptObject userState, params ReadOnlySpan<ScriptDatum> args)
+        public ScriptDatum InvokeClrDetached(object userState, params ReadOnlySpan<ScriptDatum> args)
         {
             var ctx = Domain.ContextPool.Rent(Domain, userState, Module, null);
             try
@@ -476,7 +477,7 @@ namespace AuroraScript.Runtime.Types
         /// allowing the caller to preserve the ordinary dynamic ABI.
         /// </summary>
         internal bool TryInvokeNativeDetached<T1, T2>(
-            ScriptObject userState,
+            object userState,
             T1 argument1,
             T2 argument2)
         {

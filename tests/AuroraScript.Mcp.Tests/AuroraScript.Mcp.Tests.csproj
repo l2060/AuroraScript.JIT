@@ -18,6 +18,7 @@
     <ProjectReference Include="..\..\src\AuroraScript.csproj" />
     <Compile Include="../AuroraScript.Tests/Host/OverloadProbe.cs" Link="Host/OverloadProbe.cs" />
     <Compile Include="../../examples/Native.cs" Link="Host/Native.cs" />
+    <Compile Include="../../examples/BattleExample.cs" Link="Host/BattleExample.cs" />
     <ProjectReference Include="..\..\language-tools\AuroraScript.Mcp\AuroraScript.Mcp.csproj" AdditionalProperties="AuroraSkipPackToolAfterBuild=true" />
   </ItemGroup>
 

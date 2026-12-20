@@ -323,6 +323,9 @@ namespace AuroraScript.Runtime.Interop
                     ScriptDatum.WriteAsClrBonding(ref datum, WrapDelegate(handler));
                     return;
 
+                case IAuroraNativeInstance:
+                    throw new InvalidOperationException("Use AuroraEngine.ToNativeDatum to expose a NativeType instance.");
+
                 case IDictionary dictionary:
                     ScriptDatum.WriteAsObject(ref datum, ConvertDictionary(dictionary));
                     return;

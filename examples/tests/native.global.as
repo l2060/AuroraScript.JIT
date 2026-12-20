@@ -1,5 +1,16 @@
 @global();
 
+declare type Actor {
+    var int32 hp;
+    func hit(int32 damage) int32;
+}
+
+declare type Boss {
+    var int32 hp;
+    var int32 phase;
+    func hit(int32 damage) int32;
+}
+
 /// Straight-alpha RGBA channels in [0, 255]. Packed values use 0xRRGGBBAA.
 declare type Color {
     /// Creates a color from red, green, blue and optional alpha channels.
@@ -39,6 +50,24 @@ declare type Color {
     static func fromHex(String text) Color;
     /// Unpacks an unsigned 0xRRGGBBAA value.
     static func fromRgba(uint32 value) Color;
+}
+
+/// Reusable damage builder. Finish a hit before starting the next one.
+declare type DamageChain {
+    constructor();
+    func armor(Number reduction) DamageChain;
+    /// Starts a new hit and resets all modifiers.
+    func begin(int32 source, int32 target, Number power) DamageChain;
+    func crit(Number multiplier) DamageChain;
+    func scale(Number factor) DamageChain;
+    func submit(DamageSink sink) Number;
+}
+
+/// Receives the final damage of each hit in this battle.
+declare type DamageSink {
+    constructor();
+    /// Applies one hit synchronously and returns the damage dealt.
+    func submit(int32 source, int32 target, Number damage, Boolean critical) Number;
 }
 
 declare type Stats {

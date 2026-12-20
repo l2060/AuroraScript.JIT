@@ -54,8 +54,9 @@ namespace AuroraScript.Runtime.Serialization
             _segments[--_count] = default;
         }
 
-        internal string Format()
+        internal readonly string Format()
         {
+            if (_count == 0) return "$";
             var builder = new StringBuilder(16 + (_count * 8));
             builder.Append('$');
             for (var index = 0; index < _count; index++)

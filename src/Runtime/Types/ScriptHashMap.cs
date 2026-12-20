@@ -179,6 +179,7 @@ namespace AuroraScript.Runtime.Types
                     ValueKind.Int64 => x.Int64 == y.Int64,
                     ValueKind.UInt64 => x.UInt64 == y.UInt64,
                     ValueKind.String => string.Equals(x.StringText, y.StringText, StringComparison.Ordinal),
+                    ValueKind.NativeObject => ReferenceEquals(x.Reference, y.Reference),
                     _ => ReferenceEquals(x.Object, y.Object),
                 };
             }
@@ -193,6 +194,7 @@ namespace AuroraScript.Runtime.Types
                     ValueKind.Int64 => obj.Int64.GetHashCode(),
                     ValueKind.UInt64 => obj.UInt64.GetHashCode(),
                     ValueKind.String => obj.StringText.GetHashCode(StringComparison.Ordinal),
+                    ValueKind.NativeObject => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Reference),
                     _ => obj.Object?.GetHashCode() ?? 0,
                 };
             }

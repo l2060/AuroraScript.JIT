@@ -13,6 +13,17 @@ public class NativeApiTests(McpHost host)
     private static string Source => Options.Compiler.GenerateNativeDeclarations();
 
     [Fact]
+    public async Task InheritedNativeTypeExportsAreVisibleOnce()
+    {
+        var source = EngineOptions.Default.WithCompiler(c => c.AddNativeType<Boss>().AddNativeType<Actor>())
+            .Compiler.GenerateNativeDeclarations();
+        Assert.Equal(source, await host.Text("generate_native_declarations", new { source }));
+        var type = await host.Tool("get_native_type", new { source, name = "Boss" });
+        var names = type["members"]!.AsArray().Select(m => m!["name"]!.ToString()).Order().ToArray();
+        Assert.Equal(new[] { "hit", "hp", "phase" }, names);
+    }
+
+    [Fact]
     public async Task HostOverloadsRoundTripThroughTheMcpProcess()
     {
         var options = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(global::AuroraScript.Tests.Host.OverloadProbe)));

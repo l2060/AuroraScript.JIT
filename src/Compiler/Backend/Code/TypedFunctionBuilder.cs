@@ -1261,6 +1261,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         break;
                     case GetPropertyExpression property:
                         var propertyObjectType = AnalyzeExpression(property.Object);
+                        CheckNativeMember(property.Object, property.Property);
                         BindLoadedConstant(property);
                         type = _function.CompileTimeProperties.TryGetValue(
                                 property,
@@ -1291,6 +1292,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         break;
                     case SetPropertyExpression property:
                         AnalyzeExpression(property.Object);
+                        CheckNativeMember(property.Object, property.Property);
                         type = AnalyzeExpression(property.Value);
                         if (_nativeObjectTypes?.ContainsKey(property.Object) == true)
                             MarkNonNull(property.Object, property);
@@ -1668,7 +1670,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     case TypedDocumentExpression tdoc
                         when !string.IsNullOrEmpty(tdoc.TypeName) &&
                             _hostExports.TryGetNativeObject(tdoc.TypeName, out var documentType) &&
-                            typeof(INativeTypedDocument).IsAssignableFrom(documentType.ClrType):
+                            !documentType.ClrType.IsAbstract && typeof(INativeTypedDocument).IsAssignableFrom(documentType.ClrType):
                         return documentType;
                     case CheckExpression check
                         when TypeReferenceFacts.TryGetNativeObject(
@@ -1678,14 +1680,14 @@ namespace AuroraScript.Compiler.Backend.Code
                         return asserted;
                     case FunctionCallExpression call
                         when TryGetNativeMethodCall(call, out _, out var method) &&
-                            method.ReturnKind == AuroraExportValueKind.Object &&
+                            method.ReturnKind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject &&
                             _hostExports.TryGetNativeObject(
                                 method.Method.ReturnType,
                                 out var returned):
                         return returned;
                     case FunctionCallExpression call
                         when TryGetHostExport(call, out var export) &&
-                            export.ReturnKind == AuroraExportValueKind.Object &&
+                            export.ReturnKind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject &&
                             _hostExports.TryGetNativeObject(
                                 export.Method.ReturnType,
                                 out var returned):
@@ -1714,7 +1716,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                 property.Property,
                                 out var memberName):
                         if (receiver.TryGetField(memberName, out var field) &&
-                            field.Kind == AuroraExportValueKind.Object &&
+                            field.Kind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject &&
                             _hostExports.TryGetNativeObject(
                                 field.Field.FieldType,
                                 out var fieldType))
@@ -1722,7 +1724,7 @@ namespace AuroraScript.Compiler.Backend.Code
                             return fieldType;
                         }
                         if (receiver.TryGetGetter(memberName, out var getter) &&
-                            getter.ReturnKind == AuroraExportValueKind.Object &&
+                            getter.ReturnKind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject &&
                             _hostExports.TryGetNativeObject(
                                 getter.Method.ReturnType,
                                 out var getterType))
@@ -1861,6 +1863,17 @@ namespace AuroraScript.Compiler.Backend.Code
                 return false;
             }
 
+            private void CheckNativeMember(Expression receiver, Expression property)
+            {
+                // A derived contract can still add members. Computed keys always use runtime resolution.
+                if (property is NameExpression name &&
+                    _nativeObjectTypes?.TryGetValue(receiver, out var type) == true &&
+                    type.Plain is { Extensible: false } members && type.ClrType.IsSealed &&
+                    !members.Contains(name.Identifier.Value))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, name,
+                        $"NativeType '{type.TypeName}' has no member '{name.Identifier.Value}'.");
+            }
+
             private static FlowValueType GetNativeFlowType(AuroraExportValueKind kind)
             {
                 return kind switch
@@ -1874,7 +1887,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     AuroraExportValueKind.UInt64 => FlowValueType.UInt64,
                     AuroraExportValueKind.Boolean => FlowValueType.Boolean,
                     AuroraExportValueKind.String => FlowValueType.String,
-                    AuroraExportValueKind.Object => FlowValueType.Object,
+                    AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject => FlowValueType.Object,
                     _ => FlowValueType.Dynamic
                 };
             }
@@ -2403,7 +2416,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     candidate != null;
                     candidate = candidate.NextOverload)
                 {
-                    if (candidate.ReturnKind != AuroraExportValueKind.Object ||
+                    if (candidate.ReturnKind is not (AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject) ||
                         returnType != null &&
                         returnType != candidate.Method.ReturnType)
                     {

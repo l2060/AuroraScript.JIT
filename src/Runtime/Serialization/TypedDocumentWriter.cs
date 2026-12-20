@@ -184,13 +184,13 @@ namespace AuroraScript.Runtime.Serialization
                     return;
             }
 
-            var scriptObject = value.Object;
-            if (scriptObject == null)
+            var reference = value.Reference;
+            if (reference == null)
             {
                 throw Error("Object-backed datum has no value.");
             }
 
-            switch (scriptObject)
+            switch (reference)
             {
                 case ScriptArray array:
                     WriteArray(array);
@@ -249,13 +249,11 @@ namespace AuroraScript.Runtime.Serialization
                 case INativeTypedDocument typedDocument:
                     WriteNativeTypedDocument(typedDocument);
                     return;
+                case ScriptObject plain when plain.GetType() == typeof(ScriptObject):
+                    WriteObject(plain);
+                    return;
                 default:
-                    if (scriptObject.GetType() == typeof(ScriptObject))
-                    {
-                        WriteObject(scriptObject);
-                        return;
-                    }
-                    throw Error($"Runtime value '{scriptObject.GetType().FullName}' is not supported by TDoc.");
+                    throw Error($"Runtime value '{reference.GetType().FullName}' is not supported by TDoc.");
             }
         }
 
@@ -427,6 +425,19 @@ namespace AuroraScript.Runtime.Serialization
                 }
             }
 
+            return writtenCount;
+        }
+
+        internal int WriteNativeDynamicMembers(Hosting.IDynamicExtensible value, int writtenCount)
+        {
+            var fields = _engine.GetNativeMembers(value).Extensions(value);
+            if (fields == null) return writtenCount;
+            foreach (ref readonly var property in fields.Properties)
+            {
+                if (TryWriteNativeMember(property.Name, fields.GetAt(property.Meta.Slot),
+                    property.Meta.Writable, writtenCount == 0))
+                    writtenCount++;
+            }
             return writtenCount;
         }
 
@@ -959,8 +970,8 @@ namespace AuroraScript.Runtime.Serialization
                     return false;
             }
 
-            var scriptObject = value.Object;
-            switch (scriptObject)
+            var reference = value.Reference;
+            switch (reference)
             {
                 case ScriptInt32Array:
                     typeName = "Int32Array";
@@ -1037,7 +1048,7 @@ namespace AuroraScript.Runtime.Serialization
                     when _engine.TypedDocuments.TryGet(typedDocument.GetType(), out var native):
                     typeName = native.TypeName;
                     return true;
-                case ScriptObject when scriptObject.GetType() == typeof(ScriptObject):
+                case ScriptObject when reference.GetType() == typeof(ScriptObject):
                     typeName = "Object";
                     return true;
                 default:
@@ -1053,11 +1064,11 @@ namespace AuroraScript.Runtime.Serialization
                 return true;
             }
 
-            var scriptObject = value.Object;
-            if (scriptObject == null) return false;
-            if (scriptObject is ScriptDate or ScriptRegex) return true;
+            var reference = value.Reference;
+            if (reference == null) return false;
+            if (reference is ScriptDate or ScriptRegex) return true;
 
-            var identity = scriptObject is ClrInstanceObject clr ? clr.Instance : scriptObject;
+            var identity = reference is ClrInstanceObject clr ? clr.Instance : reference;
             return identity != null && _visited.Add(identity);
         }
 

@@ -33,7 +33,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             _nativeExtractors ??= new();
             if (!_nativeExtractors.TryGetValue(type, out var method))
             {
-                method = typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.GetNullableNativeObject)).MakeGenericMethod(type);
+                method = typeof(TypeCheckOps).GetMethod(typeof(Runtime.Types.ScriptObject).IsAssignableFrom(type)
+                    ? nameof(TypeCheckOps.GetNullableNativeObject)
+                    : nameof(TypeCheckOps.GetNativeReference)).MakeGenericMethod(type);
                 _nativeExtractors.Add(type, method);
             }
             return method;

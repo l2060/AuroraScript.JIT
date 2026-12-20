@@ -113,7 +113,13 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             if (TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var native))
             {
-                _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckNativeObject)).MakeGenericMethod(native.ClrType));
+                if (native.Plain != null)
+                {
+                    _il.Emit(OpCodes.Ldarg_0);
+                    _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckNativeReference),
+                        BindingFlags.Static | BindingFlags.NonPublic).MakeGenericMethod(native.ClrType));
+                }
+                else _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckNativeObject)).MakeGenericMethod(native.ClrType));
                 return;
             }
             if (TypeReferenceFacts.TryGetClrType(_session.CompileSession.HostExports, target, out var clr))
@@ -180,14 +186,14 @@ namespace AuroraScript.Compiler.Backend.Emission
 
             if (value != null && TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var native))
             {
-                if (preferred == StackValueKind.Object)
+                if (preferred == NativeReferenceKind(native))
                 {
                     EmitNativeObjectReference(value, native);
-                    return StackValueKind.Object;
+                    return preferred;
                 }
                 var kind = EmitExpression(value, StackValueKind.Datum);
                 ConvertToDatum(kind);
-                if (!(kind == StackValueKind.Object && ReferenceEquals(_code.GetNativeObjectType(value), native)) &&
+                if (!(kind == NativeReferenceKind(native) && IsNativeAssignable(value, native)) &&
                     !HasCheckedContract(value, target))
                     EmitDatumBoundary(target);
                 return StackValueKind.Datum;
@@ -264,11 +270,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (FlowValueTypeFacts.TryGetCheckedType(target.Name, out var builtin))
                 return EmitBuiltinBoundary(builtin, FlowValueTypeFacts.FromCheckedType(builtin), preferred);
 
-            if (preferred == StackValueKind.Object &&
+            if (preferred is StackValueKind.Object or StackValueKind.NativeObject &&
                 TypeReferenceFacts.TryGetNativeObject(_session.CompileSession.HostExports, target, out var native))
             {
-                _il.Emit(OpCodes.Call, _session.GetNativeExtractor(native.ClrType));
-                return StackValueKind.Object;
+                EmitArgumentCheck(_il, _session.GetNativeExtractor(native.ClrType));
+                return NativeReferenceKind(native);
             }
             EmitDatumBoundary(target, materializeCallable: materializeCallable);
             return StackValueKind.Datum;
@@ -414,7 +420,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         ConvertToDatum(kind);
                         if (_locals[slot.Value].LocalType != typeof(ScriptDatum))
                         {
-                            _il.Emit(OpCodes.Call, _session.GetNativeExtractor(_locals[slot.Value].LocalType));
+                            EmitArgumentCheck(_il, _session.GetNativeExtractor(_locals[slot.Value].LocalType));
                         }
                     }
                     break;

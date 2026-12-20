@@ -10,6 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- This probe targets the new host API. Keep the baseline loader independent. -->
+    <Compile Remove="native-composition\**\*.cs" />
     <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
   </ItemGroup>
 

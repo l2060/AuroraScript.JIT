@@ -86,6 +86,9 @@ namespace AuroraScript.Hosting
 
         /// <summary>True when script assignment to the member is ignored.</summary>
         public bool IsReadOnly { get; }
+
+        /// <summary>Includes the field in the instance's enumerable keys.</summary>
+        public bool Enumerable { get; set; } = true;
     }
 
     /// <summary>
@@ -150,5 +153,11 @@ namespace AuroraScript.Hosting
 
         /// <summary>True when surplus script arguments must use the dynamic adapter.</summary>
         public bool UseDynamicForExtraArguments { get; set; }
+
+        /// <summary>Generated adapter for a plain CLR instance.</summary>
+        public string AdapterName { get; set; }
+
+        /// <summary>Includes the member in the instance's enumerable keys.</summary>
+        public bool Enumerable { get; set; }
     }
 }

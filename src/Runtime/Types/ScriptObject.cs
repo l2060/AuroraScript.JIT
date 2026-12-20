@@ -633,18 +633,7 @@ namespace AuroraScript.Runtime.Types
         /// <returns>A <see cref="ScriptEnumerator"/> containing enumerable property keys.</returns>
         public virtual ScriptEnumerator GetEnumerator()
         {
-            if (!Immutable && !HasEnumerablePrototypeProperties())
-            {
-                var dynamicKeys = hiddenClass.EnumerableKeys;
-                if (this is not IAuroraNativeInstance) return new ScriptEnumerator(dynamicKeys);
-                var nativeKeys = NativeEnumerableKeys;
-                if (dynamicKeys.Length == 0) return new ScriptEnumerator(nativeKeys);
-                if (nativeKeys.Length == 0) return new ScriptEnumerator(dynamicKeys);
-                var keys = new ScriptDatum[nativeKeys.Length + dynamicKeys.Length];
-                nativeKeys.CopyTo(keys, 0);
-                dynamicKeys.CopyTo(keys, nativeKeys.Length);
-                return new ScriptEnumerator(keys);
-            }
+            if (!Immutable && !HasEnumerablePrototypeProperties()) return OwnEnumerableKeys();
 
             var result = new List<ScriptDatum>();
             var seenKeys = new HashSet<string>();
@@ -697,6 +686,18 @@ namespace AuroraScript.Runtime.Types
             var list = new List<string>(8);
             CollectEnumerationKeys(list);
             return list;
+        }
+
+        // Property copying never treats array elements or map entries as property names.
+        internal ScriptEnumerator OwnEnumerableKeys()
+        {
+            if (Immutable) return default;
+            var dynamicKeys = hiddenClass.EnumerableKeys;
+            if (this is not IAuroraNativeInstance) return new ScriptEnumerator(dynamicKeys);
+            var nativeKeys = NativeEnumerableKeys;
+            if (dynamicKeys.Length == 0) return new ScriptEnumerator(nativeKeys);
+            if (nativeKeys.Length == 0) return new ScriptEnumerator(dynamicKeys);
+            return new ScriptEnumerator(nativeKeys, dynamicKeys);
         }
 
         internal ReadOnlySpan<HiddenProperty> OwnProperties => hiddenClass.Properties;

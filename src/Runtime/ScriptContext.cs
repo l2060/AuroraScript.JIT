@@ -84,8 +84,14 @@ namespace AuroraScript.Runtime
         /// <summary> The current script module being executed. </summary>
         public ScriptModule Module;
 
-        /// <summary> A user-defined state object associated with this execution context. </summary>
-        public ScriptObject UserState;
+        private object _userState;
+
+        /// <summary>The current script object or registered NativeType instance, if any.</summary>
+        public object UserState
+        {
+            get => _userState;
+            set => _userState = Engine.ValidateUserState(value);
+        }
 
         /// <summary> An array of captured values (upvalues) available to the current function. </summary>
         internal Upvalue[] Upvalues;
@@ -107,7 +113,7 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// Initializes a new instance of the <see cref="ScriptContext"/> class with detailed execution parameters.
         /// </summary>
-        internal ScriptContext(ScriptDomain domain, ScriptObject userState, ScriptModule module, ClosureFunction closure = null)
+        internal ScriptContext(ScriptDomain domain, object userState, ScriptModule module, ClosureFunction closure = null)
         {
             Reset(domain, userState, module, closure);
         }
@@ -123,7 +129,7 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// Initializes a new instance of the <see cref="ScriptContext"/> class for a domain and specific user state.
         /// </summary>
-        public ScriptContext(ScriptDomain domain, ScriptObject userState)
+        public ScriptContext(ScriptDomain domain, object userState)
         {
             Reset(domain, userState, null, null);
         }
@@ -153,7 +159,7 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// Creates a new child execution context with a specific module, closure, and user state.
         /// </summary>
-        public ScriptContext With(ScriptModule module, ClosureFunction closure, ScriptObject userState)
+        public ScriptContext With(ScriptModule module, ClosureFunction closure, object userState)
         {
             var next = Domain.ContextPool.Rent(Domain, userState ?? UserState, module, closure);
             LinkNext(next);
@@ -178,12 +184,12 @@ namespace AuroraScript.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void Reset(ScriptDomain domain, ScriptObject userState, ScriptModule module, ClosureFunction closure)
+        internal void Reset(ScriptDomain domain, object userState, ScriptModule module, ClosureFunction closure)
         {
             Domain = domain;
             Engine = domain.Engine;
             Global = domain.Global;
-            UserState = userState;
+            _userState = ReferenceEquals(userState, domain.UserState) ? userState : Engine.ValidateUserState(userState);
             Module = module;
             Target = closure;
             DirectName = null;
@@ -260,7 +266,7 @@ namespace AuroraScript.Runtime
             Target = frame.Target;
             DirectName = frame.DirectName;
             Upvalues = frame.Upvalues;
-            UserState = frame.UserState;
+            _userState = frame.UserState;
             Location = frame.Location;
         }
 
@@ -330,6 +336,7 @@ namespace AuroraScript.Runtime
             }
             _exceptionStack = null;
             _isActive = false;
+            _userState = null;
             Domain.ContextPool.Return(this);
         }
 
@@ -480,7 +487,7 @@ namespace AuroraScript.Runtime
                 ClosureFunction target,
                 string directName,
                 Upvalue[] upvalues,
-                ScriptObject userState,
+                object userState,
                 long location)
             {
                 Module = module;
@@ -495,7 +502,7 @@ namespace AuroraScript.Runtime
             public ClosureFunction Target { get; }
             public string DirectName { get; }
             public Upvalue[] Upvalues { get; }
-            public ScriptObject UserState { get; }
+            public object UserState { get; }
             public long Location { get; }
         }
 
