@@ -149,13 +149,17 @@ public sealed class HostArgumentTests
         ScriptAssert.Equal(13, imported.Invoke(domain, objects));
         ScriptAssert.Equal(13, imported.Invoke(domain, raw));
 
-        double Run() => domain.Execute("TEST", "last", objects).Number + block.Invoke(domain, objects).Number;
-        for (var i = 0; i < 64; i++) Assert.Equal(20, Run());
+        var symbol = new ScriptMethodSymbol("TEST", "last");
+        var bound = domain.BindMethod(symbol);
+        double Run() => domain.Execute("TEST", "last", objects).Number + block.Invoke(domain, objects).Number
+            + domain.Execute(symbol, objects).Number + domain.Execute(symbol, raw).Number
+            + bound.Invoke(objects).Number + bound.Invoke(raw).Number;
+        for (var i = 0; i < 64; i++) Assert.Equal(60, Run());
         var before = GC.GetAllocatedBytesForCurrentThread();
         var sum = 0d;
         for (var i = 0; i < 1000; i++) sum += Run();
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(20000, sum);
+        Assert.Equal(60000, sum);
         if (count <= HostArgumentBuffer.Capacity) Assert.Equal(0, allocated);
     }
 

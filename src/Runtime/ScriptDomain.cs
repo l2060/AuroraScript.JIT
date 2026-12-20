@@ -122,6 +122,12 @@ namespace AuroraScript.Runtime
         public ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptObject> arguments)
         {
             var closure = ResolveMethod(moduleName, methodName, out var module);
+            return InvokeObjects(module, closure, userState, arguments);
+        }
+
+        internal ScriptDatum InvokeObjects(ScriptModule module, ClosureFunction closure, object userState,
+            ReadOnlySpan<ScriptObject> arguments)
+        {
             if (closure == null) return ScriptDatum.Null;
             var arity = closure.DeclaredArity;
             if (arity >= 0 && arguments.Length > arity && !closure.ChecksArgumentCount)
@@ -162,28 +168,87 @@ namespace AuroraScript.Runtime
             return closure == null ? ScriptDatum.Null : Invoke(module, closure, userState, arguments);
         }
 
+        /// <summary>Executes the current export with the domain's default state and no arguments.</summary>
+        public ScriptDatum Execute(ScriptMethodSymbol symbol) =>
+            Execute(symbol, UserState, ReadOnlySpan<ScriptDatum>.Empty);
+
+        /// <summary>Executes the current export with the domain's default state and script object arguments.</summary>
+        public ScriptDatum Execute(ScriptMethodSymbol symbol, ReadOnlySpan<ScriptObject> arguments) =>
+            Execute(symbol, UserState, arguments);
+
+        /// <summary>Executes the current export with the domain's default state and raw arguments.</summary>
+        public ScriptDatum Execute(ScriptMethodSymbol symbol, params ReadOnlySpan<ScriptDatum> arguments) =>
+            Execute(symbol, UserState, arguments);
+
+        /// <summary>Executes the current export with an explicit state and no arguments.</summary>
+        public ScriptDatum Execute(ScriptMethodSymbol symbol, object userState) =>
+            Execute(symbol, userState, ReadOnlySpan<ScriptDatum>.Empty);
+
+        /// <summary>Executes the current export with an explicit state and script object arguments.</summary>
+        public ScriptDatum Execute(ScriptMethodSymbol symbol, object userState, params ReadOnlySpan<ScriptObject> arguments)
+        {
+            var closure = ResolveMethod(symbol, out var module);
+            return InvokeObjects(module, closure, userState, arguments);
+        }
+
+        /// <summary>Executes the current export with an explicit state and raw arguments.</summary>
+        public ScriptDatum Execute(ScriptMethodSymbol symbol, object userState, params ReadOnlySpan<ScriptDatum> arguments)
+        {
+            var closure = ResolveMethod(symbol, out var module);
+            return closure == null ? ScriptDatum.Null : Invoke(module, closure, userState, arguments);
+        }
+
+        private ClosureFunction ResolveMethod(ScriptMethodSymbol symbol, out ScriptModule module)
+        {
+            ArgumentNullException.ThrowIfNull(symbol);
+            if (!Global.TryGetModule(symbol.ModuleName, ref symbol.ModulePosition, out module))
+                throw new AuroraException($"The module named {symbol.ModuleName} was not found");
+
+            var previous = Volatile.Read(ref symbol.MethodPosition);
+            var position = previous;
+            var closure = ResolveExport(module, symbol.MethodName, ref position);
+            if (previous != position) Volatile.Write(ref symbol.MethodPosition, position);
+            return closure;
+        }
+
         private ClosureFunction ResolveMethod(string moduleName, string methodName, out ScriptModule module)
         {
             if (!Global.TryGetModule(moduleName, out module))
-            {
                 throw new AuroraException($"The module named {moduleName} was not found");
-            }
 
-            // Read the current export once. Only a null result needs to
-            // distinguish an inaccessible member from a missing method.
+            var position = -1;
+            return ResolveExport(module, methodName, ref position);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ClosureFunction ResolveExport(ScriptModule module, string methodName, ref int position)
+        {
+            if (module.hiddenClass.TryGet(methodName, ref position, out var meta))
+            {
+                if (!meta.ModuleExport && !module.IsNativePackage) return null;
+                var property = module.GetOwnProperty(meta.Slot);
+                if (!property.IsAccessor && property.Datum.Reference is ClosureFunction closure)
+                    return closure;
+            }
+            return ResolveExportSlow(module, methodName);
+        }
+
+        // Preserve getter, binding and error semantics. A getter can change the export it reads.
+        internal static ClosureFunction ResolveExportSlow(ScriptModule module, string methodName)
+        {
             var method = module.GetPropertyDatum(null, methodName);
             if (method.Reference is ClosureFunction closure) return closure;
             if (method.Kind == ValueKind.Null)
             {
                 if (module.HasOwnProperty(methodName) && !module.CanRead(null, methodName))
                     return null;
-                throw new AuroraException($"The method {methodName} of the module {moduleName} does not exist");
+                throw new AuroraException($"The method {methodName} of the module {module.Name} does not exist");
             }
 
             throw new AuroraException($"{methodName} is not a valid script method");
         }
 
-        private ScriptDatum Invoke(ScriptModule module, ClosureFunction closure, object userState, ReadOnlySpan<ScriptDatum> arguments)
+        internal ScriptDatum Invoke(ScriptModule module, ClosureFunction closure, object userState, ReadOnlySpan<ScriptDatum> arguments)
         {
             var ctx = ContextPool.Rent(this, userState, module, null);
             try
@@ -194,6 +259,22 @@ namespace AuroraScript.Runtime
             {
                 ctx.Release();
             }
+        }
+
+        /// <summary>Binds an exported method to this domain and follows subsequent export changes.</summary>
+        /// <remarks>Ordinary exports are checked immediately. Getters run only on invocation.</remarks>
+        public ScriptMethod BindMethod(string moduleName, string methodName)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(moduleName);
+            ArgumentException.ThrowIfNullOrEmpty(methodName);
+            return new ScriptMethod(this, moduleName, methodName);
+        }
+
+        /// <summary>Binds a symbol to this domain with independent lookup state.</summary>
+        public ScriptMethod BindMethod(ScriptMethodSymbol symbol)
+        {
+            ArgumentNullException.ThrowIfNull(symbol);
+            return new ScriptMethod(this, symbol.ModuleName, symbol.MethodName, symbol);
         }
 
         /// <summary>

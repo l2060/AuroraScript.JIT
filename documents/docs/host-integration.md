@@ -166,6 +166,38 @@ var sum = domain.Execute("MAIN", "add", args.AsSpan());
 var next = domain.Execute("MAIN", "add", sum, ScriptDatum.FromNumber(1));
 ```
 
+For a frequently used export, create an `AuroraScript.Runtime.ScriptMethodSymbol` once. A host can declare the symbol before building the engine and share it across domains.
+
+```csharp
+public static class EntryPoints
+{
+    public static readonly ScriptMethodSymbol Add = new("MAIN", "add");
+}
+```
+
+```csharp
+var total = domain.Execute(EntryPoints.Add, args.AsSpan());
+var incremented = domain.Execute(EntryPoints.Add, total, ScriptDatum.FromNumber(1));
+```
+
+The symbol holds the two names and lookup positions. Each call checks those positions in the receiving domain and reads the current export, so the same symbol follows hot patches. A closure obtained from `GetMethod` retains the specific function resolved at that time. If engines with different layouts alternate frequently, separate symbol instances can avoid repeated searches. Sharing a symbol does not synchronize writes to script state.
+
+For repeated calls in one domain, bind once after creating the domain and reuse the returned `ScriptMethod`. Both `domain.BindMethod(EntryPoints.Add)` and `domain.BindMethod("MAIN", "add")` create a domain-specific binding. The symbol overload shares validated lookup positions with `Execute` during binding. Subsequent calls use the binding's own slots.
+
+```csharp
+var add = domain.BindMethod(EntryPoints.Add);
+var result = add.Invoke(10, 20);
+var overridden = add.InvokeWithState(new ScriptObject(), args.AsSpan());
+
+// Reuse an exclusively owned context for synchronous calls in the same domain.
+var context = new ScriptContext(domain);
+var again = add.Invoke(context, args.AsSpan());
+```
+
+Binding checks ordinary exports immediately and throws `AuroraException` for a missing, hidden or non-callable target. An export getter runs on invocation. A registry that requires ordered getter reads defers module resolution until invocation. The binding checks the current layouts and reads the current function on every call. If a patch changes the layout it resolves the names again. Invocation follows `Execute` visibility and error rules, including a null result if the member becomes internal.
+
+Keep a binding with its domain. Use a separate binding for each domain. `Invoke` takes script arguments, including positional `ScriptObject` values. Use `InvokeWithState` to override the default state. A caller-supplied context must be active, belong to the bound domain and remain exclusive to the synchronous call.
+
 `Execute`, `ClosureFunction.InvokeClr` and blocks without imports read a `ReadOnlySpan<ScriptDatum>` directly. Pass the domain explicitly for repeated calls to an unbound block.
 
 `Execute` and `CompiledBlock.Invoke` also accept `ReadOnlySpan<ScriptObject>`. The runtime converts the values needed by the callee to `ScriptDatum`. Fixed-parameter functions can ignore extra values. Rest parameters receive all remaining arguments and checked callbacks enforce their declared count.

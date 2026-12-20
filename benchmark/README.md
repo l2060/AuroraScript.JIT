@@ -1,3 +1,22 @@
+# Host method resolution
+
+```powershell
+dotnet build benchmark/Benchmark.csproj -c Release -p:GeneratePackageOnBuild=false
+dotnet benchmark/bin/Release/net10.0/Benchmark.dll --filter '*HostMethodBenchmarks*' --inProcess --affinity 1 --warmupCount 5 --iterationCount 7 --iterationTime 200
+```
+
+Each batch replays the same 4,096 seeded choices among 1, 64 or 256 exports.
+Setup creates one reusable `ScriptMethodSymbol` and one domain-bound `ScriptMethod`
+per export. It checks the resolved closures and results before measurement.
+The bind benchmarks create new bindings from names or warmed symbols and store
+them in a preallocated array. The resolve benchmarks call the private resolvers
+via `UnsafeAccessor`. The execute and invoke benchmarks include context rental,
+invocation of a short script and result consumption. `InvokeBoundWithContext`
+reuses an exclusive context. Times and allocations are per call.
+Run without concurrent builds or tests. If the in-process job shows inconsistent
+timings across cases, repeat in a fresh process with `DOTNET_TieredCompilation=0`
+and keep the JIT setting identical for both sides of each comparison.
+
 # Datum runtime comparison
 
 Build the benchmark once for the candidate. Supply an existing Release net10.0

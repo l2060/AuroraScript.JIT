@@ -69,6 +69,13 @@ namespace AuroraScript.Runtime.Types
 
         private ObjectFlags flags = ObjectFlags.None;
         private ClrInstanceObject clrFallback;
+
+        // Only registries opt in. Reuse a private bit so ordinary script objects and their
+        // derived types keep the same layout. Once a getter can intercept a read, scan in order.
+        private const ObjectFlags DataRegistry = (ObjectFlags)(1 << 30);
+        internal static ScriptObject CreateDataRegistry() => new ScriptObject { flags = DataRegistry };
+        internal bool CanSkipRegistryEntries => (flags & DataRegistry) != 0 && propertyAccessors == null;
+
         /// <summary>
         /// Gets a value indicating whether the object is frozen (read-only).
         /// </summary>
@@ -463,6 +470,8 @@ namespace AuroraScript.Runtime.Types
             if (Immutable) return;
             EnsureWritable();
             if (IsNativeMember(key)) ThrowHelper.ThrowProtectedMember(key);
+            if ((flags & DataRegistry) != 0 && value.Reference is BondingAccessor)
+                flags &= ~DataRegistry;
 
             if (hiddenClass.TryGet(key, out var meta))
             {

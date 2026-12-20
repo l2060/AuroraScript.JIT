@@ -4,6 +4,7 @@ using AuroraScript.Runtime.Property;
 using AuroraScript.Runtime.Types;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace AuroraScript.Runtime
 {
@@ -27,7 +28,7 @@ namespace AuroraScript.Runtime
         internal ScriptTypeDescriptor[] ScriptTypes;
 
         // The script-visible registry holds one entry per resolved full path.
-        internal readonly ScriptObject Modules = new ScriptObject();
+        internal readonly ScriptObject Modules = ScriptObject.CreateDataRegistry();
 
         // A position hint never retains a module or a closure across registry writes.
         private int _modulePosition;
@@ -191,13 +192,18 @@ namespace AuroraScript.Runtime
         /// <param name="name">The explicit name of the module.</param>
         /// <param name="module">The retrieved module if successful.</param>
         /// <returns>True if the module was found; otherwise, false.</returns>
-        internal bool TryGetModule(string name, out ScriptModule module)
+        internal bool TryGetModule(string name, out ScriptModule module) =>
+            TryGetModule(name, ref _modulePosition, out module);
+
+        internal bool TryGetModule(string name, ref int hint, out ScriptModule module)
         {
             if (!string.IsNullOrEmpty(name))
             {
                 var entries = Modules.OwnProperties;
-                var position = _modulePosition;
-                if ((uint)position < (uint)entries.Length && entries[position].Meta.Enumerable)
+                var position = Volatile.Read(ref hint);
+                // A getter earlier in the registry may replace the hinted entry.
+                if (Modules.CanSkipRegistryEntries &&
+                    (uint)position < (uint)entries.Length && entries[position].Meta.Enumerable)
                 {
                     var property = Modules.GetOwnProperty(entries[position].Meta.Slot);
                     if (property.Getter == null && property.Datum.Reference is ScriptModule hit && hit.Name == name)
@@ -217,7 +223,7 @@ namespace AuroraScript.Runtime
                         return TryGetModuleByKey(entries.Slice(i), name, out module);
                     if (property.Datum.Reference is ScriptModule candidate && candidate.Name == name)
                     {
-                        _modulePosition = i;
+                        if (position != i) Volatile.Write(ref hint, i);
                         module = candidate;
                         return true;
                     }

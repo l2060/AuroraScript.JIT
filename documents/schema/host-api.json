@@ -961,6 +961,64 @@
         "No ProviderId is required; resolver order and BaseDirectory identify the selected provider."
       ]
     },
+    "ScriptMethodSymbol": {
+      "kind": "class",
+      "namespace": "AuroraScript.Runtime",
+      "summary": "Reusable names and lookup hints for an exported method. A static readonly symbol can be shared across engines and domains.",
+      "members": {
+        "Constructor": {
+          "kind": "constructor",
+          "signature": "ScriptMethodSymbol(string moduleName, string methodName)",
+          "summary": "Requires nonempty names. The receiving domain resolves the target at execution time."
+        },
+        "ModuleName": {
+          "kind": "field",
+          "signature": "readonly string ModuleName"
+        },
+        "MethodName": {
+          "kind": "field",
+          "signature": "readonly string MethodName"
+        }
+      }
+    },
+    "ScriptMethod": {
+      "kind": "class",
+      "namespace": "AuroraScript.Runtime",
+      "summary": "A reusable method bound to one domain by ScriptDomain.BindMethod. Each invocation reads the current export.",
+      "members": {
+        "Domain": {
+          "kind": "field",
+          "signature": "readonly ScriptDomain Domain"
+        },
+        "ModuleName": {
+          "kind": "field",
+          "signature": "readonly string ModuleName"
+        },
+        "MethodName": {
+          "kind": "field",
+          "signature": "readonly string MethodName"
+        },
+        "Invoke": {
+          "kind": "method",
+          "summary": "Pass script arguments directly or supply an active, exclusively used context from the bound domain.",
+          "overloads": [
+            "ScriptDatum Invoke()",
+            "ScriptDatum Invoke(params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum Invoke(params ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Invoke(ScriptContext context, ReadOnlySpan<ScriptDatum> arguments)"
+          ]
+        },
+        "InvokeWithState": {
+          "kind": "method",
+          "summary": "Overrides the domain's default user state for one invocation.",
+          "overloads": [
+            "ScriptDatum InvokeWithState(object userState)",
+            "ScriptDatum InvokeWithState(object userState, params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum InvokeWithState(object userState, params ReadOnlySpan<ScriptObject> arguments)"
+          ]
+        }
+      }
+    },
     "ScriptDomain": {
       "kind": "class",
       "namespace": "AuroraScript.Runtime",
@@ -988,10 +1046,25 @@
             "ScriptDatum Execute(string moduleName, string methodName, object userState)",
             "ScriptDatum Execute(string moduleName, string methodName, params ReadOnlySpan<ScriptDatum> arguments)",
             "ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptObject> arguments)",
-            "ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptDatum> arguments)"
+            "ScriptDatum Execute(string moduleName, string methodName, object userState, params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum Execute(ScriptMethodSymbol symbol)",
+            "ScriptDatum Execute(ScriptMethodSymbol symbol, ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(ScriptMethodSymbol symbol, object userState)",
+            "ScriptDatum Execute(ScriptMethodSymbol symbol, params ReadOnlySpan<ScriptDatum> arguments)",
+            "ScriptDatum Execute(ScriptMethodSymbol symbol, object userState, params ReadOnlySpan<ScriptObject> arguments)",
+            "ScriptDatum Execute(ScriptMethodSymbol symbol, object userState, params ReadOnlySpan<ScriptDatum> arguments)"
           ],
           "notes": [
-            "moduleName is matched only against explicit @module metadata. Anonymous modules cannot be executed by host name."
+            "moduleName is matched only against explicit @module metadata. Anonymous modules cannot be executed by host name.",
+            "Reuse a ScriptMethodSymbol for repeated calls. Both forms read the current export, including changes from hot patches."
+          ]
+        },
+        "BindMethod": {
+          "kind": "method",
+          "summary": "Creates a reusable domain-specific binding. Ordinary exports are validated at bind time. Getters run only on invocation.",
+          "overloads": [
+            "ScriptMethod BindMethod(string moduleName, string methodName)",
+            "ScriptMethod BindMethod(ScriptMethodSymbol symbol)"
           ]
         },
         "GetMethod": {

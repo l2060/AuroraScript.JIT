@@ -56,6 +56,19 @@ public sealed class ModuleLookupTests
         var next = global.EnsureModule("NEXT", new ScriptSourceReference(workspace.Root, "next.as"));
         var replacement = new ScriptModule("NEXT", next.Source);
         var reads = 0;
+        var symbol = new ScriptMethodSymbol("NEXT", "value");
+        next.DefineExport("value", ScriptDatum.FromFunction(new ClosureFunction(
+            domain, next, _ => ScriptDatum.FromNumber(1), [])), true, false, false);
+        replacement.DefineExport("value", ScriptDatum.FromFunction(new ClosureFunction(
+            domain, replacement, _ => ScriptDatum.FromNumber(2), [])), true, false, false);
+        // Warm the later position before installing a getter on the earlier entry.
+        Assert.Same(next, domain.GetModule("NEXT"));
+        ScriptAssert.Equal(1, domain.Execute(symbol));
+        var bound = domain.BindMethod(symbol);
+        global.Modules.Define(next.Source.FullPath, replacement);
+        ScriptAssert.Equal(2, bound.Invoke());
+        global.Modules.Define(next.Source.FullPath, next);
+        ScriptAssert.Equal(1, bound.Invoke());
         global.Modules.Define(first.Source.FullPath, ScriptDatum.FromBondingGetter(
             (ScriptObject _, ref ScriptDatum value) =>
             {
@@ -64,6 +77,16 @@ public sealed class ModuleLookupTests
             }));
         Assert.Same(replacement, domain.GetModule("NEXT"));
         Assert.Same(next, domain.GetModule("NEXT"));
+        Assert.Equal(2, reads);
+        reads = 0;
+        ScriptAssert.Equal(2, domain.Execute(symbol));
+        ScriptAssert.Equal(1, domain.Execute(symbol));
+        Assert.Equal(2, reads);
+        reads = 0;
+        var deferred = domain.BindMethod(symbol);
+        Assert.Equal(0, reads);
+        ScriptAssert.Equal(2, bound.Invoke());
+        ScriptAssert.Equal(1, deferred.Invoke());
         Assert.Equal(2, reads);
     }
 
