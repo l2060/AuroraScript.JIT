@@ -221,11 +221,17 @@ namespace AuroraScript.Runtime
         internal void LeaveRoot(object userState)
         {
             if (_frameCount != 0 || Next != null) LeaveFrame(0);
+            ClearClosure();
+            Location = 0;
+            _userState = userState;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ClearClosure()
+        {
             Module = null;
             Target = null;
             Upvalues = null;
-            Location = 0;
-            _userState = userState;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -234,9 +240,10 @@ namespace AuroraScript.Runtime
             ArgumentNullException.ThrowIfNull(closure);
             EnsureActive();
             var restoreDepth = PushCurrentFrame();
-            Module = closure.Module;
+            // Calls in the same module often share both references. Avoid redundant GC write barriers.
+            if (!ReferenceEquals(Module, closure.Module)) Module = closure.Module;
             Target = closure;
-            Upvalues = closure.Upvalues;
+            if (!ReferenceEquals(Upvalues, closure.Upvalues)) Upvalues = closure.Upvalues;
             Location = 0;
             return restoreDepth;
         }
@@ -290,9 +297,14 @@ namespace AuroraScript.Runtime
                 change = default;
             }
             ref var frame = ref _frames[--_frameCount];
-            Module = frame.Module;
-            Target = frame.Target;
-            Upvalues = frame.Upvalues;
+            if (frame.Target == null && frame.Module == null && frame.Upvalues == null)
+                ClearClosure();
+            else
+            {
+                if (!ReferenceEquals(Module, frame.Module)) Module = frame.Module;
+                Target = frame.Target;
+                if (!ReferenceEquals(Upvalues, frame.Upvalues)) Upvalues = frame.Upvalues;
+            }
             Location = frame.Location;
             frame = default;
         }
@@ -359,9 +371,7 @@ namespace AuroraScript.Runtime
             Domain = null;
             Engine = null;
             Global = null;
-            Module = null;
-            Target = null;
-            Upvalues = null;
+            ClearClosure();
             _userState = null;
             _exceptionStack = null;
             ScriptContextPool.Return(this);

@@ -2,6 +2,7 @@ using AuroraScript.Runtime.Pool;
 using System;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Runtime.Types
 {
@@ -524,19 +525,45 @@ namespace AuroraScript.Runtime.Types
             return result;
         }
 
-        private ScriptDatum InvokeTarget(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args) =>
-            fastArity switch
+        // Shared by unrelated exports. The first calls need not represent the steady-state mix.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private ScriptDatum InvokeTarget(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args)
+        {
+            // Span delegates receive the original length, including surplus arguments.
+            if (fastArity > args.Length && fastArity <= 7)
+                return InvokeWithMissingArguments(ctx, args);
+
+            return fastArity switch
             {
                 0 => ((ScriptFunctionDelegate0)targetDelegate).Invoke(ctx),
-                1 => ((ScriptFunctionDelegate1)targetDelegate).Invoke(ctx, GetArg(args, 0)),
-                2 => ((ScriptFunctionDelegate2)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1)),
-                3 => ((ScriptFunctionDelegate3)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2)),
-                4 => ((ScriptFunctionDelegate4)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3)),
-                5 => ((ScriptFunctionDelegate5)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4)),
-                6 => ((ScriptFunctionDelegate6)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5)),
-                7 => ((ScriptFunctionDelegate7)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5), GetArg(args, 6)),
+                1 => ((ScriptFunctionDelegate1)targetDelegate).Invoke(ctx, args[0]),
+                2 => ((ScriptFunctionDelegate2)targetDelegate).Invoke(ctx, args[0], args[1]),
+                3 => ((ScriptFunctionDelegate3)targetDelegate).Invoke(ctx, args[0], args[1], args[2]),
+                4 => ((ScriptFunctionDelegate4)targetDelegate).Invoke(ctx, args[0], args[1], args[2], args[3]),
+                5 => ((ScriptFunctionDelegate5)targetDelegate).Invoke(ctx, args[0], args[1], args[2], args[3], args[4]),
+                6 => ((ScriptFunctionDelegate6)targetDelegate).Invoke(ctx, args[0], args[1], args[2], args[3], args[4], args[5]),
+                7 => ((ScriptFunctionDelegate7)targetDelegate).Invoke(ctx, args[0], args[1], args[2], args[3], args[4], args[5], args[6]),
                 _ => ((ScriptFunctionDelegate)targetDelegate).Invoke(ctx, args)
             };
+        }
+
+        // At least the last argument is missing. Keep padding out of the full-arity path.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private ScriptDatum InvokeWithMissingArguments(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args) =>
+            fastArity switch
+            {
+                1 => ((ScriptFunctionDelegate1)targetDelegate).Invoke(ctx, ScriptDatum.Null),
+                2 => ((ScriptFunctionDelegate2)targetDelegate).Invoke(ctx, GetArg(args, 0), ScriptDatum.Null),
+                3 => ((ScriptFunctionDelegate3)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), ScriptDatum.Null),
+                4 => ((ScriptFunctionDelegate4)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), ScriptDatum.Null),
+                5 => ((ScriptFunctionDelegate5)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), ScriptDatum.Null),
+                6 => ((ScriptFunctionDelegate6)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), ScriptDatum.Null),
+                7 => ((ScriptFunctionDelegate7)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5), ScriptDatum.Null),
+                _ => throw new InvalidOperationException()
+            };
+
+        private static ScriptDatum GetArg(ReadOnlySpan<ScriptDatum> args, int index) =>
+            (uint)index < (uint)args.Length ? args[index] : ScriptDatum.Null;
 
         private ScriptDatum InvokeGeneric(ScriptContext context, ScriptDatum arg0)
         {
@@ -606,11 +633,6 @@ namespace AuroraScript.Runtime.Types
             args[5] = arg5;
             args[6] = arg6;
             return ((ScriptFunctionDelegate)targetDelegate).Invoke(context, args);
-        }
-
-        private static ScriptDatum GetArg(ReadOnlySpan<ScriptDatum> args, int index)
-        {
-            return index >= 0 && index < args.Length ? args[index] : ScriptDatum.Null;
         }
 
         /// <summary>Returns a readable function name for diagnostics.</summary>

@@ -14,6 +14,34 @@ public sealed class ScriptMethodSymbolTests
     private static readonly ScriptMethodSymbol Value = new("TEST", "value");
 
     [Fact]
+    public async Task HostCallsKeepArgumentOrderAndPadOnlyMissingFixedParameters()
+    {
+        using var workspace = new TestWorkspace();
+        var exports = Enumerable.Range(0, 9).Select(arity =>
+        {
+            var names = string.Join(", ", Enumerable.Range(0, arity).Select(i => $"p{i}"));
+            return $"export func echo{arity}({names}) {{ return [{names}]; }}";
+        });
+        var (_, domain) = await workspace.CompileModuleAsync(
+            "@module(TEST);\n" + string.Join("\n", exports), CompilationMode.OnlyRun);
+        using var scope = domain;
+        var context = new ScriptContext(domain);
+        var values = Enumerable.Range(0, 11).Select(i => ScriptDatum.FromNumber(i)).ToArray();
+        for (int arity = 0; arity <= 8; arity++)
+        {
+            var symbol = new ScriptMethodSymbol("TEST", $"echo{arity}");
+            var bound = domain.BindMethod(symbol);
+            for (int supplied = 0; supplied <= 9; supplied++)
+            {
+                var expected = new object?[arity];
+                for (int i = 0; i < Math.Min(supplied, arity); i++) expected[i] = i + 1;
+                ScriptAssert.Equal(expected, domain.Execute(symbol, values.AsSpan(1, supplied)));
+                ScriptAssert.Equal(expected, bound.Invoke(context, values.AsSpan(1, supplied)));
+            }
+        }
+    }
+
+    [Fact]
     public void RejectsMissingNamesAndNullSymbol()
     {
         Assert.Throws<ArgumentNullException>(() => new ScriptMethodSymbol(null!, "f"));

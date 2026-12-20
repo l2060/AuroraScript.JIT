@@ -267,6 +267,35 @@ public sealed class ScriptContextPoolTests
     }
 
     [Fact]
+    public void NestedCallsRestoreTheCallerEvenWhenTheCalleeChangesPublicFields()
+    {
+        using var domain = new AuroraEngine(EngineOptions.Default).CreateEmptyDomain(null);
+        var module = new ScriptModule("TEST", new ScriptSourceReference("mem://test/", "test.as"));
+        var ctx = new ScriptContext(domain);
+        var target = new ClosureFunction(domain, module, active =>
+        {
+            Assert.Same(module, active.Module);
+            active.Module = null;
+            active.Target = null;
+            active.Location = 84;
+            return ScriptDatum.True;
+        }, []);
+
+        var root = CallFrameOps.EnterModule(ctx, module);
+        ctx.Location = 42;
+        target.Invoke0(ctx);
+        Assert.Same(module, ctx.Module);
+        Assert.Null(ctx.Target);
+        Assert.Null(ctx.Upvalues);
+        Assert.Equal(42, ctx.Location);
+        CallFrameOps.Leave(ctx, root);
+        Assert.Null(ctx.Module);
+        Assert.Null(ctx.Target);
+        Assert.Null(ctx.Upvalues);
+        Assert.Equal(0, ctx.Location);
+    }
+
+    [Fact]
     public void DetachedNativeRootPreservesCapturesAndReleasesChildren()
     {
         using var domain = new AuroraEngine(EngineOptions.Default).CreateEmptyDomain(null);

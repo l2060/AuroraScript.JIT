@@ -91,6 +91,24 @@ allocated bytes across rounds.
 * `change` writes user state between each push and pop. `native` invokes a cached
   native callback on a detached root.
 
+## Argument dispatch
+
+```powershell
+./benchmark/CompareDatum.ps1 -Dispatch -Baseline artifacts/datum-before.dll
+```
+
+This probe uses the call frame measurement loop with 128 calls per batch.
+Each case invokes a prebuilt closure on a reusable context. The timed loop
+includes a delegate call and result accumulation. It excludes method lookup
+and context rental. Compare the same case across builds.
+
+* `fixedN` calls the matching internal entry with N arguments. `missing` supplies
+  one argument to a two-parameter entry and `extra` supplies two to a unary entry.
+* `spanN` calls a span delegate through a fixed entry.
+* `clrN`, `clr-missing` and `clr-extra` use the public `InvokeClr` path with
+  prebuilt arguments. Use `-ContextPool` to include host lookup and rental, and
+  `-CallFrames` to measure calls from compiled scripts.
+
 ## Reading CompareDatum results
 
 The script fails if median allocation increases or the median paired

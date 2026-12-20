@@ -542,6 +542,7 @@ namespace AuroraScript.Runtime
             return value;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static void CheckArguments(ReadOnlySpan<ScriptDatum> arguments, ScriptContext context)
         {
             foreach (ref readonly var argument in arguments)

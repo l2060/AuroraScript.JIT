@@ -95,6 +95,51 @@ internal static class CallFrameProbe
         }
     }
 
+    public static void RunDispatch()
+    {
+        using var domain = new AuroraEngine(EngineOptions.Default).CreateEmptyDomain(null);
+        if (OperatingSystem.IsWindows())
+        {
+            using var process = Process.GetCurrentProcess();
+            process.ProcessorAffinity &= -process.ProcessorAffinity;
+        }
+        var ctx = new ScriptContext(domain);
+        var one = ScriptDatum.FromNumber(1);
+        var zero = new ClosureFunction(domain, null, static _ => ScriptDatum.FromNumber(1), []);
+        var first = new ClosureFunction(domain, null, static (ScriptContext _, ScriptDatum a) => a, []);
+        var pair = new ClosureFunction(domain, null, static (_, a, _) => a, []);
+        var four = new ClosureFunction(domain, null, static (_, a, _, _, _) => a, []);
+        var seven = new ClosureFunction(domain, null, static (_, a, _, _, _, _, _, _) => a, []);
+        var span = new ClosureFunction(domain, null, static (_, args) => args[0], []);
+        ScriptDatum[] args = [one, one, one, one, one, one, one];
+
+        Measure([
+            ("fixed0", Repeat(() => zero.Invoke0(ctx))),
+            ("fixed1", Repeat(() => first.Invoke1(ctx, one))),
+            ("fixed2", Repeat(() => pair.Invoke2(ctx, one, one))),
+            ("fixed4", Repeat(() => four.Invoke4(ctx, one, one, one, one))),
+            ("fixed7", Repeat(() => seven.Invoke7(ctx, one, one, one, one, one, one, one))),
+            ("missing", Repeat(() => pair.Invoke1(ctx, one))),
+            ("extra", Repeat(() => first.Invoke2(ctx, one, one))),
+            ("span1", Repeat(() => span.Invoke1(ctx, one))),
+            ("span4", Repeat(() => span.Invoke4(ctx, one, one, one, one))),
+            ("clr0", Repeat(() => zero.InvokeClr(ctx))),
+            ("clr1", Repeat(() => first.InvokeClr(ctx, args.AsSpan(0, 1)))),
+            ("clr2", Repeat(() => pair.InvokeClr(ctx, args.AsSpan(0, 2)))),
+            ("clr4", Repeat(() => four.InvokeClr(ctx, args.AsSpan(0, 4)))),
+            ("clr7", Repeat(() => seven.InvokeClr(ctx, args.AsSpan()))),
+            ("clr-missing", Repeat(() => pair.InvokeClr(ctx, args.AsSpan(0, 1)))),
+            ("clr-extra", Repeat(() => first.InvokeClr(ctx, args.AsSpan(0, 2))))
+        ]);
+
+        static Func<double> Repeat(Func<ScriptDatum> invoke) => () =>
+        {
+            double sum = 0;
+            for (int i = 0; i < Calls; i++) sum += invoke().Number;
+            return sum;
+        };
+    }
+
     private static double Frames(ScriptContext context, ClosureFunction step, bool trace)
     {
         for (int i = 0; i < Calls; i++)

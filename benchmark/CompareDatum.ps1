@@ -4,6 +4,7 @@ param(
     [switch]$ScriptTypes,
     [switch]$ContextPool,
     [switch]$CallFrames,
+    [switch]$Dispatch,
     [ValidateRange(3, 99)][int]$Pairs = 5,
     [ValidateRange(0, 1000)][double]$LimitPercent = 10
 )
@@ -24,7 +25,7 @@ foreach ($side in 'before','after') {
     Copy-Item -LiteralPath $dll -Destination "$dir/AuroraScript.dll"
 }
 
-$probe = if ($CallFrames) { '--frame-probe' } elseif ($ContextPool) { '--context-probe' } elseif ($ScriptTypes) { '--type-probe' } else { '--datum-probe' }
+$probe = if ($Dispatch) { '--dispatch-probe' } elseif ($CallFrames) { '--frame-probe' } elseif ($ContextPool) { '--context-probe' } elseif ($ScriptTypes) { '--type-probe' } else { '--datum-probe' }
 Write-Host "Probe binaries and samples in $root"
 for ($i = 1; $i -le $Pairs; $i++) {
     $order = if ($i % 2) { 'before','after' } else { 'after','before' }
