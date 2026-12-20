@@ -71,16 +71,12 @@ Console.WriteLine(result); // 42
 
 [Task templates and acceptance examples](documents/docs/ai-programming-guide.md) · [MCP configuration](language-tools/AuroraScript.Mcp/README.md) · [API lookup](documents/docs/api-reference.md)
 
-The detailed overview, tutorials, per-object API Reference, benchmark data, MCP, language server, and Visual Studio extension documentation live in the Wiki:
+[Wiki home](https://github.com/l2060/AuroraScript.JIT/wiki) · [Guide index](https://github.com/l2060/AuroraScript.JIT/wiki/文档地图) · [Member index](https://github.com/l2060/AuroraScript.JIT/wiki/成员索引) (in Chinese)
 
-- [Wiki home](https://github.com/l2060/AuroraScript.JIT/wiki)
-- [Getting Started](https://github.com/l2060/AuroraScript.JIT/wiki/Getting-Started)
-- [Language Guide](https://github.com/l2060/AuroraScript.JIT/wiki/Language-Guide)
-- [Script API Reference](https://github.com/l2060/AuroraScript.JIT/wiki/API-Script-Reference)
-- [.NET Host API Reference](https://github.com/l2060/AuroraScript.JIT/wiki/API-Host-Reference)
-- [Native host exports](https://github.com/l2060/AuroraScript.JIT/wiki/Host-Native-Exports)
-- [MCP, LSP, and VSIX](https://github.com/l2060/AuroraScript.JIT/wiki/Tooling)
-- [Performance and Benchmarks](https://github.com/l2060/AuroraScript.JIT/wiki/Performance-and-Benchmarks)
+- [Overview](https://github.com/l2060/AuroraScript.JIT/wiki/项目介绍) · [Installation](https://github.com/l2060/AuroraScript.JIT/wiki/安装指南) · [Quick start](https://github.com/l2060/AuroraScript.JIT/wiki/快速开始)
+- [Tutorial](https://github.com/l2060/AuroraScript.JIT/wiki/入门教程) · [Advanced topics](https://github.com/l2060/AuroraScript.JIT/wiki/进阶指南) · [Native host types](https://github.com/l2060/AuroraScript.JIT/wiki/原生类型)
+- [Script API](https://github.com/l2060/AuroraScript.JIT/wiki/脚本API查询) · [C# host API](https://github.com/l2060/AuroraScript.JIT/wiki/宿主API查询) · [Examples](https://github.com/l2060/AuroraScript.JIT/wiki/最佳案例)
+- [Tips](https://github.com/l2060/AuroraScript.JIT/wiki/使用技巧) · [Developer tools](https://github.com/l2060/AuroraScript.JIT/wiki/开发工具) · [Performance](https://github.com/l2060/AuroraScript.JIT/wiki/性能优化) · [Troubleshooting](https://github.com/l2060/AuroraScript.JIT/wiki/问题排查)
 
 
 ## Build from Source

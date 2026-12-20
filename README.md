@@ -71,16 +71,14 @@ Console.WriteLine(result); // 42
 
 [任务模板与验收示例](documents/docs/ai-programming-guide.md) · [MCP 配置与调用](language-tools/AuroraScript.Mcp/README.md) · [API 查询](documents/docs/api-reference.md)
 
-请在 Wiki 查阅详细介绍、教程、逐对象 API Reference、性能基准、MCP、语言服务器和 Visual Studio 扩展文档。
+[中文 Wiki 首页](https://github.com/l2060/AuroraScript.JIT/wiki) · [文档地图](https://github.com/l2060/AuroraScript.JIT/wiki/文档地图) · [成员索引](https://github.com/l2060/AuroraScript.JIT/wiki/成员索引)
 
-- [Wiki 首页](https://github.com/l2060/AuroraScript.JIT/wiki)
-- [快速开始](https://github.com/l2060/AuroraScript.JIT/wiki/Getting-Started)
-- [语言指南](https://github.com/l2060/AuroraScript.JIT/wiki/Language-Guide)
-- [Script API Reference](https://github.com/l2060/AuroraScript.JIT/wiki/API-Script-Reference)
-- [.NET Host API Reference](https://github.com/l2060/AuroraScript.JIT/wiki/API-Host-Reference)
-- [脚本原生类型](https://github.com/l2060/AuroraScript.JIT/wiki/Script-Native-Types)
-- [MCP、LSP 与 VSIX](https://github.com/l2060/AuroraScript.JIT/wiki/Tooling)
-- [性能与 Benchmark](https://github.com/l2060/AuroraScript.JIT/wiki/Performance-and-Benchmarks)
+| 我想做什么 | 阅读入口 |
+|---|---|
+| 了解项目并运行第一条规则 | [项目介绍](https://github.com/l2060/AuroraScript.JIT/wiki/项目介绍) · [安装指南](https://github.com/l2060/AuroraScript.JIT/wiki/安装指南) · [快速开始](https://github.com/l2060/AuroraScript.JIT/wiki/快速开始) |
+| 学习脚本和宿主集成 | [入门教程](https://github.com/l2060/AuroraScript.JIT/wiki/入门教程) · [进阶指南](https://github.com/l2060/AuroraScript.JIT/wiki/进阶指南) · [NativeType 原生业务对象](https://github.com/l2060/AuroraScript.JIT/wiki/原生类型) |
+| 查询接口与示例 | [脚本 API 查询](https://github.com/l2060/AuroraScript.JIT/wiki/脚本API查询) · [C# 宿主 API 查询](https://github.com/l2060/AuroraScript.JIT/wiki/宿主API查询) · [最佳案例](https://github.com/l2060/AuroraScript.JIT/wiki/最佳案例) |
+| 开发与排查问题 | [使用技巧](https://github.com/l2060/AuroraScript.JIT/wiki/使用技巧) · [开发工具](https://github.com/l2060/AuroraScript.JIT/wiki/开发工具) · [性能优化](https://github.com/l2060/AuroraScript.JIT/wiki/性能优化) · [问题排查](https://github.com/l2060/AuroraScript.JIT/wiki/问题排查) |
 
 
 ## 从源码构建
