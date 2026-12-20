@@ -1,4 +1,5 @@
-﻿using System;
+﻿using AuroraScript.Runtime.Pool;
+using System;
 
 namespace AuroraScript.Runtime.Types
 {
@@ -88,14 +89,14 @@ namespace AuroraScript.Runtime.Types
                 return handler.Invoke(ctx, target, key);
             }
 
-            var root = handler.Domain.ContextPool.Rent(handler.Domain, handler.Domain.UserState, null, null);
+            var root = ScriptContextPool.Rent(handler.Domain, handler.Domain.UserState);
             try
             {
                 return handler.Invoke(root, target, key);
             }
             finally
             {
-                ReleaseRoot(root);
+                root.Release();
             }
         }
 
@@ -106,24 +107,15 @@ namespace AuroraScript.Runtime.Types
                 return handler.Invoke(ctx, target, key, value);
             }
 
-            var root = handler.Domain.ContextPool.Rent(handler.Domain, handler.Domain.UserState, null, null);
+            var root = ScriptContextPool.Rent(handler.Domain, handler.Domain.UserState);
             try
             {
                 return handler.Invoke(root, target, key, value);
             }
             finally
             {
-                ReleaseRoot(root);
+                root.Release();
             }
-        }
-
-        private static void ReleaseRoot(ScriptContext root)
-        {
-            while (root.Next != null)
-            {
-                root.Next.ReleaseLinked();
-            }
-            root.Release();
         }
 
         /// <summary>

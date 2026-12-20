@@ -545,7 +545,12 @@ namespace AuroraScript.Runtime
         internal static void CheckArguments(ReadOnlySpan<ScriptDatum> arguments, ScriptContext context)
         {
             foreach (ref readonly var argument in arguments)
-                if (argument.IsNativeObject) context.Engine.GetNativeMembers(argument.Reference);
+                if (argument.IsNativeObject)
+                {
+                    // Argument validation runs before frame entry. An expired context has no engine.
+                    context.EnsureActive();
+                    context.Engine.GetNativeMembers(argument.Reference);
+                }
         }
 
         /// <summary>

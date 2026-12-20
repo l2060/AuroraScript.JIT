@@ -387,7 +387,7 @@ public sealed class ReleaseRegressionTests
                     Span<ScriptDatum> arguments,
                     ref ScriptDatum result) =>
                 {
-                    ScriptDatum.WriteAsString(ref result, context.DirectName ?? string.Empty);
+                    ScriptDatum.WriteAsString(ref result, context.Target?.FuncName ?? string.Empty);
                 };
                 global.Define("HOST_FRAME", ScriptDatum.FromBonding(callback));
             },

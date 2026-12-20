@@ -29,6 +29,16 @@ namespace AuroraBenchmark
                 await CompilerPipelineBenchmarks.RunSlimmingProbe(args[1], int.Parse(args[2]));
                 return;
             }
+            if (args is ["--frame-probe"])
+            {
+                await CallFrameProbe.RunAsync();
+                return;
+            }
+            if (args is ["--context-probe"])
+            {
+                await ContextPoolProbe.RunAsync();
+                return;
+            }
             if (args is ["--datum-probe" or "--type-probe"])
             {
                 await DatumProbe.RunAsync(args[0] == "--type-probe");

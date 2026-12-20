@@ -1,4 +1,5 @@
 using AuroraScript.Core;
+using AuroraScript.Runtime.Pool;
 using AuroraScript.Runtime.Types;
 using System;
 using System.Collections.Generic;
@@ -67,10 +68,13 @@ namespace AuroraScript.Runtime
     /// </summary>
     public class ScriptContext
     {
+        // Bound idle storage after deep recursion, including the optional state history.
+        private const int MaxCachedFrames = 1024;
         private CallFrame[] _frames;
-        private int _frameCount;
+        private int _frameCount; // Negative after Release, zero for an active root.
+        private StateChange[] _stateChanges;
+        private int _stateChangeCount;
         private AuroraStackTrace[] _exceptionStack;
-        private bool _isActive;
 
         /// <summary> The script domain associated with this context. </summary>
         public ScriptDomain Domain;
@@ -90,7 +94,31 @@ namespace AuroraScript.Runtime
         public object UserState
         {
             get => _userState;
-            set => _userState = Engine.ValidateUserState(value);
+            set
+            {
+                EnsureActive();
+                var validated = Engine.ValidateUserState(value);
+                if (_frameCount > 0 && !ReferenceEquals(validated, _userState))
+                    SaveState();
+                _userState = validated;
+            }
+        }
+
+        // Frames inherit user state. Save it only on the first write at a given depth.
+        private readonly struct StateChange(object state, int depth)
+        {
+            public readonly object State = state;
+            public readonly int Depth = depth;
+        }
+
+        private void SaveState()
+        {
+            int count = _stateChangeCount;
+            if (count > 0 && _stateChanges[count - 1].Depth == _frameCount) return;
+            if (_stateChanges == null || count == _stateChanges.Length)
+                Array.Resize(ref _stateChanges, count == 0 ? 2 : count * 2);
+            _stateChanges[count] = new StateChange(_userState, _frameCount);
+            _stateChangeCount = count + 1;
         }
 
         /// <summary> An array of captured values (upvalues) available to the current function. </summary>
@@ -98,8 +126,6 @@ namespace AuroraScript.Runtime
 
         /// <summary> The closure function that is the target of this execution context. </summary>
         public ClosureFunction Target;
-
-        internal string DirectName;
 
         /// <summary> The next context in a linked list or stack of execution contexts (e.g., for call frames). </summary>
         public ScriptContext Next;
@@ -113,9 +139,9 @@ namespace AuroraScript.Runtime
         /// <summary>
         /// Initializes a new instance of the <see cref="ScriptContext"/> class with detailed execution parameters.
         /// </summary>
-        internal ScriptContext(ScriptDomain domain, object userState, ScriptModule module, ClosureFunction closure = null)
+        internal ScriptContext(ScriptDomain domain, object validatedState, ScriptModule module, ClosureFunction closure = null)
         {
-            Reset(domain, userState, module, closure);
+            Reset(domain, validatedState, module, closure);
         }
 
         /// <summary>
@@ -131,75 +157,75 @@ namespace AuroraScript.Runtime
         /// </summary>
         public ScriptContext(ScriptDomain domain, object userState)
         {
-            Reset(domain, userState, null, null);
+            Reset(domain, domain.Engine.ValidateUserState(userState), null, null);
         }
 
         /// <summary>
         /// Creates a new child execution context with a specific module and optional closure.
         /// Sets the <see cref="Next"/> pointer to the newly created context.
         /// </summary>
-        public ScriptContext With(ScriptModule module, ClosureFunction closure = null)
-        {
-            var next = Domain.ContextPool.Rent(Domain, UserState, module, closure);
-            LinkNext(next);
-            return next;
-        }
+        public ScriptContext With(ScriptModule module, ClosureFunction closure = null) =>
+            With(module, closure, UserState);
 
         /// <summary>
         /// Creates a new child execution context for the specified closure function.
         /// Automatically resolves the module from the closure.
         /// </summary>
-        public ScriptContext With(ClosureFunction closure)
-        {
-            var next = Domain.ContextPool.Rent(Domain, UserState, closure.Module, closure);
-            LinkNext(next);
-            return next;
-        }
+        public ScriptContext With(ClosureFunction closure) => With(closure.Module, closure, UserState);
 
         /// <summary>
         /// Creates a new child execution context with a specific module, closure, and user state.
         /// </summary>
         public ScriptContext With(ScriptModule module, ClosureFunction closure, object userState)
         {
-            var next = Domain.ContextPool.Rent(Domain, userState ?? UserState, module, closure);
-            LinkNext(next);
+            // Reject an expired caller before it can rent itself as its own child.
+            EnsureActive();
+            var next = ScriptContextPool.Rent(Domain, userState ?? UserState, module, closure);
+            Next = next;
+            next.Previous = this;
             return next;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void LinkNext(ScriptContext next)
-        {
-            if (ReferenceEquals(this, next))
-            {
-                // This can only happen when a context that has already been returned to
-                // the pool is reused by its former owner (typically from a deferred CLR
-                // callback). Restore the pool entry and fail before creating a self-cycle.
-                Domain.ContextPool.Return(next);
-                throw new InvalidOperationException(
-                    "The ScriptContext is no longer active. Use ClosureFunction.InvokeClrDetached for deferred or asynchronous callbacks.");
-            }
-
-            this.Next = next;
-            next.Previous = this;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void Reset(ScriptDomain domain, object userState, ScriptModule module, ClosureFunction closure)
+        internal void Reset(ScriptDomain domain, object validatedState, ScriptModule module, ClosureFunction closure)
         {
             Domain = domain;
             Engine = domain.Engine;
             Global = domain.Global;
-            _userState = ReferenceEquals(userState, domain.UserState) ? userState : Engine.ValidateUserState(userState);
+            _userState = validatedState;
             Module = module;
             Target = closure;
-            DirectName = null;
             Upvalues = closure?.Upvalues;
+            // Release clears private storage. Public links can still be written by a stale caller.
             Next = null;
             Previous = null;
             Location = 0;
             _frameCount = 0;
-            _exceptionStack = null;
-            _isActive = true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool TryEnterRoot(ClosureFunction closure)
+        {
+            // An idle, caller-owned context has only user state to restore.
+            if (_frameCount != 0 || Target != null || Module != null || Location != 0 ||
+                Upvalues != null || Previous != null || Next != null)
+                return false;
+
+            Module = closure.Module;
+            Target = closure;
+            Upvalues = closure.Upvalues;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void LeaveRoot(object userState)
+        {
+            if (_frameCount != 0 || Next != null) LeaveFrame(0);
+            Module = null;
+            Target = null;
+            Upvalues = null;
+            Location = 0;
+            _userState = userState;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -210,7 +236,6 @@ namespace AuroraScript.Runtime
             var restoreDepth = PushCurrentFrame();
             Module = closure.Module;
             Target = closure;
-            DirectName = null;
             Upvalues = closure.Upvalues;
             Location = 0;
             return restoreDepth;
@@ -223,7 +248,6 @@ namespace AuroraScript.Runtime
             var restoreDepth = PushCurrentFrame();
             Module = module;
             Target = null;
-            DirectName = null;
             Upvalues = null;
             Location = 0;
             return restoreDepth;
@@ -232,7 +256,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void LeaveFrame(int restoreDepth)
         {
-            if ((uint)restoreDepth > (uint)_frameCount)
+            if (restoreDepth < 0 || restoreDepth > _frameCount)
             {
                 throw new InvalidOperationException("Invalid script call frame depth.");
             }
@@ -259,20 +283,25 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void PopFrame()
         {
-            var index = --_frameCount;
-            var frame = _frames[index];
-            _frames[index] = default;
+            if (_stateChangeCount > 0 && _stateChanges[_stateChangeCount - 1].Depth == _frameCount)
+            {
+                ref var change = ref _stateChanges[--_stateChangeCount];
+                _userState = change.State;
+                change = default;
+            }
+            ref var frame = ref _frames[--_frameCount];
             Module = frame.Module;
             Target = frame.Target;
-            DirectName = frame.DirectName;
             Upvalues = frame.Upvalues;
-            _userState = frame.UserState;
             Location = frame.Location;
+            frame = default;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal void CaptureExceptionStack()
         {
+            // An expired Abort must not leave a snapshot for the next renter.
+            EnsureActive();
             _exceptionStack ??= SnapshotActiveFrames();
         }
 
@@ -292,26 +321,24 @@ namespace AuroraScript.Runtime
         private int PushCurrentFrame()
         {
             var frames = _frames;
-            if (frames == null)
-            {
-                frames = new CallFrame[4];
-                _frames = frames;
-            }
-            else if (_frameCount == frames.Length)
-            {
-                Array.Resize(ref _frames, frames.Length * 2);
-                frames = _frames;
-            }
-
             var depth = _frameCount;
-            frames[_frameCount++] = new CallFrame(Module, Target, DirectName, Upvalues, UserState, Location);
+            if (frames == null || (uint)depth >= (uint)frames.Length) frames = GrowFrames();
+            frames[depth] = new CallFrame(Module, Target, Upvalues, Location);
+            _frameCount = depth + 1;
             return depth;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void EnsureActive()
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private CallFrame[] GrowFrames()
         {
-            if (!_isActive)
+            Array.Resize(ref _frames, _frames == null ? 4 : _frames.Length * 2);
+            return _frames;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void EnsureActive()
+        {
+            if (_frameCount < 0)
             {
                 throw new InvalidOperationException(
                     "The ScriptContext is no longer active. Use ClosureFunction.InvokeClrDetached for deferred or asynchronous callbacks.");
@@ -321,6 +348,29 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void Release()
         {
+            int count = _frameCount;
+            if (count < 0) return;
+            _frameCount = -1;
+            if (Next != null || Previous != null) Unlink();
+            Location = 0;
+            if (_frames is { Length: > MaxCachedFrames } || count != 0) ClearFrames(count);
+
+            // A thread can outlive every domain it has run. Only empty storage may survive.
+            Domain = null;
+            Engine = null;
+            Global = null;
+            Module = null;
+            Target = null;
+            Upvalues = null;
+            _userState = null;
+            _exceptionStack = null;
+            ScriptContextPool.Return(this);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void Unlink()
+        {
+            if (Next != null) Next.ReleaseLinked();
             var prev = Previous;
             if (prev != null)
             {
@@ -328,16 +378,16 @@ namespace AuroraScript.Runtime
                 Previous = null;
             }
             Next = null;
-            Location = 0;
-            if (_frameCount != 0)
-            {
-                Array.Clear(_frames, 0, _frameCount);
-                _frameCount = 0;
-            }
-            _exceptionStack = null;
-            _isActive = false;
-            _userState = null;
-            Domain.ContextPool.Return(this);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ClearFrames(int count)
+        {
+            if (_stateChanges is { Length: > MaxCachedFrames }) _stateChanges = null;
+            else if (_stateChangeCount != 0) Array.Clear(_stateChanges, 0, _stateChangeCount);
+            _stateChangeCount = 0;
+            if (_frames.Length > MaxCachedFrames) _frames = null;
+            else Array.Clear(_frames, 0, count);
         }
 
         internal void ReleaseLinked()
@@ -370,7 +420,7 @@ namespace AuroraScript.Runtime
         /// <returns>An array of <see cref="AuroraStackTrace"/> representing the call stack.</returns>
         public AuroraStackTrace[] CallStack()
         {
-            if (_frameCount != 0)
+            if (_frameCount > 0)
             {
                 return SnapshotActiveFrames();
             }
@@ -386,7 +436,7 @@ namespace AuroraScript.Runtime
             var index = 0;
             for (var context = this; context != null; context = context.Previous)
             {
-                if (TryCreateTrace(context.Location, context.Target?.FuncName ?? context.DirectName, out var trace))
+                if (TryCreateTrace(context.Location, context.Target?.FuncName, out var trace))
                 {
                     result[index++] = trace;
                 }
@@ -407,7 +457,8 @@ namespace AuroraScript.Runtime
                 return new List<AuroraStackTrace>(_exceptionStack);
             }
 
-            if (_frameCount != 0)
+            // An unframed root still contributes its current location.
+            if (_frameCount > 0 || (Target != null && Previous == null))
             {
                 return new List<AuroraStackTrace>(SnapshotActiveFrames());
             }
@@ -421,7 +472,7 @@ namespace AuroraScript.Runtime
                     UnionNumber m = new UnionNumber(c.Location);
                     if (Global.sourcePathHash.TryGetValue(m.Int32ValueH, out var moduleMeta))
                     {
-                        stackTraces.Add(new AuroraStackTrace(moduleMeta.Source.ModulePath, c.Target?.FuncName ?? c.DirectName, m.Int32ValueL));
+                        stackTraces.Add(new AuroraStackTrace(moduleMeta.Source.ModulePath, c.Target?.FuncName, m.Int32ValueL));
                     }
                 }
                 c = c.Next;
@@ -441,14 +492,14 @@ namespace AuroraScript.Runtime
 
             var result = new AuroraStackTrace[count];
             var index = 0;
-            if (TryCreateTrace(Location, Target?.FuncName ?? DirectName, out var current))
+            if (TryCreateTrace(Location, Target?.FuncName, out var current))
             {
                 result[index++] = current;
             }
             for (var i = _frameCount - 1; i >= 0; i--)
             {
                 ref readonly var frame = ref _frames[i];
-                if (TryCreateTrace(frame.Location, frame.Target?.FuncName ?? frame.DirectName, out var trace))
+                if (TryCreateTrace(frame.Location, frame.Target?.FuncName, out var trace))
                 {
                     result[index++] = trace;
                 }
@@ -480,32 +531,13 @@ namespace AuroraScript.Runtime
             return trace;
         }
 
-        private readonly struct CallFrame
+        // Target is publicly writable, so the active captures must be saved independently.
+        private readonly struct CallFrame(ScriptModule module, ClosureFunction target, Upvalue[] upvalues, long location)
         {
-            public CallFrame(
-                ScriptModule module,
-                ClosureFunction target,
-                string directName,
-                Upvalue[] upvalues,
-                object userState,
-                long location)
-            {
-                Module = module;
-                Target = target;
-                DirectName = directName;
-                Upvalues = upvalues;
-                UserState = userState;
-                Location = location;
-            }
-
-            public ScriptModule Module { get; }
-            public ClosureFunction Target { get; }
-            public string DirectName { get; }
-            public Upvalue[] Upvalues { get; }
-            public object UserState { get; }
-            public long Location { get; }
+            public readonly ScriptModule Module = module;
+            public readonly ClosureFunction Target = target;
+            public readonly Upvalue[] Upvalues = upvalues;
+            public readonly long Location = location;
         }
-
-
     }
 }

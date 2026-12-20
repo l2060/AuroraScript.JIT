@@ -27,7 +27,6 @@ namespace AuroraScript.Runtime
     /// </summary>
     public sealed class ScriptDomain : IDisposable
     {
-        internal readonly ScriptContextPool ContextPool = new();
         internal ConditionalWeakTable<ScriptFunctionDelegate, CallFrameOps.CallableViews> CallableContracts;
         /// <summary>
         /// The global environment for this script domain.
@@ -250,10 +249,15 @@ namespace AuroraScript.Runtime
 
         internal ScriptDatum Invoke(ScriptModule module, ClosureFunction closure, object userState, ReadOnlySpan<ScriptDatum> arguments)
         {
-            var ctx = ContextPool.Rent(this, userState, module, null);
+            // A fresh root has no caller to restore. Checked callbacks explicitly pop
+            // their adapter frame in TakeCallableTarget and still need the caller module.
+            bool rootAlreadyEntered = !closure.ChecksArgumentCount;
+            var ctx = rootAlreadyEntered
+                ? ScriptContextPool.Rent(this, userState, closure.Module, closure)
+                : ScriptContextPool.Rent(this, userState, module);
             try
             {
-                return closure.InvokeClr(ctx, arguments);
+                return closure.InvokeClrCore(ctx, arguments, rootAlreadyEntered);
             }
             finally
             {

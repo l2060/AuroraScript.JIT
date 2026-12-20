@@ -17,6 +17,29 @@ Run without concurrent builds or tests. If the in-process job shows inconsistent
 timings across cases, repeat in a fresh process with `DOTNET_TieredCompilation=0`
 and keep the JIT setting identical for both sides of each comparison.
 
+# Host context reuse
+
+Use the same Release DLL capture and benchmark build as in the next section.
+The baseline must support `ScriptMethodSymbol` and `BindMethod`.
+
+```powershell
+./benchmark/CompareDatum.ps1 -ContextPool -Baseline artifacts/datum-before.dll
+```
+
+Each process measures a shared domain running a pure echo function on one
+thread and then four threads. `Execute` uses a symbol, `Bound` uses a bound method,
+and `Exclusive` gives each thread its own context. The single-thread run also
+measures a detached closure, alternating domains and a synchronous host callback
+that calls the bound method again. Every batch verifies its result.
+
+The probe rotates case order, warms up ten batches and measures nine batches of
+40,000 calls per worker with four threads or 120,000 with one. It reports the
+median time per call across worker batches, excluding the start barrier, and
+the maximum managed bytes per call across those batches. On Windows it uses
+processor mask `0x55` when available and the first allowed CPU for one thread.
+Run without concurrent builds or tests. Repeat with `DOTNET_TieredCompilation=0`
+to check sensitivity to JIT decisions.
+
 # Datum runtime comparison
 
 Build the benchmark once for the candidate. Supply an existing Release net10.0
@@ -44,7 +67,33 @@ median ns per element, median paired time change and bytes allocated per invocat
 `CreateNumber` assigns a whole struct. `ReuseNumber` uses
 `ScriptDatum.WriteAsNumber(ref slot, value)` on existing Number slots.
 
-The script fails if an operation allocates more bytes or its median paired
+## Script call frames
+
+Use the same DLL capture and benchmark build above. Both binaries must support
+`BindMethod` and the same internal frame and native callback APIs.
+
+```powershell
+./benchmark/CompareDatum.ps1 -CallFrames -Baseline artifacts/datum-before.dll
+```
+
+Each case performs 128 operations per invocation. Times are per operation.
+Allocation figures are per invocation, including all 128 operations. The probe
+runs with script stack tracing enabled (`trace`) and disabled (`plain`). It warms
+up all cases together for at least 500 ms, rotates their order over nine rounds
+of 512 invocations, checks the results and reports median time and maximum
+allocated bytes across rounds.
+
+* `local`, `closure`, `imported` and `recurse` measure script loops or recursion,
+  including the amortized host entry and result checks.
+* `frames` pushes 128 closures and unwinds them in one operation. `cold` includes
+  creating a new context and growing its frame array. `after` reuses a context
+  that has already restored user state.
+* `change` writes user state between each push and pop. `native` invokes a cached
+  native callback on a detached root.
+
+## Reading CompareDatum results
+
+The script fails if median allocation increases or the median paired
 slowdown exceeds `-LimitPercent` (default 10). Use `-Pairs` for longer runs.
 Avoid concurrent builds and tests. Repeat unexpected results on an idle machine
 and check both default JIT settings and `DOTNET_TieredCompilation=0` before

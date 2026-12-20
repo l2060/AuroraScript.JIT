@@ -1,4 +1,5 @@
 using AuroraScript.Runtime.Interop;
+using AuroraScript.Runtime.Pool;
 using AuroraScript.Runtime.Types;
 using System;
 using System.Threading;
@@ -91,7 +92,7 @@ namespace AuroraScript.Runtime
         public ScriptDatum Invoke(ScriptDomain domain, params ReadOnlySpan<ScriptDatum> arguments)
         {
             ValidateInvocation(domain);
-            var context = domain.ContextPool.Rent(domain, domain.UserState, null, null);
+            var context = ScriptContextPool.Rent(domain, domain.UserState);
             try { return InvokeCore(context, arguments); }
             finally { context.Release(); }
         }
@@ -103,7 +104,7 @@ namespace AuroraScript.Runtime
         {
             ValidateInvocation(domain);
             if (arguments.Length > _parameterCount) arguments = arguments[.._parameterCount];
-            var context = domain.ContextPool.Rent(domain, domain.UserState, null, null);
+            var context = ScriptContextPool.Rent(domain, domain.UserState);
             try
             {
                 if (_imports.Length != 0) return InvokeImported(context, arguments);

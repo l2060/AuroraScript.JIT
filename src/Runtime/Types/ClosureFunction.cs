@@ -1,3 +1,4 @@
+using AuroraScript.Runtime.Pool;
 using System;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -422,10 +423,23 @@ namespace AuroraScript.Runtime.Types
         /// </summary>
         public ScriptDatum InvokeClr(ScriptContext ctx, params ReadOnlySpan<ScriptDatum> args)
         {
+            if (ChecksArgumentCount || !ctx.TryEnterRoot(this))
+                return InvokeClrCore(ctx, args, rootAlreadyEntered: false);
+
+            var state = ctx.UserState;
+            try { return InvokeClrCore(ctx, args, rootAlreadyEntered: true); }
+            finally { ctx.LeaveRoot(state); }
+        }
+
+        internal ScriptDatum InvokeClrCore(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args, bool rootAlreadyEntered)
+        {
             try
             {
                 TypeCheckOps.CheckArguments(args, ctx);
-                return TypeCheckOps.CheckVisible(InvokeSpan(ctx, args), ctx);
+                if (!rootAlreadyEntered) return TypeCheckOps.CheckVisible(InvokeSpan(ctx, args), ctx);
+                var result = InvokeTarget(ctx, args);
+                ctx.Location = 0;
+                return TypeCheckOps.CheckVisible(result, ctx);
             }
             catch (Exception ex)
             {
@@ -458,18 +472,8 @@ namespace AuroraScript.Runtime.Types
         /// Invokes the closure from a new root context with the specified user state. Use this
         /// overload when the invocation outlives the active script call stack.
         /// </summary>
-        public ScriptDatum InvokeClrDetached(object userState, params ReadOnlySpan<ScriptDatum> args)
-        {
-            var ctx = Domain.ContextPool.Rent(Domain, userState, Module, null);
-            try
-            {
-                return InvokeClr(ctx, args);
-            }
-            finally
-            {
-                ctx.Release();
-            }
-        }
+        public ScriptDatum InvokeClrDetached(object userState, params ReadOnlySpan<ScriptDatum> args) =>
+            Domain.Invoke(Module, this, userState, args);
 
         /// <summary>
         /// Invokes a cached context-aware native callable from a detached root.
@@ -486,21 +490,15 @@ namespace AuroraScript.Runtime.Types
                 return false;
             }
 
-            var context = Domain.ContextPool.Rent(
-                Domain,
-                userState,
-                Module,
-                null);
-            var frame = context.EnterClosure(this);
+            var context = ScriptContextPool.Rent(Domain, userState, Module, this);
             try
             {
                 target(context, argument1, argument2);
-                context.LeaveFrame(frame);
                 return true;
             }
             catch
             {
-                CallFrameOps.Abort(context, frame);
+                CallFrameOps.Abort(context, 0);
                 throw;
             }
             finally
@@ -515,18 +513,7 @@ namespace AuroraScript.Runtime.Types
             ScriptDatum result;
             try
             {
-                result = fastArity switch
-                {
-                    0 => ((ScriptFunctionDelegate0)targetDelegate).Invoke(ctx),
-                    1 => ((ScriptFunctionDelegate1)targetDelegate).Invoke(ctx, GetArg(args, 0)),
-                    2 => ((ScriptFunctionDelegate2)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1)),
-                    3 => ((ScriptFunctionDelegate3)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2)),
-                    4 => ((ScriptFunctionDelegate4)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3)),
-                    5 => ((ScriptFunctionDelegate5)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4)),
-                    6 => ((ScriptFunctionDelegate6)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5)),
-                    7 => ((ScriptFunctionDelegate7)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5), GetArg(args, 6)),
-                    _ => ((ScriptFunctionDelegate)targetDelegate).Invoke(ctx, args)
-                };
+                result = InvokeTarget(ctx, args);
             }
             catch
             {
@@ -536,6 +523,20 @@ namespace AuroraScript.Runtime.Types
             ctx.LeaveFrame(frame);
             return result;
         }
+
+        private ScriptDatum InvokeTarget(ScriptContext ctx, ReadOnlySpan<ScriptDatum> args) =>
+            fastArity switch
+            {
+                0 => ((ScriptFunctionDelegate0)targetDelegate).Invoke(ctx),
+                1 => ((ScriptFunctionDelegate1)targetDelegate).Invoke(ctx, GetArg(args, 0)),
+                2 => ((ScriptFunctionDelegate2)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1)),
+                3 => ((ScriptFunctionDelegate3)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2)),
+                4 => ((ScriptFunctionDelegate4)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3)),
+                5 => ((ScriptFunctionDelegate5)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4)),
+                6 => ((ScriptFunctionDelegate6)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5)),
+                7 => ((ScriptFunctionDelegate7)targetDelegate).Invoke(ctx, GetArg(args, 0), GetArg(args, 1), GetArg(args, 2), GetArg(args, 3), GetArg(args, 4), GetArg(args, 5), GetArg(args, 6)),
+                _ => ((ScriptFunctionDelegate)targetDelegate).Invoke(ctx, args)
+            };
 
         private ScriptDatum InvokeGeneric(ScriptContext context, ScriptDatum arg0)
         {
