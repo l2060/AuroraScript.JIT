@@ -169,7 +169,7 @@ public sealed class PerfBenchExampleTests
     private static void AssertNumber(ScriptObject value, string property, double expected)
     {
         var datum = value.GetPropertyDatum(null, property);
-        Assert.Equal(ValueKind.Number, datum.Kind);
+        Assert.True(datum.IsNumberStorage);
         Assert.Equal(expected, datum.Number, precision: 10);
     }
 

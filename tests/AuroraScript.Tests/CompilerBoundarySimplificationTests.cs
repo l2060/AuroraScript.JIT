@@ -64,7 +64,7 @@ public sealed class CompilerBoundarySimplificationTests
             }
             """, mode);
         ScriptAssert.Equal(new object[] { new object[] { false, true, true, true, false, false },
-            "number", true, 5, true, 9 }, TestWorkspace.Execute(domain, "run"));
+            "int32", true, 5, true, 9 }, TestWorkspace.Execute(domain, "run"));
         ScriptAssert.Equal("string", TestWorkspace.Execute(domain, "classify", arguments: [ScriptDatum.FromString("text")]));
 #if NET9_0_OR_GREATER
         if (mode == CompilationMode.Persistence)

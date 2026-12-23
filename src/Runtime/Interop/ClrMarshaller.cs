@@ -162,7 +162,7 @@ namespace AuroraScript.Runtime.Interop
                         return TryConvertNumber(datum.Boolean ? 1d : 0d, targetType, out result);
                     }
                     break;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     if (IsNumericType(targetType))
                     {
                         return TryConvertNumber(datum.Number, targetType, out result);
@@ -712,7 +712,7 @@ namespace AuroraScript.Runtime.Interop
                 for (int i = 0; i < length; i++)
                 {
                     ref readonly var datum = ref values[i];
-                    if (datum.Kind == ValueKind.Number)
+                    if (datum.IsNumberStorage)
                     {
                         numbers[i] = (int)datum.Number;
                         continue;
@@ -737,7 +737,7 @@ namespace AuroraScript.Runtime.Interop
                 for (int i = 0; i < length; i++)
                 {
                     ref readonly var datum = ref values[i];
-                    if (datum.Kind == ValueKind.Number)
+                    if (datum.IsNumberStorage)
                     {
                         numbers[i] = datum.Number;
                         continue;

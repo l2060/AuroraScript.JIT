@@ -816,10 +816,10 @@
       ],
       "notes": {
         "en": [
-          "Primitive-backed array for compact IEEE-754 binary32 storage. Script numbers are doubles; stores round to float32."
+          "Primitive-backed array for compact IEEE-754 binary32 storage. Stores round numeric values to float32."
         ],
         "zh-CN": [
-          "使用原生单精度浮点存储。脚本 Number 是双精度，写入时舍入为 float32。"
+          "使用原生单精度浮点存储。脚本 float64 是双精度，写入时舍入为 float32。"
         ]
       }
     },
@@ -1098,6 +1098,7 @@
         "true": {
           "kind": "constant",
           "returns": "boolean",
+          "value": "true",
           "notes": {
             "en": [
               "Boolean true constant."
@@ -1110,6 +1111,7 @@
         "false": {
           "kind": "constant",
           "returns": "boolean",
+          "value": "false",
           "notes": {
             "en": [
               "Boolean false constant."
@@ -1346,6 +1348,157 @@
         ]
       }
     },
+    "int8": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "int8", "value": "-128" },
+        "MAX_VALUE": { "kind": "constant", "returns": "int8", "value": "127" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "uint8": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "uint8", "value": "0" },
+        "MAX_VALUE": { "kind": "constant", "returns": "uint8", "value": "255" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "int16": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "int16", "value": "-32768" },
+        "MAX_VALUE": { "kind": "constant", "returns": "int16", "value": "32767" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "uint16": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "uint16", "value": "0" },
+        "MAX_VALUE": { "kind": "constant", "returns": "uint16", "value": "65535" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "int32": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "int32", "value": "-2147483648" },
+        "MAX_VALUE": { "kind": "constant", "returns": "int32", "value": "2147483647" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "uint32": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "uint32", "value": "0" },
+        "MAX_VALUE": { "kind": "constant", "returns": "uint32", "value": "4294967295" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "int64": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "int64", "value": "-9223372036854775808" },
+        "MAX_VALUE": { "kind": "constant", "returns": "int64", "value": "9223372036854775807" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "uint64": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": { "kind": "constant", "returns": "uint64", "value": "0" },
+        "MAX_VALUE": { "kind": "constant", "returns": "uint64", "value": "18446744073709551615" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
+    "float64": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": {
+          "kind": "constant",
+          "returns": "float64",
+          "value": "-1.7976931348623157E+308",
+          "notes": {
+            "en": [
+              "Most negative finite float64 value."
+            ],
+            "zh-CN": [
+              "最小有限 float64 值，即绝对值最大的有限负数。"
+            ]
+          }
+        },
+        "MAX_VALUE": {
+          "kind": "constant",
+          "returns": "float64",
+          "value": "1.7976931348623157E+308",
+          "notes": {
+            "en": [
+              "Largest finite float64 value."
+            ],
+            "zh-CN": [
+              "最大有限 float64 值。"
+            ]
+          }
+        },
+        "MIN_POSITIVE_VALUE": {
+          "kind": "constant",
+          "returns": "float64",
+          "value": "5E-324",
+          "notes": {
+            "en": [
+              "Smallest positive subnormal float64 value."
+            ],
+            "zh-CN": [
+              "最小的正 float64 次正规数。"
+            ]
+          }
+        },
+        "EPSILON": {
+          "kind": "constant",
+          "returns": "float64",
+          "value": "2.220446049250313E-16",
+          "notes": {
+            "en": [
+              "Gap between 1 and the next larger float64 value."
+            ],
+            "zh-CN": [
+              "1 与下一个更大 float64 值的间距。"
+            ]
+          }
+        },
+        "MIN_SAFE_INTEGER": {
+          "kind": "constant",
+          "returns": "float64",
+          "value": "-9007199254740991",
+          "notes": {
+            "en": [
+              "Lower bound of the consecutive safe integer range for float64."
+            ],
+            "zh-CN": [
+              "float64 连续安全整数范围的下限。"
+            ]
+          }
+        },
+        "MAX_SAFE_INTEGER": {
+          "kind": "constant",
+          "returns": "float64",
+          "value": "9007199254740991",
+          "notes": {
+            "en": [
+              "Upper bound of the consecutive safe integer range for float64."
+            ],
+            "zh-CN": [
+              "float64 连续安全整数范围的上限。"
+            ]
+          }
+        },
+        "NaN": { "kind": "constant", "returns": "float64", "value": "NaN" },
+        "POSITIVE_INFINITY": { "kind": "constant", "returns": "float64", "value": "Infinity" },
+        "NEGATIVE_INFINITY": { "kind": "constant", "returns": "float64", "value": "-Infinity" }
+      },
+      "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
+    },
     "Number": {
       "kind": "constructor",
       "callable": true,
@@ -1370,57 +1523,10 @@
         }
       ],
       "members": {
-        "MAX_VALUE": {
-          "kind": "constant",
-          "returns": "number",
-          "notes": {
-            "en": [
-              "Largest finite number constant."
-            ],
-            "zh-CN": [
-              "最大有限数值常量。"
-            ]
-          }
-        },
-        "MIN_VALUE": {
-          "kind": "constant",
-          "returns": "number",
-          "notes": {
-            "en": [
-              "Smallest positive number constant."
-            ],
-            "zh-CN": [
-              "最小正数常量。"
-            ]
-          }
-        },
-        "MAX_SAFE_INTEGER": {
-          "kind": "constant",
-          "returns": "number",
-          "notes": {
-            "en": [
-              "Largest safely representable integer."
-            ],
-            "zh-CN": [
-              "最大安全整数。"
-            ]
-          }
-        },
-        "MIN_SAFE_INTEGER": {
-          "kind": "constant",
-          "returns": "number",
-          "notes": {
-            "en": [
-              "Smallest safely representable integer."
-            ],
-            "zh-CN": [
-              "最小安全整数。"
-            ]
-          }
-        },
         "NaN": {
           "kind": "constant",
           "returns": "number",
+          "value": "NaN",
           "notes": {
             "en": [
               "Not-a-Number constant."
@@ -1433,6 +1539,7 @@
         "POSITIVE_INFINITY": {
           "kind": "constant",
           "returns": "number",
+          "value": "Infinity",
           "notes": {
             "en": [
               "Positive infinity constant."
@@ -1445,6 +1552,7 @@
         "NEGATIVE_INFINITY": {
           "kind": "constant",
           "returns": "number",
+          "value": "-Infinity",
           "notes": {
             "en": [
               "Negative infinity constant."
@@ -1489,6 +1597,15 @@
             "zh-CN": [
               "返回指定值是否为 NaN。"
             ]
+          }
+        },
+        "isNumeric": {
+          "kind": "method",
+          "parameters": [{ "name": "value", "type": "any" }],
+          "returns": "boolean",
+          "notes": {
+            "en": ["Tests for int32, float64, int64 or uint64 without conversion."],
+            "zh-CN": ["直接判断 int32、float64、int64 或 uint64，不执行转换。"]
           }
         },
         "isInteger": {
@@ -1566,12 +1683,12 @@
       },
       "notes": {
         "en": [
-          "Number constructor, numeric constants, and numeric parsing helpers.",
-          "Use value is Number to test a numeric value without parsing text. The int64 and uint64 kinds are distinct."
+          "Number supports conversion, parsing, NaN and infinities. Read MIN_VALUE and MAX_VALUE on the concrete type. Use float64.MIN_SAFE_INTEGER and float64.MAX_SAFE_INTEGER for double precision.",
+          "Use value is Number to test a numeric value without parsing text. This includes int32, float64, int64 and uint64."
         ],
         "zh-CN": [
-          "Number 构造器、数值常量和数值解析工具。",
-          "用 value is Number 判断数值，文本不会被解析。int64 和 uint64 是独立类型。"
+          "Number 支持数值转换、解析、NaN 和正负无穷。请从具体类型读取 MIN_VALUE 和 MAX_VALUE。双精度安全整数范围由 float64.MIN_SAFE_INTEGER 和 float64.MAX_SAFE_INTEGER 给出。",
+          "用 value is Number 判断数值，文本不会被解析。数值包含 int32、float64、int64 和 uint64。"
         ]
       }
     },
@@ -1958,11 +2075,11 @@
       "notes": {
         "en": [
           "JSON parsing and serialization API.",
-          "Integers inside Number.MAX_SAFE_INTEGER parse as Number. Wider exact JSON integers become int64 or uint64 so the payload stays exact."
+          "Integers inside float64.MAX_SAFE_INTEGER parse as Number. Wider exact JSON integers become int64 or uint64 so the payload stays exact."
         ],
         "zh-CN": [
           "JSON 解析和序列化 API。",
-          "落在 Number.MAX_SAFE_INTEGER 内的整数解析为 Number；更宽的精确 JSON 整数成为 int64 或 uint64，以保留完整载荷。"
+          "落在 float64.MAX_SAFE_INTEGER 内的整数解析为 Number；更宽的精确 JSON 整数成为 int64 或 uint64，以保留完整载荷。"
         ]
       }
     },
@@ -2183,6 +2300,7 @@
         "PI": {
           "kind": "constant",
           "returns": "number",
+          "value": "3.141592653589793",
           "notes": {
             "en": [
               "Circle constant pi."
@@ -2195,6 +2313,7 @@
         "E": {
           "kind": "constant",
           "returns": "number",
+          "value": "2.718281828459045",
           "notes": {
             "en": [
               "Euler number constant."
@@ -2207,6 +2326,7 @@
         "Tau": {
           "kind": "constant",
           "returns": "number",
+          "value": "6.283185307179586",
           "notes": {
             "en": [
               "Circle constant tau, equal to 2*pi."
@@ -2219,6 +2339,7 @@
         "DEG_PER_RAD": {
           "kind": "constant",
           "returns": "number",
+          "value": "0.017453292519943295",
           "notes": {
             "en": [
               "Degrees per radian conversion constant."
@@ -2532,10 +2653,10 @@
     "Conv8": {
       "kind": "type",
       "members": {
-        "BYTES1": { "kind": "constant", "returns": "number", "notes": { "en": ["1-byte width (bool, int8, uint8)."], "zh-CN": ["1 字节宽度（bool、int8、uint8）。"] } },
-        "BYTES2": { "kind": "constant", "returns": "number", "notes": { "en": ["2-byte width (int16, uint16)."], "zh-CN": ["2 字节宽度（int16、uint16）。"] } },
-        "BYTES4": { "kind": "constant", "returns": "number", "notes": { "en": ["4-byte width (int32, uint32, float32)."], "zh-CN": ["4 字节宽度（int32、uint32、float32）。"] } },
-        "BYTES8": { "kind": "constant", "returns": "number", "notes": { "en": ["8-byte width (int64, uint64, float64)."], "zh-CN": ["8 字节宽度（int64、uint64、float64）。"] } },
+        "BYTES1": { "kind": "constant", "returns": "number", "value": "1", "notes": { "en": ["1-byte width (bool, int8, uint8)."], "zh-CN": ["1 字节宽度（bool、int8、uint8）。"] } },
+        "BYTES2": { "kind": "constant", "returns": "number", "value": "2", "notes": { "en": ["2-byte width (int16, uint16)."], "zh-CN": ["2 字节宽度（int16、uint16）。"] } },
+        "BYTES4": { "kind": "constant", "returns": "number", "value": "4", "notes": { "en": ["4-byte width (int32, uint32, float32)."], "zh-CN": ["4 字节宽度（int32、uint32、float32）。"] } },
+        "BYTES8": { "kind": "constant", "returns": "number", "value": "8", "notes": { "en": ["8-byte width (int64, uint64, float64)."], "zh-CN": ["8 字节宽度（int64、uint64、float64）。"] } },
         "getBool": {
           "kind": "method",
           "parameters": [

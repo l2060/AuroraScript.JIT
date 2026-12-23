@@ -1661,7 +1661,7 @@ namespace AuroraScript.Hosting.Generators
         {
             var expression = field.Kind switch
             {
-                ParameterKind.Number => "TypeCheckOps.CheckNumber(value).Number",
+                ParameterKind.Number => "TypeCheckOps.CheckFloat64Value(value)",
                 ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
                 ParameterKind.UInt32 => ExactIntegerReader(field.Kind) + "(value)",
                 ParameterKind.Int32 => "TypeCheckOps.CheckInt32Value(value)",

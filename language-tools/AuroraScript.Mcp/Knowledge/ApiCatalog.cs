@@ -147,6 +147,9 @@ internal sealed class ApiCatalog
 
         private static string ReadSignature(string path, JsonObject node)
         {
+            if (node["kind"]?.GetValue<string>() == "constant" && node["value"] is JsonValue value)
+                return path + " = " + value.GetValue<string>();
+
             if (node["overloads"] is JsonArray overloads)
             {
                 return string.Join(" ", overloads

@@ -476,6 +476,7 @@ namespace AuroraScript.Compiler.Backend
             UseDynamicForExtraArguments = useDynamicForExtraArguments;
             _parameters = method.GetParameters();
             var export = method.GetCustomAttribute<ExportAttribute>();
+            UsesGeneratedAdapter = export != null && string.IsNullOrEmpty(export.DynamicAdapter);
             CallableTypeName = string.IsNullOrWhiteSpace(export?.CallableType)
                 ? null
                 : export.CallableType;
@@ -498,6 +499,7 @@ namespace AuroraScript.Compiler.Backend
 
         internal bool ReturnsNonNull { get; }
         internal ScriptDatum[] RuntimeDefaults { get; }
+        internal bool UsesGeneratedAdapter { get; }
         internal bool ImportedNative { get; init; }
         public MethodInfo Method { get; }
         public AuroraExportValueKind ReturnKind { get; }

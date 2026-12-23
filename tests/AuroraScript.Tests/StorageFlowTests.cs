@@ -16,10 +16,10 @@ public sealed class StorageFlowTests
         @module(TEST);
         var Array shared = [3];
         var Number rate = 1;
-        native func accept(Number n, Boolean b, String s, int32 i, Int32Array a) Number {
+        native func accept(float64 n, Boolean b, String s, int32 i, Int32Array a) float64 {
             if (b) return n + i + a[0]; return s.length;
         }
-        native func add(Number x, Number y) Number { return x+y; }
+        native func add(float64 x, float64 y) float64 { return x+y; }
         native func asArray(Array values) Array { return values; }
         native func identity(value) Array { return [value]; }
         export func via(raw) Number {
@@ -61,7 +61,7 @@ public sealed class StorageFlowTests
             return -1;
         }
         export func arraySize(Array a) { return a.length; }
-        export func temporary(Number n) {
+        export func temporary(float64 n) {
             var [first, second, missing] = [n,2];
             var {y,x} = {x:n, y:3};
             return first + second + y + x + [n,4][1] + ({a:n,b:5}).b + [n,n].length;
@@ -136,7 +136,7 @@ public sealed class StorageFlowTests
         ScriptAssert.Equal(new object[] { 1, 8, 8 }, Run("mutate"));
         var failure = Assert.IsType<ScriptArray>(Run("order", ScriptDatum.FromString("bad")).Object);
         ScriptAssert.Equal(11, failure.GetElement(0));
-        Assert.Contains("Number", failure.GetElement(1).StringText);
+        Assert.Contains("float64", failure.GetElement(1).StringText);
         foreach (var key in new[] { "n", "b", "s", "i", "a" })
         {
             var original = input.GetPropertyValue(key);

@@ -38,8 +38,8 @@ namespace AuroraScript.Runtime
                 case ValueKind.Boolean:
                     result = BooleanValue.Of(value.Boolean);
                     return true;
-                case ValueKind.Number:
-                    result = NumberValue.Of(value.Number);
+                case ValueKind.Number or ValueKind.Int32:
+                    result = NumberValue.Box(value);
                     return true;
                 case ValueKind.Int64:
                     result = new Int64Value(value.Int64);
@@ -93,6 +93,10 @@ namespace AuroraScript.Runtime
         {
             dst.SetNumber(value);
         }
+
+        /// <summary>Writes an ordinary integer, retaining its type across a dynamic call.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void WriteAsNumber(ref ScriptDatum dst, int value) => dst = FromInt32(value);
 
         /// <summary> Creates a new datum from a double-precision number. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -370,7 +374,7 @@ namespace AuroraScript.Runtime
                     dst.SetNull();
                     return;
                 case NumberValue numberValue:
-                    dst.SetNumber(numberValue.DoubleValue);
+                    dst = numberValue.Unbox();
                     return;
 
                 case Int64Value int64Value:
@@ -441,7 +445,7 @@ namespace AuroraScript.Runtime
                     return default;
 
                 case NumberValue numberValue:
-                    return FromNumber(numberValue.DoubleValue);
+                    return numberValue.Unbox();
 
                 case Int64Value int64Value:
                     return FromInt64(int64Value.Value);
@@ -503,8 +507,8 @@ namespace AuroraScript.Runtime
                     return ScriptObject.Null;
                 case ValueKind.Boolean:
                     return BooleanValue.Of(d.Boolean);
-                case ValueKind.Number:
-                    return NumberValue.Of(d.Number);
+                case ValueKind.Number or ValueKind.Int32:
+                    return NumberValue.Box(d);
                 case ValueKind.Int64:
                     return new Int64Value(d.Int64);
                 case ValueKind.UInt64:
@@ -530,7 +534,7 @@ namespace AuroraScript.Runtime
                     return false;
                 case ValueKind.Boolean:
                     return d.Boolean;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return d.Number != 0d && !double.IsNaN(d.Number);
                 case ValueKind.Int64:
                     return d.Int64 != 0;
@@ -577,6 +581,7 @@ namespace AuroraScript.Runtime
             switch (kind)
             {
                 case ValueKind.Boolean: return ref TypeNames.Boolean;
+                case ValueKind.Int32: return ref TypeNames.Int32;
                 case ValueKind.Number: return ref TypeNames.Number;
                 case ValueKind.Int64: return ref TypeNames.Int64;
                 case ValueKind.UInt64: return ref TypeNames.UInt64;
@@ -596,7 +601,7 @@ namespace AuroraScript.Runtime
                     return "null";
                 case ValueKind.Boolean:
                     return d.Boolean.ToString();
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return d.Number.ToString();
                 case ValueKind.Int64:
                     return d.Int64.ToString(System.Globalization.CultureInfo.InvariantCulture);

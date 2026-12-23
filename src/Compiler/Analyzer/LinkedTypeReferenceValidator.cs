@@ -362,6 +362,7 @@ namespace AuroraScript.Compiler.Analyzer
                 ? native.ClrType == actual
                 : reference.Name switch
                 {
+                    "Number" => actual == typeof(double) || actual == typeof(float),
                     "Array" => actual == typeof(ScriptArray),
                     "Object" => actual == typeof(ScriptObject),
                     _ when typeof(ScriptPackedArray).IsAssignableFrom(actual) =>

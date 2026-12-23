@@ -187,7 +187,7 @@ public sealed class NativeObjectDirectCallTests
         using var workspace = new TestWorkspace();
         var declarations = EngineOptions.Default.WithCompiler(c => c.WithNativeTypes(typeof(Vec2)))
             .Compiler.GenerateNativeDeclarations();
-        Assert.Contains("static const Number DIMENSIONS = 2;", declarations);
+        Assert.Contains("static const float64 DIMENSIONS = 2;", declarations);
         workspace.WriteSource("native.global.as", declarations);
         workspace.WriteSource(
             "main.as",
@@ -444,19 +444,19 @@ public sealed class NativeObjectDirectCallTests
                 return player.hit(damage);
             }
             type Record { PlainVec2 p; }
-            export native func inferredX(Number x) Number {
+            export native func inferredX(float64 x) float64 {
                 var d = tdoc Object { p new PlainVec2(x, 4) };
                 return d.p.x;
             }
-            export native func declaredX(Number x) Number {
+            export native func declaredX(float64 x) float64 {
                 var d = tdoc Record { p [x, 4] };
                 return d.p.x;
             }
-            export native func documentX(Number x) Number {
+            export native func documentX(float64 x) float64 {
                 var p = tdoc PlainVec2 [x, 4];
                 return p.x;
             }
-            export native func point(Number x) Number {
+            export native func point(float64 x) float64 {
                 var PlainVec2 v = new PlainVec2(x, 2);
                 v.x += 3;
                 return v.scale(2).sum;

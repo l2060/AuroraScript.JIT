@@ -39,7 +39,7 @@ namespace AuroraScript.Runtime.Types
         internal new static void TOSTRING(ScriptContext ctx, ScriptObject receiver, Span<ScriptDatum> args, ref ScriptDatum result)
         {
             if (receiver is not UInt64Value integer) { ScriptDatum.MarkAsNull(ref result); return; }
-            ScriptDatum.WriteAsString(ref result, args.Length == 1 && args[0].Kind == ValueKind.Number
+            ScriptDatum.WriteAsString(ref result, args.Length == 1 && args[0].IsNumberStorage
                 ? FormatString(integer.Value, (int)args[0].Number) : FormatString(integer.Value));
         }
     }

@@ -27,10 +27,10 @@ public sealed class CompileBlockImportTests
             @module(TEST);
             var state = 10;
             export const amount = 2;
-            export native func add(Number value = 20, Number increment = 1) Number { return value + increment; }
-            export native func touch(Number value) void { state = value; }
-            export native func read() Number { return state; }
-            func make(Number start) { return (value) => start + value; }
+            export native func add(float64 value = 20, float64 increment = 1) float64 { return value + increment; }
+            export native func touch(float64 value) void { state = value; }
+            export native func read() float64 { return state; }
+            func make(float64 start) { return (value) => start + value; }
             export const fixed = make(10);
             export var change = (value) => value + 1;
             export func replace() { change = (value) => value + 2; }

@@ -24,7 +24,7 @@ A reference contract can accept null. Check required receivers before use. A fai
 
 1. Keep host interaction, parsing and validation at the entry point. Export only what callers use. Use ordinary functions for orchestration. An explicit module name is needed for execution by name.
 2. Keep native helpers small and give them stable input and return types. Use `native func` for repeated work after checking that direct calls help. Keep callbacks dynamic when identity or replacement is part of the design.
-3. Infer local values from checked fields and packed array reads. Explicitly type mutable module state, callbacks, weak input and values requiring exact integer semantics. Use `int32` for bounded indexes, `Number` for fractional math and `int64` or `uint64` for exact wide integers. An `int32` assertion rejects a fraction. `(int32)x` deliberately truncates it.
+3. Infer local values from checked fields and packed array reads. Explicitly type mutable module state, callbacks, weak input and values requiring exact integer semantics. Use `int32` for bounded indexes, `float64` for fractional math, `Number` for inputs of any numeric type and `int64` or `uint64` for exact wide integers. An `int32` assertion rejects a fraction. `(int32)x` deliberately truncates it.
 4. Reuse caller-owned buffers when ownership permits. Check capacity before writing and document how much output is valid. Cache a field or loop bound only when a snapshot is correct. A callback or getter may change it. Keep results independent across repeated calls.
 5. If errors must reach the caller, use an explicit `catch (e) { throw e; }` before `finally`. A bare `try ... finally` consumes exceptions in AuroraScript.
 

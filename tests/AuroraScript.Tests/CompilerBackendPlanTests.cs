@@ -136,7 +136,7 @@ public sealed class CompilerBackendPlanTests
         var options = EngineOptions.Default.WithCompiler(compiler => compiler.Mode = CompilationMode.Dynamic);
         var module = Parse("""
             @module(TEST);
-            func source() Number { return 7; }
+            func source() float64 { return 7; }
             export func run() { const alias = source; const value = alias(); return value + 1; }
             """, Path.GetTempPath());
         var session = new BackendCompiler(new DynamicBuilder(options), options).CreateModulePlans([module]);
@@ -174,7 +174,7 @@ public sealed class CompilerBackendPlanTests
             var direct = code.GetDirect(function.Id);
             Assert.Same(direct.Expressions, generic.Expressions);
             Assert.Equal(FlowValueType.Int32, direct.ReturnType);
-            Assert.Equal(FlowValueType.Number, generic.ReturnType);
+            Assert.Equal(FlowValueType.Numeric, generic.ReturnType);
         }
     }
 
@@ -187,7 +187,7 @@ public sealed class CompilerBackendPlanTests
         var module = Parse(
             """
             @module(TEST);
-            native func sum(Number value, Number total) Number {
+            native func sum(float64 value, float64 total) float64 {
                 if (value <= 0) return total;
                 return sum(value - 1, total + value);
             }
@@ -287,7 +287,7 @@ public sealed class CompilerBackendPlanTests
                 var numericOnly = value;
                 var booleanOnly = value;
                 var preserved = value;
-                var numericResult = (numericOnly - 1) * 2;
+                var numericResult = (numericOnly - 1D) * 2;
                 var booleanResult = 0;
                 if (booleanOnly) booleanResult = 1;
                 return [numericResult, booleanResult, preserved];
@@ -324,12 +324,12 @@ public sealed class CompilerBackendPlanTests
                 var width = state.width;
                 var searchId = state.searchId + 1;
                 var minCost = state.minCost;
-                var current = 1;
+                var current = 1D;
                 var values = new Int32Array(8);
                 if (searchId > 100) searchId = 1;
                 state.searchId = searchId;
                 values[current * width] = searchId;
-                return (current * width) - (width - 1) + minCost;
+                return (current * width) - (width - 1D) + minCost;
             }
             export func additionKeepsDynamic(state) {
                 var offset = state.offset;
@@ -405,7 +405,7 @@ public sealed class CompilerBackendPlanTests
         var module = Parse(
             """
             @module(TEST);
-            native func bump(Number value) Number {
+            native func bump(float64 value) float64 {
                 value++;
                 return value;
             }
@@ -439,10 +439,10 @@ public sealed class CompilerBackendPlanTests
         var module = Parse(
             """
             @module(TEST);
-            native func numeric(Number value) Number {
+            native func numeric(float64 value) float64 {
                 return value - 1;
             }
-            native func relay(Number value) Number {
+            native func relay(float64 value) float64 {
                 return numeric(value);
             }
             export func run() {
@@ -472,7 +472,7 @@ public sealed class CompilerBackendPlanTests
             for (int i = 0; i <= depth; i++)
             {
                 var index = reversed ? depth - i : i;
-                var value = index == depth ? "x * 2" : $"step{index + 1}(x)";
+                var value = index == depth ? "x * 2D" : $"step{index + 1}(x)";
                 script.Append($"native func step{index}(x) Number {{ return {value}; }} ");
             }
             script.Append("export func run(x) { return step0(x); }");
@@ -496,7 +496,7 @@ public sealed class CompilerBackendPlanTests
             @module(TEST);
             native func outer(x) Number { return middle(x); }
             native func middle(x) Number { return inner(x); }
-            native func inner(x) Number { return x - 1; }
+            native func inner(x) Number { return x - 1D; }
             native func mixed(x) Number { if (x) return inner(x); return 0; }
             var seed = outer(5);
             export func run(x) { return [outer(x), mixed(x), seed]; }
@@ -539,8 +539,8 @@ public sealed class CompilerBackendPlanTests
     [InlineData(false)]
     public void LambdaParameterEvidenceTracksTheFinalNativeReturn(bool calleeFirst)
     {
-        const string caller = "export func run(Number x) { var f = v => v; return f(truncate(x)); }";
-        const string callee = "native func truncate(Number n) Number { return n | 0; }";
+        const string caller = "export func run(float64 x) { var f = v => v; return f(truncate(x)); }";
+        const string callee = "native func truncate(float64 n) Number { return n | 0; }";
         var source = "@module(TEST); " + (calleeFirst ? callee + caller : caller + callee);
         var options = EngineOptions.Default.WithOptimization(o => o.Level = OptimizeOptions.Release);
         var module = Parse(source, Path.GetTempPath());
@@ -561,11 +561,11 @@ public sealed class CompilerBackendPlanTests
         var module = Parse(
             """
             @module(TEST);
-            native func narrow(Number value) Number {
+            native func narrow(float64 value) float64 {
                 value = value ^ 1;
                 return value ^ 0;
             }
-            native func widen(Number value, Boolean useFraction) Number {
+            native func widen(float64 value, Boolean useFraction) float64 {
                 if (useFraction) value = 0.5;
                 return value ^ 1;
             }
@@ -606,10 +606,10 @@ public sealed class CompilerBackendPlanTests
         var module = Parse(
             """
             @module(TEST);
-            native func mix(Number left, Number right) Number {
+            native func mix(float64 left, float64 right) float64 {
                 return ((left | 0) + (right | 0)) | 0;
             }
-            export native func run(String text) Number {
+            export native func run(String text) float64 {
                 var seed = 0x9E3779B9;
                 var shift = 7;
                 var intermediate = seed;

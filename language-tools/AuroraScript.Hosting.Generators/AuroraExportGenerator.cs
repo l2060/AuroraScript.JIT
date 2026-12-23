@@ -434,8 +434,7 @@ namespace AuroraScript.Hosting.Generators
                     AppendFailureReturn(builder, export, indent: "                ");
                     builder.AppendLine("            }");
                     builder.AppendLine("            var " + parameter.VariableName + "Datum = args[" + parameter.Index + "];");
-                    builder.AppendLine("            TypeCheckOps.CheckNumber(" + parameter.VariableName + "Datum);");
-                    builder.AppendLine("            var " + parameter.VariableName + " = " + parameter.VariableName + "Datum.Number;");
+                    builder.AppendLine("            var " + parameter.VariableName + " = TypeCheckOps.CheckFloat64Value(" + parameter.VariableName + "Datum);");
                     break;
 
                 case HostParamCoercion.Strict:
@@ -525,8 +524,7 @@ namespace AuroraScript.Hosting.Generators
                 AppendFailureReturn(builder, export, indent: "                ");
                 builder.AppendLine("            }");
                 builder.AppendLine("            var " + parameter.VariableName + "Datum = args[" + parameter.Index + "];");
-                builder.AppendLine("            TypeCheckOps.CheckInt32(" + parameter.VariableName + "Datum);");
-                builder.AppendLine("            var " + parameter.VariableName + " = (int)" + parameter.VariableName + "Datum.Number;");
+                builder.AppendLine("            var " + parameter.VariableName + " = TypeCheckOps.CheckInt32Value(" + parameter.VariableName + "Datum);");
                 return;
             }
 

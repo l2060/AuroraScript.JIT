@@ -661,6 +661,25 @@ public sealed class DefinitionFeatureTests : IDisposable
         Assert.Equal(1, definition.Range.Start.Line);
     }
 
+    [Theory]
+    [InlineData("float64", "MIN_VALUE", "-1.7976931348623157E+308")]
+    [InlineData("float64", "MIN_POSITIVE_VALUE", "5E-324")]
+    [InlineData("uint64", "MAX_VALUE", "18446744073709551615")]
+    [InlineData("float64", "MIN_SAFE_INTEGER", "-9007199254740991")]
+    [InlineData("float64", "MAX_SAFE_INTEGER", "9007199254740991")]
+    [InlineData("float64", "MAX_VALUE", "1.7976931348623157E+308")]
+    public void BuiltinDefinitionShowsExactConstantValue(string owner, string name, string value)
+    {
+        var path = Path.Combine(_root, "main.as");
+        var source = $"@module(MAIN); export func run() => {owner}.{name};";
+        var service = CreateService();
+        var definition = service.GetDefinition(path, source, PositionOf(source, name));
+        Assert.NotNull(definition);
+        var document = service.GetBuiltinDocument(definition!.Path);
+        Assert.NotNull(document);
+        Assert.Contains($" {name} = {value};", document!.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ResolvesBuiltinMemberDefinitionToVirtualDocument()
     {

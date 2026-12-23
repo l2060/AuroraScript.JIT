@@ -234,7 +234,7 @@ On x64 a `ScriptDatum` occupies 16 bytes. Scalar values share a type tag and
 store the full 64-bit payload. Read `Kind` before accessing `Number`, `Int64` or
 `UInt64`. Each property interprets the same bits according to its own type.
 
-Use `ScriptDatum.FromNumber(double)` for floating-point values. The datum
+Use `ScriptDatum.FromInt32(int)` for an `int32` tag and `ScriptDatum.FromNumber(double)` for floating-point values. The datum
 preserves signed zero, subnormals and NaN payloads on storage. Use
 `FromInt64(long)` or `FromUInt64(ulong)` for exact integers. Passing a long
 to `FromNumber(long)` converts it to double and can round large values.
@@ -708,7 +708,7 @@ fields. Instance fields and getters describe access and type only.
 | `uint` | `uint32` | `0xFFFF0000` |
 | `long` | `int64` | `-9223372036854775808L` |
 | `ulong` | `uint64` | `18446744073709551615UL` |
-| `float`, `double` | `Number` | `3.141592653589793` |
+| `float`, `double` | `float64` | `3.141592653589793` |
 | `bool` | `Boolean` | `false` |
 | `string` | `String` | `"RGBA"`, `""`, `null` |
 
@@ -1173,7 +1173,7 @@ public sealed partial class Vec2 : INativeTypedDocument, IDynamicExtensible
     private static double ReadNumber(ref TypedDocumentInput input)
     {
         var value = input.Value;
-        if (value.Kind != ValueKind.Number || !double.IsFinite(value.Number))
+        if (value.Kind is not (ValueKind.Number or ValueKind.Int32) || !double.IsFinite(value.Number))
         {
             throw input.Error("Vec2 values require a finite number.");
         }
@@ -1225,9 +1225,13 @@ Supported Core parameter and return types:
   `System.Int32` ABI. Inferred integer storage preserves Number arithmetic; only range-proven operations or explicit bitwise wrapping remain integer operations. Declared integer stores and returns check range.
 - CLR `long` / `ulong` align with script `int64` / `uint64`. Proven direct
   calls use `System.Int64` / `System.UInt64`. Same-kind script arithmetic
-  wraps like the CLR integer; mixed `int64`/`uint64`/`Number` operands become
-  `double`. Weak adapters still coerce in-range exact integers across those
-  kinds; a declared `Number` parameter rejects an `int64` argument.
+  wraps like the CLR integer. A script `Number` accepts all four numeric tags.
+  Use `ScriptDatum.IsNumeric` to test a dynamic argument. Read `Int64` or
+  `UInt64` for the corresponding tag and `Number` for `int32` or `float64`.
+- CLR `double` maps to `float64`. The exact adapter accepts only values that
+  round-trip without precision loss. A script can explicitly cast with
+  `(float64)value` to allow rounding. Use a `ScriptDatum` parameter to
+  preserve the full numeric range across a host call.
 - `void` returns: a CLR `void` method is a procedure. Direct native calls used as statements do not materialize a result. Dynamic, exported, or otherwise value-producing calls observe script `null`, matching script `native func work(...) void`.
 - `ScriptDatum`
 - selected plain `[NativeType]` classes, including abstract base contracts

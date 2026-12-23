@@ -88,11 +88,11 @@ public sealed class VariableContractTests
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
-            var Number rate = 1.5;
+            var float64 rate = 1.5;
             const Number scale = 2;
             var weak = 1;
             export func price(Number n) { return rate * n; }
-            export func increase(Number n) { return rate += n; }
+            export func increase(float64 n) { return rate += n; }
             export func setRate(value) { return rate = value; }
             export func run(value) {
                 var Number x = rate;

@@ -194,7 +194,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryToNumber(in ScriptDatum d, out double value)
         {
-            if (d.IsDouble)
+            if (d.IsNumberStorage)
             {
                 value = d.Number;
                 return true;
@@ -237,7 +237,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryToInteger(in ScriptDatum d, out long value)
         {
-            if (d.IsDouble)
+            if (d.IsNumberStorage)
             {
                 value = (long)d.Number;
                 return true;
@@ -285,7 +285,7 @@ namespace AuroraScript.Runtime
             switch (d.Kind)
             {
                 case ValueKind.Null:
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                 case ValueKind.Int64:
                 case ValueKind.UInt64:
                 case ValueKind.Boolean:

@@ -33,7 +33,12 @@ internal sealed partial class TypedCilEmitter
         else
         {
             var type = _code.GetLocalType(slot);
-            if (FlowValueTypeFacts.IsNumeric(type) || type == FlowValueType.Boolean)
+            if (type is FlowValueType.Int32 or FlowValueType.UInt32)
+            {
+                _il.Emit(OpCodes.Ldloc, value);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetScalarCheck(type));
+            }
+            else if (FlowValueTypeFacts.IsNumeric(type) || type == FlowValueType.Boolean)
                 EmitScalarDatumGetter(_il, type, value);
             else
             {
@@ -56,6 +61,13 @@ internal sealed partial class TypedCilEmitter
         else if (FlowValueTypeFacts.TryGetCheckedType(target.Name, out var builtin))
         {
             var type = FlowValueTypeFacts.FromCheckedType(builtin);
+            if (builtin == CheckedType.Number)
+            {
+                _il.Emit(OpCodes.Ldloca, value);
+                _il.Emit(OpCodes.Call, typeof(ScriptDatum).GetProperty(nameof(ScriptDatum.IsNumeric)).GetMethod);
+                _il.Emit(OpCodes.Brfalse, failed);
+                return;
+            }
             if (type is FlowValueType.Null or FlowValueType.Number or FlowValueType.Boolean or FlowValueType.String)
             {
                 EmitTypeGuard(value, type, failed);

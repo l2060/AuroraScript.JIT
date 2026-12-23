@@ -280,7 +280,7 @@ public sealed class LanguageContractRegressionTests
         await engine.BuildAsync(["main.as"]);
         using var domain = engine.CreateDomain();
         ScriptAssert.Equal(new object?[] { null, "null", null }, TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.False]));
-        ScriptAssert.Equal(new object?[] { 7, "number", null }, TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.True]));
+        ScriptAssert.Equal(new object?[] { 7, "int32", null }, TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.True]));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "required"));
         Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "swallowed"));
     }

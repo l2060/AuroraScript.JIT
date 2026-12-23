@@ -44,6 +44,16 @@ namespace AuroraBenchmark
                 await ContextPoolProbe.RunAsync();
                 return;
             }
+            if (args is ["--binary-probe" or "--expression-probe"])
+            {
+                await NumericProbe.RunBinaryAsync(args[0] == "--expression-probe");
+                return;
+            }
+            if (args is ["--numeric-probe"])
+            {
+                await NumericProbe.RunAsync();
+                return;
+            }
             if (args is ["--datum-probe" or "--type-probe"])
             {
                 await DatumProbe.RunAsync(args[0] == "--type-probe");

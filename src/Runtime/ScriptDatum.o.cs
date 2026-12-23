@@ -42,7 +42,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static implicit operator ScriptDatum(Int32 value)
         {
-            return FromNumber(value);
+            return FromInt32(value);
         }
 
         /// <summary> Implicitly converts a .NET <see cref="UInt32"/> to a <see cref="ScriptDatum"/>. </summary>
@@ -56,14 +56,14 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static implicit operator ScriptDatum(Int16 value)
         {
-            return FromNumber(value);
+            return FromInt32(value);
         }
 
         /// <summary> Implicitly converts a .NET <see cref="UInt16"/> to a <see cref="ScriptDatum"/>. </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static implicit operator ScriptDatum(UInt16 value)
         {
-            return FromNumber(value);
+            return FromInt32(value);
         }
 
         /// <summary> Implicitly converts a .NET <see cref="Double"/> to a <see cref="ScriptDatum"/>. </summary>

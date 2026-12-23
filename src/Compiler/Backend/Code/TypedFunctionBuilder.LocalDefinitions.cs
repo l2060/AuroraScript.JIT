@@ -161,7 +161,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         if (size > 65536 - _foldedCharacters) return;
                         _foldedCharacters += (int)size;
                     }
-                    else if (left.Kind != ValueKind.Number || op == Operator.Modulo && right.Number == 0) return;
+                    else if (!left.IsNumberStorage || op == Operator.Modulo && right.Number == 0) return;
                     if (!ModuleConstInliningAnalyzer.TryFoldArithmetic(op, left, right, ref result)) return;
                 }
                 (Constants ??= new())[binary] = result;
@@ -180,7 +180,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (!part.IsLiteral)
                     {
                         if (!TryPrimitive(part.Expression, out var value)) return;
-                        if (value.Kind == ValueKind.Number)
+                        if (value.IsNumberStorage)
                         {
                             double number = value.Number;
                             if (BitConverter.DoubleToInt64Bits(number) < 0 || number > uint.MaxValue || number != Math.Truncate(number) ||

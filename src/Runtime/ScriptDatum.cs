@@ -35,6 +35,7 @@ namespace AuroraScript.Runtime
         {
             internal readonly ValueKind Kind = kind;
             internal static readonly ScalarTag Number = new(ValueKind.Number);
+            internal static readonly ScalarTag Int32 = new(ValueKind.Int32);
             internal static readonly ScalarTag Int64 = new(ValueKind.Int64);
             internal static readonly ScalarTag UInt64 = new(ValueKind.UInt64);
             internal static readonly ScalarTag Boolean = new(ValueKind.Boolean);
@@ -73,6 +74,9 @@ namespace AuroraScript.Runtime
                     case ValueKind.Number:
                         SetNumber(currentKind == ValueKind.Number ? Number : 0d);
                         return;
+                    case ValueKind.Int32:
+                        this = FromInt32(currentKind == ValueKind.Int32 ? (int)Number : 0);
+                        return;
                     case ValueKind.Int64:
                         SetInt64(currentKind == ValueKind.Int64 ? Int64 : 0L);
                         return;
@@ -92,6 +96,7 @@ namespace AuroraScript.Runtime
                         });
                         return;
                     default:
+                        if ((value & ValueKind.Numeric) != 0) throw new ArgumentOutOfRangeException(nameof(value));
                         payload = (ulong)(short)value;
                         if (reference is not ScriptObject) reference = s_kindMarker;
                         return;
@@ -102,6 +107,17 @@ namespace AuroraScript.Runtime
         /// <summary>Tests the physical Double tag without loading its kind or converting integers.</summary>
         internal readonly bool IsDouble => ReferenceEquals(reference, ScalarTag.Number);
 
+        /// <summary>True for numeric primitives only. Does not parse or convert the value.</summary>
+        public readonly bool IsNumeric => (Kind & ValueKind.Numeric) != 0;
+
+        /// <summary>True when the payload can be read directly through Number.</summary>
+        internal readonly bool IsNumberStorage => IsDouble || ReferenceEquals(reference, ScalarTag.Int32);
+
+        /// <summary>Creates a signed 32-bit script integer without allocating a wrapper.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum FromInt32(int value) =>
+            new(ScalarTag.Int32, BitConverter.DoubleToUInt64Bits(value));
+
         // The tag can also be the raw numeric payload of a scalar. Check the
         // payload first so ordinary object and array dispatch avoid a type test.
         internal readonly bool IsNativeObject
@@ -110,7 +126,7 @@ namespace AuroraScript.Runtime
             get => payload == (ulong)ValueKind.NativeObject && reference is not ScalarTag;
         }
 
-        /// <summary>Reads the raw Double for ValueKind.Number. Use TryToNumber for coercion.</summary>
+        /// <summary>Reads the raw Double for Number and Int32. Use TryToNumber for coercion.</summary>
         public double Number
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -272,7 +288,7 @@ namespace AuroraScript.Runtime
             {
                 ValueKind.Null => ScriptObject.Null.GetHashCode(),
                 ValueKind.Boolean => (Boolean ? 1d : 0d).GetHashCode(),
-                ValueKind.Number => Number.GetHashCode(),
+                ValueKind.Number or ValueKind.Int32 => Number.GetHashCode(),
                 // Equal integers and doubles must hash alike. Distinct integers
                 // may collide here; equality still compares their exact values.
                 ValueKind.Int64 => ((double)Int64).GetHashCode(),
@@ -303,7 +319,7 @@ namespace AuroraScript.Runtime
                 {
                     ValueKind.Null => true,
                     ValueKind.Boolean => a.Boolean == b.Boolean,
-                    ValueKind.Number => a.Number == b.Number,
+                    ValueKind.Number or ValueKind.Int32 => a.Number == b.Number,
                     ValueKind.Int64 => a.Int64 == b.Int64,
                     ValueKind.UInt64 => a.UInt64 == b.UInt64,
                     ValueKind.String => a.StringText == b.StringText,

@@ -215,7 +215,7 @@ public sealed class TypedDocumentExpressionTests
         using var workspace = new TestWorkspace();
         var error = await Assert.ThrowsAsync<AuroraCompilationException>(() => workspace.CompileModuleAsync("""
             @module(TEST);
-            export func run() { return tdoc { Int64 min Number.MAX_VALUE Int64 max 9223372036854775807 }; }
+            export func run() { return tdoc { Int64 min float64.MAX_VALUE Int64 max 9223372036854775807 }; }
             """));
         Assert.Contains("require a comma", error.FirstDiagnostic.Message);
     }

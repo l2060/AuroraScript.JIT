@@ -35,8 +35,8 @@ public class AnalysisTests(McpHost host)
     {
         const string source = """
             @module(TEST);
-            type Point { Number x; Number y; }
-            native func sum(Point p) Number { return p.x + p.y; }
+            type Point { float64 x; float64 y; }
+            native func sum(Point p) float64 { return p.x + p.y; }
             export func run() Number { return sum(new Point {x:2,y:3}); }
             """;
         var report = await host.Tool("analyze_script", new { source });

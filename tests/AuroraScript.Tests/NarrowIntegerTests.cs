@@ -127,7 +127,7 @@ public sealed class NarrowIntegerTests
                 bump();
             }
             """, mode);
-        ScriptAssert.Equal(new object[] { 255, "number", 510, 510, 510 }, TestWorkspace.Execute(domain, "run"));
+        ScriptAssert.Equal(new object[] { 255, "int32", 510, 510, 510 }, TestWorkspace.Execute(domain, "run"));
         foreach (var method in new[] { "local", "module", "add", "field", "set", "captured" })
         {
             var error = Assert.Throws<AuroraRuntimeException>(() =>

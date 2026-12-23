@@ -146,9 +146,9 @@ public sealed class DynamicFunctionReturnInferenceTests
             @module(TEST);
             func vector() { return new Vec2(3, 4); }
             func values() { return new Float64Array(2); }
-            func scalar() Number { return 6; }
+            func scalar() float64 { return 6; }
             func label() { return 'seed'; }
-            native func twice(Number input) Number { return input * 2; }
+            native func twice(float64 input) float64 { return input * 2; }
             export func run() {
                 const v = vector();
                 v.x = scalar();
@@ -304,7 +304,7 @@ public sealed class DynamicFunctionReturnInferenceTests
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
-            func number() Number { return 5; }
+            func number() float64 { return 5; }
             func text() String { return 'seed'; }
             const initial = Math.pow(number(), 2);
             export func run() {

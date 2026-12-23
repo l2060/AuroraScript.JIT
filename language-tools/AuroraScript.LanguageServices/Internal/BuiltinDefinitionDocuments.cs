@@ -519,6 +519,8 @@ internal sealed class BuiltinDefinitionDocuments
         builder.Append(" ");
         var fieldRange = builder.AppendToken(uri, member.Name);
         RecordMemberRange(memberRanges, member.Name, fieldRange);
+        if (member.ConstantValue != null)
+            builder.Append(" = ").Append(member.ConstantValue);
         builder.AppendLine(";");
     }
 

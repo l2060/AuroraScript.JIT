@@ -201,7 +201,7 @@ namespace AuroraScript.Runtime.Serialization
         /// </summary>
         public void WriteValue(ScriptDatum value)
         {
-            if (value.Kind is not (ValueKind.Null or ValueKind.Boolean or ValueKind.Number or
+            if (value.Kind is not (ValueKind.Null or ValueKind.Boolean or ValueKind.Number or ValueKind.Int32 or
                 ValueKind.Int64 or ValueKind.UInt64 or ValueKind.String))
             {
                 throw new TypedDocumentException(

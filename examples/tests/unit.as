@@ -311,7 +311,7 @@ func formatValue(value) {
 		return "null";
 	}
 	var valueType = typeof value;
-	if (valueType == "number" || valueType == "string" || valueType == "boolean") {
+	if (valueType is Number || valueType == "string" || valueType == "boolean") {
 		return "" + value;
 	}
 	if (isArray(value)) {

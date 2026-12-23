@@ -77,6 +77,22 @@ public class KnowledgeTests(McpHost host)
         }
     }
 
+    [Theory]
+    [InlineData("float64.MIN_VALUE", "-1.7976931348623157E+308")]
+    [InlineData("uint64.MAX_VALUE", "18446744073709551615")]
+    [InlineData("float64.MIN_SAFE_INTEGER", "-9007199254740991")]
+    [InlineData("float64.MAX_SAFE_INTEGER", "9007199254740991")]
+    [InlineData("float64.MAX_VALUE", "1.7976931348623157E+308")]
+    public async Task ConstantValuesAreExactInSearchAndDetails(string path, string value)
+    {
+        var result = await host.Tool("search_runtime_api", new { query = path, limit = 1 });
+        var entry = Assert.Single(result["results"]!.AsArray())!;
+        var detail = await host.Tool("get_runtime_api", new { path });
+        Assert.Equal($"{path} = {value}", entry["signature"]!.ToString());
+        Assert.Equal(entry["signature"]!.ToString(), detail["signature"]!.ToString());
+        Assert.Equal(value, detail["definition"]!["value"]!.ToString());
+    }
+
     [Fact]
     public async Task ExactApiSearchAndLookupShareSignaturesAcrossRequests()
     {

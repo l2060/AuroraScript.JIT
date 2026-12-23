@@ -29,13 +29,13 @@ public sealed class IntegerSpecializationTests
     private const string IntegerKernelSource = """
         @module(TEST);
 
-        native func hashStep(Number value) Number {
+        native func hashStep(float64 value) Number {
             value = value ^ (value << 13);
             value = value ^ (value >> 17);
             return value ^ (value << 5);
         }
 
-        native func addUnsigned(Number left, Number right) Number {
+        native func addUnsigned(float64 left, float64 right) Number {
             return (left + right) | 0;
         }
 
@@ -44,7 +44,7 @@ public sealed class IntegerSpecializationTests
             return values.length;
         }
 
-        native func fillAndHash(Int32Array values, Number count, Number seed) Number {
+        native func fillAndHash(Int32Array values, float64 count, float64 seed) Number {
             var state = seed;
             for (var i = 0; i < count; i++) {
                 state = hashStep(state);
@@ -58,7 +58,7 @@ public sealed class IntegerSpecializationTests
             return hash;
         }
 
-        native func mix12(Number a, Number b, Number c, Number d, Number e, Number f, Number g, Number h, Number i, Number j, Number k, Number l) Number {
+        native func mix12(float64 a, float64 b, float64 c, float64 d, float64 e, float64 f, float64 g, float64 h, float64 i, float64 j, float64 k, float64 l) Number {
             a = a ^ (b << 1);
             c = c ^ (d << 2);
             e = e ^ (f << 3);
@@ -126,7 +126,7 @@ public sealed class IntegerSpecializationTests
             mode);
 
         ScriptAssert.Equal(
-            new object?[] { 42, "number" },
+            new object?[] { 42, "int32" },
             TestWorkspace.Execute(
                 domain,
                 "run",
@@ -266,7 +266,7 @@ public sealed class IntegerSpecializationTests
             mode);
 
         ScriptAssert.Equal(
-            new object?[] { uint.MaxValue, "number" },
+            new object?[] { uint.MaxValue, "float64" },
             TestWorkspace.Execute(
                 domain,
                 "check",
@@ -282,7 +282,7 @@ public sealed class IntegerSpecializationTests
             {
                 uint.MaxValue, 0u, 0u, uint.MaxValue, 1u, -1d, 4294967296d, 15u,
                 -1d, -2147483648d, -1d, uint.MaxValue, uint.MaxValue,
-                true, false, "number"
+                true, false, "float64"
             },
             TestWorkspace.Execute(domain, "operations"));
         ScriptAssert.Equal(
@@ -761,8 +761,8 @@ public sealed class IntegerSpecializationTests
         await workspace.CompileModuleAsync(
             """
             @module(TEST);
-            native func largeValue() Number { return 3000000000; }
-            native func fractionalValue() Number { return 1.25; }
+            native func largeValue() float64 { return 3000000000; }
+            native func fractionalValue() float64 { return 1.25; }
             native func signedValue() int64 { return 3000000000L; }
             native func unsignedValue() uint64 { return 3000000000UL; }
             export func run() { return [largeValue(), fractionalValue(), signedValue(), unsignedValue()]; }

@@ -24,7 +24,7 @@ public sealed class NumberFormattingTests
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
-            export native func number(Number value, int32 radix) String { return value.toString(radix); }
+            export native func number(float64 value, int32 radix) String { return value.toString(radix); }
             export native func signed(int32 value, int32 radix) String { return value.toString(radix); }
             export native func unsigned(uint32 value, int32 radix) String { return value.toString(radix); }
             export native func longValue(int64 value, int32 radix) String { return value.toString(radix); }

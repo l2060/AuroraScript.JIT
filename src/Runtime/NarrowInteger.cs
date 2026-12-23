@@ -30,15 +30,12 @@ public static class NarrowInteger<T> where T : unmanaged, IBinaryInteger<T>, IMi
 
     /// <summary>Reads an exact narrow integer from a dynamic argument.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static T Read(ScriptDatum value) => value.IsDouble ? FromNumber(value.Number) : Reject(value);
+    public static T Read(ScriptDatum value) => TypeCheckOps.TryGetInt32(value, out var n) && Fits(n) ? T.CreateTruncating(n) : Reject(value);
 
-    /// <summary>Validates a dynamic store, preserving the Number representation.</summary>
+    /// <summary>Validates a dynamic store, using the widened integer representation.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ScriptDatum Check(ScriptDatum value)
-    {
-        Read(value);
-        return value;
-    }
+        => ScriptDatum.FromInt32(int.CreateChecked(Read(value)));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static T RejectNumber(double value) => Reject(ScriptDatum.FromNumber(value));

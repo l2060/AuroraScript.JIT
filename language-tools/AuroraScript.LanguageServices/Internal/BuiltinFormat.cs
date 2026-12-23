@@ -93,7 +93,7 @@ internal static class BuiltinFormat
 
     public static string FormatCompletionDetail(BuiltinApiMember member)
     {
-        if (member.Kind == BuiltinApiKind.Method || member.Kind == BuiltinApiKind.Function)
+        if (member.Kind is BuiltinApiKind.Method or BuiltinApiKind.Function || member.ConstantValue != null)
         {
             return BuiltinTypeFormatter.FormatMemberSignature(member);
         }

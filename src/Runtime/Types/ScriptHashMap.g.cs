@@ -12,7 +12,7 @@ namespace AuroraScript.Runtime.Types
     {
         internal static void CREATE(ScriptContext ctx, ScriptObject thisObject, Span<ScriptDatum> args, ref ScriptDatum result)
         {
-            var capacity = args.Length > 0 && args[0].Kind == ValueKind.Number
+            var capacity = args.Length > 0 && args[0].IsNumberStorage
                 ? Math.Max(0, (int)args[0].Number) : 0;
             ScriptDatum.WriteAsObject(ref result, capacity > 0 ? new ScriptHashMap(capacity) : new ScriptHashMap());
         }

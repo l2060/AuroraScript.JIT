@@ -467,7 +467,7 @@ public sealed class TypeInferenceRegressionTests
                 ScriptAssert.Equal(new object[] { expected, expected }, TestWorkspace.Execute(domain, "run", arguments: [x]));
             }
             ScriptAssert.Equal(new object[] { 4294967296d, 0, -1, uint.MaxValue }, TestWorkspace.Execute(domain, "overflow"));
-            ScriptAssert.Equal(new object[] { "number", 2, "int64", 5, 5 }, TestWorkspace.Execute(domain, "exact"));
+            ScriptAssert.Equal(new object[] { "int64", 2L, "int64", 5L, 5L }, TestWorkspace.Execute(domain, "exact"));
         }
     }
 

@@ -170,7 +170,7 @@ namespace AuroraScript.Runtime.Serialization
                 case ValueKind.Boolean:
                     _builder.Append(value.Boolean ? "true" : "false");
                     return;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     WriteNumber(value.Number);
                     return;
                 case ValueKind.Int64:
@@ -925,7 +925,7 @@ namespace AuroraScript.Runtime.Serialization
                 case ValueKind.Boolean:
                     typeName = "Boolean";
                     return true;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     if (!double.IsFinite(value.Number))
                     {
                         return false;
@@ -1058,7 +1058,7 @@ namespace AuroraScript.Runtime.Serialization
 
         private bool TryTrackReference(ScriptDatum value)
         {
-            if (value.Kind is ValueKind.Null or ValueKind.Boolean or ValueKind.Number or
+            if (value.Kind is ValueKind.Null or ValueKind.Boolean or ValueKind.Number or ValueKind.Int32 or
                 ValueKind.Int64 or ValueKind.UInt64 or ValueKind.String)
             {
                 return true;

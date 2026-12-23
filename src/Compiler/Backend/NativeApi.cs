@@ -157,7 +157,7 @@ internal static class NativeLiteral
         LiteralExpression { Token: NumberToken n } when double.IsFinite(n.NumberValue) => n.NumberValue,
         UnaryExpression { Expression: LiteralExpression { Token: NumberToken n } } u when
             u.Operator == Operator.Negate && double.IsFinite(n.NumberValue) => -n.NumberValue,
-        GetPropertyExpression { Object: NameExpression { Identifier.Value: "Number" },
+        GetPropertyExpression { Object: NameExpression { Identifier.Value: "Number" or "float64" },
             Property: NameExpression member } => member.Identifier.Value switch
             {
                 "NaN" => double.NaN,
@@ -177,7 +177,7 @@ internal static class NativeLiteral
             null => true,
             "Boolean" => value is bool,
             "String" => value is null or string,
-            "Number" => value is double,
+            "Number" or "float64" => value is double,
             "int32" => value is double n && n == (int)n,
             "uint32" => value is double u && u == (uint)u,
             "int64" or "uint64" => value is double i && Math.Truncate(i) == i && double.IsFinite(i),

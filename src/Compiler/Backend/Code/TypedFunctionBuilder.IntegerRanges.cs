@@ -617,7 +617,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
                 if (expression is GetPropertyExpression property &&
                     _function.CompileTimeProperties.TryGetValue(property, out var constant) &&
-                    constant.Value.Kind == ValueKind.Number &&
+                    constant.Value.IsNumberStorage &&
                     TypeCheckOps.IsSafeInteger(constant.Value.Number))
                 {
                     min = max = (long)constant.Value.Number;

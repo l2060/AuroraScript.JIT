@@ -108,6 +108,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 // script kind. A thunk's fallback must instead recover the original
                 // datum, without introducing a conversion failure before its probe.
                 if (!(flow == FlowValueType.Dynamic || flow == actual ||
+                        flow == FlowValueType.Numeric && FlowValueTypeFacts.IsKnownNumeric(actual) ||
                         flow == FlowValueType.Number &&
                             actual is FlowValueType.Int32 or FlowValueType.UInt32) ||
                     type.NativeObject != null && !ReferenceEquals(

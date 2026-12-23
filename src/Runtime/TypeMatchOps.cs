@@ -22,10 +22,10 @@ internal static class TypeMatchOps
         return true;
     }
 
-    public static bool Int32(ScriptDatum value) => value.IsDouble && TypeCheckOps.IsInt32(value.Number);
-    public static bool UInt32(ScriptDatum value) => value.IsDouble && TypeCheckOps.IsUInt32(value.Number);
+    public static bool Int32(ScriptDatum value) => TypeCheckOps.TryGetInt32(value, out _);
+    public static bool UInt32(ScriptDatum value) => TypeCheckOps.TryGetUInt32(value, out _);
     public static bool Narrow(ScriptDatum value, int min, int max) =>
-        Int32(value) && value.Number >= min && value.Number <= max;
+        TypeCheckOps.TryGetInt32(value, out var n) && n >= min && n <= max;
 
     public static bool Object(ScriptDatum value) => value.Kind == ValueKind.NativeObject ||
         value.Kind == ValueKind.Object && value.Reference is ScriptObject;

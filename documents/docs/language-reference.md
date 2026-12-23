@@ -154,6 +154,23 @@ export native func distance(Number dx, Number dy) Number {
 }
 ```
 
+For a single expression, write `=> expression;` after the parameters or
+the return type. The semicolon is required. The expression is evaluated
+once and its result is returned. An explicit `void` return type discards
+the result. Parameter checks, return checks and scoping follow the same
+rules as a block body. Each function in a scope needs a distinct name.
+
+```as
+func addAny(a, b) => a + b;
+func addNumbers(Number a, Number b) => a + b;
+func addInts(int32 a, int32 b) => a + b;
+func checkedSum(int32 a, int32 b) int32 => a + b;
+```
+
+`addAny` also permits string concatenation. `addNumbers` accepts exact
+64-bit integers. `addInts` checks its inputs and returns a `float64` sum.
+`checkedSum` also requires the result to fit in `int32`.
+
 Parameter positions require names. Ordinary functions and lambdas evaluate a default only when the caller omits that argument. Passing `null` supplies a value. Default expressions must be free of function and constructor calls. A trailing `...xs` collects the remaining arguments into a fresh mutable `Array`, including an empty array when none remain. Its optional annotation is `Array` and it has no default.
 
 Functions are values. An object can store one in a property.
@@ -252,11 +269,12 @@ The source-level primitive and collection forms are:
 
 | Type | Script spelling and construction | Notes |
 | --- | --- | --- |
-| `number` | `42`, `3.14`, `6e2`, `10000D`, `100_00` | Unsuffixed numeric literals have double-precision Number semantics. The compiler may store exact values as `Int32`. Suffix `D`/`d` forces `Number`. |
-| `int8`, `uint8` | `var uint8 alpha = 255;` | Exact Number in -128..127 or 0..255 respectively. |
-| `int16`, `uint16` | `func read(uint16 index) int16` | Exact Number in -32768..32767 or 0..65535 respectively. |
-| `int32` constraint | `func index(int32 value) int32` | Compile-time/ABI constraint for an exact signed 32-bit integer. The runtime value remains a number and `typeof` remains `"number"`; `new int32` is invalid. |
-| `uint32` constraint | `func word(uint32 value) uint32`, `0xD76AA478u` | Compile-time/ABI constraint for an exact unsigned 32-bit integer. The runtime value remains a number and `typeof` remains `"number"`; suffix `U`/`u` selects unsigned 32-bit storage. |
+| `Number` | `func step(Number x) Number { return x + 1; }` | Accepts `int32`, `float64`, `int64` and `uint64`. Preserves the value and its numeric tag. |
+| `float64` | `3.14`, `6e2`, `10000D` | IEEE 754 double. Use `D` to force floating-point arithmetic. |
+| `int8`, `uint8` | `var uint8 alpha = 255;` | Integers in -128..127 or 0..255. Both use `int32` values. |
+| `int16`, `uint16` | `func read(uint16 index) int16` | Integers in -32768..32767 or 0..65535. Both use `int32` values. |
+| `int32` | `42`, `func index(int32 value) int32` | Exact signed 32-bit integer. `typeof 42` is `"int32"`. |
+| `uint32` | `func word(uint32 value) uint32`, `0xD76AA478u` | Exact unsigned 32-bit constraint. Native calls use `UInt32` and dynamic values use the `float64` tag. |
 | `int64` | `1L`, `9223372036854775807L`, `func id(int64 v) int64` | First-class signed 64-bit integer. `typeof` is `"int64"`; `new int64` is invalid. Same-kind arithmetic wraps like CLR `long`. |
 | `uint64` | `1UL`, `18446744073709551615UL`, `func id(uint64 v) uint64` | First-class unsigned 64-bit integer. `typeof` is `"uint64"`; `new uint64` is invalid. Same-kind arithmetic wraps like CLR `ulong`. |
 | integer hex | `0xFFFF`, `0xD76AA478u`, `0x100000000L`, `0x8000000000000000UL` | Unsuffixed hexadecimal literals also have Number semantics. The suffixes `L`, `I`, `U` and `UL`/`LU` select `Int64`, `Int32`, `UInt32` and `UInt64` respectively. Suffixes ignore case. `D` is a hex digit. |
@@ -342,7 +360,7 @@ A check applies to a declaration, assignment, argument, return, field or `as` ex
 Native signatures preserve the corresponding signed or unsigned CLR parameter and return widths.
 Arithmetic widens. Adding two `uint8` values of 200 and 100 gives 300. Storing
 that result in a `uint8` binding fails before the write. `typeof` reports
-`"number"`. Packed array element stores follow the array's conversion rules.
+`"int32"`. Packed array element stores follow the array's conversion rules.
 
 `int32` requires a finite integral Number in `-2147483648..2147483647`;
 `uint32` requires `0..4294967295`. Both reject negative zero. Assertions do not
@@ -351,18 +369,27 @@ zero, rejecting non-finite values and results outside the int32 range. It does
 not parse strings or convert booleans. Invalid constant casts fail compilation.
 The cast has unary precedence: `(int32)123.5 + 1` is `124`.
 
-All Number values retain the same arithmetic semantics regardless of inferred
-storage: `var max = 2147483647; max + 1` is `2147483648`, `% 0` is NaN, and
-negative-zero remainders are preserved. Integral values without explicit type
-annotations default to int32 storage when their range fits. Wider exact results use internal 64-bit
-integer storage, and narrow again where the range is proven; this does not
-change `typeof` from `"number"` to `"int64"`. Calculations requiring IEEE rounding
-retain Number precision, including unit counters starting inside the exact-integer
-range stopping at +/-2^53.
-For example, `100` initially uses int32 and `123.45` uses double. A literal's
-initial storage does not constrain later assignments to a `var`; `0i` alone
-does not declare a permanent int32 binding. The explicit `L` suffix retains
-int64 semantics even for small values such as `123L`.
+Use `value is Number` or `Number.isNumeric(value)` to check the tag without
+parsing a string or converting a Boolean. Both include NaN and infinities.
+`Number.isInteger` accepts both 64-bit integer kinds and integral finite doubles.
+A `float64` parameter or `value as float64` accepts a 64-bit integer only if the
+conversion is exact. Use `(float64)value` to explicitly allow rounding.
+
+Each integer contract provides `MIN_VALUE` and `MAX_VALUE` as compile-time
+constants, for example `int8.MIN_VALUE` and `uint64.MAX_VALUE`.
+`float64.MIN_VALUE` and `float64.MAX_VALUE` bound the finite double range
+from `-1.7976931348623157E+308` to `1.7976931348623157E+308`.
+`float64.MIN_POSITIVE_VALUE` is the smallest positive subnormal (`5E-324`) and `EPSILON` is the gap above 1.
+`float64.MIN_SAFE_INTEGER` and `float64.MAX_SAFE_INTEGER` describe the
+continuous safe integer range of doubles from `-9007199254740991` to
+`9007199254740991`. Exact `int64` and `uint64` values can exceed this range.
+
+Unsuffixed integer literals in the signed 32-bit range use `int32`. Larger
+integers through 2^53 - 1 use `float64`. Wider integer literals use `int64` or
+`uint64` when representable. `L` and `UL` select a 64-bit integer explicitly.
+An untyped variable can change its numeric type on assignment.
+`2147483647 + 1` yields 2147483648. Remainder by zero on doubles yields NaN,
+and floating-point remainders preserve negative zero.
 Bounded loops and array indexes retain integer IL. A declared int32/uint32 assignment or
 return checks that the result fits. `/` remains floating division;
 `((a - b) / c) as int32` asserts an exact quotient, while `(int32)((a - b) / c)`
@@ -373,9 +400,9 @@ the low 32 bits. NaN and infinities contribute zero bits. `>>` shifts signed
 bits and `>>>` shifts unsigned bits. For example, `4294967295 >> 1` is -1 and
 `4294967295 >>> 1` is 2147483647. Use `(a + b) | 0` or `(a + b) >>> 0` when intentional 32-bit wrapping
 is required, including algorithms using `uint32` parameters and `U` literals.
-These constraints do not create distinct runtime types or constructors.
+Numeric constraints have no constructors.
 
-Number, Boolean, int32, uint32, int64 and uint64 are nonnullable value contracts.
+Number, Boolean, float64 and all integer types are nonnullable value contracts.
 String, Object, Array, packed arrays, structural, callable and NativeType
 references accept null. Missing arguments still follow argument/default rules;
 missing and nullable are not new type annotations. There is no `T?` syntax.
@@ -384,16 +411,18 @@ missing and nullable are not new type annotations. There is no `T?` syntax.
 is `"int64"` and `typeof 1UL` is `"uint64"`. Same-kind `+`, `-`, `*`, `/`,
 `%`, shifts, bitwise ops, and increments wrap like CLR `long`/`ulong`.
 Unlike `int32`, same-kind `/` is integer division (`MinValue / -1L` wraps
-to `MinValue`). Mixed arithmetic with `Number` or the other 64-bit signedness
-produces `Number`, so `1L + 1UL` and `max + 0` are doubles. Numeric comparisons
+to `MinValue`). For `+`, `-` and `*`, combining an `int32` with an `int64` or `uint64`
+keeps the 64-bit kind. For example, `9007199254740993L + 1` yields
+`9007199254740994L`. Mixing signed and unsigned 64-bit integers or adding
+`1D` selects floating-point arithmetic. Numeric comparisons
 preserve the exact integer operand even when the other operand is a double.
 For example, `9007199254740993UL > 9007199254740992` is true.
 `>>>` on `int64` yields
 `uint64`. Checked `int64`/`uint64` boundaries accept the matching kind, a
 Number that is an exact in-range integer, or the other 64-bit kind when the
-magnitude fits; a `Number` parameter rejects an `int64` argument. Object
+magnitude fits. Object
 keys keep exact 64-bit identity, including values past
-`Number.MAX_SAFE_INTEGER`. Persist them with `tdoc Int64` / `tdoc UInt64`
+`float64.MAX_SAFE_INTEGER`. Persist them with `tdoc Int64` / `tdoc UInt64`
 or packed `Int64Array` / `UInt64Array`. JSON parse keeps integers inside
 the safe-integer range as `Number` and wider exact integers as `int64` or
 `uint64`. Frozen Int64/UInt64 prototypes format with `toString()` as invariant
@@ -890,7 +919,7 @@ var block = () => { return 1; };
 `typeof` returns interned type-name strings. Primitive and privileged object kinds stay lowercase; native objects that share `ValueKind.Object` storage report their constructor name:
 
 ```as
-typeof 1;                      // "number"
+typeof 1;                      // "int32"
 typeof [];                     // "array"
 typeof {};                     // "object"
 typeof Math;                   // "type"

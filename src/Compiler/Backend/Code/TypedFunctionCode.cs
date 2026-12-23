@@ -34,6 +34,8 @@ namespace AuroraScript.Compiler.Backend.Code
         Int64 = 1 << 19,
         UInt32 = 1 << 20,
         UInt64 = 1 << 21,
+        // A declared Number may carry an exact 64-bit value. Number alone denotes double storage.
+        Numeric = Number | Int64 | UInt64,
         Dynamic = Null | Boolean | Number | String | Object |
             Int32Array | Int8Array | BooleanArray | Float32Array | Float64Array |
             UInt8Array | Int16Array | UInt16Array | UInt32Array | Int64Array | UInt64Array |
@@ -131,7 +133,8 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 Runtime.CheckedType.Null => FlowValueType.Null,
                 Runtime.CheckedType.Boolean => FlowValueType.Boolean,
-                Runtime.CheckedType.Number => FlowValueType.Number,
+                Runtime.CheckedType.Number => FlowValueType.Numeric,
+                Runtime.CheckedType.Float64 => FlowValueType.Number,
                 Runtime.CheckedType.Int8 or Runtime.CheckedType.UInt8 or
                 Runtime.CheckedType.Int16 or Runtime.CheckedType.UInt16 or Runtime.CheckedType.Int32 => FlowValueType.Int32,
                 Runtime.CheckedType.UInt32 => FlowValueType.UInt32,
@@ -170,6 +173,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 nameof(Runtime.CheckedType.Null) => Runtime.CheckedType.Null,
                 nameof(Runtime.CheckedType.Boolean) => Runtime.CheckedType.Boolean,
                 nameof(Runtime.CheckedType.Number) => Runtime.CheckedType.Number,
+                "float64" => Runtime.CheckedType.Float64,
                 "int8" => Runtime.CheckedType.Int8,
                 "uint8" => Runtime.CheckedType.UInt8,
                 "int16" => Runtime.CheckedType.Int16,
@@ -204,7 +208,7 @@ namespace AuroraScript.Compiler.Backend.Code
             if (actual == FlowValueType.None || expected == FlowValueType.None) return true;
             var accepted = expected switch
             {
-                FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Number => NumberStorage,
+                FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Number or FlowValueType.Numeric => NumericStorage,
                 FlowValueType.Int64 or FlowValueType.UInt64 => NumberStorage | FlowValueType.Int64 | FlowValueType.UInt64,
                 FlowValueType.Object => FlowValueType.Object | PackedArrays | FlowValueType.Null,
                 _ when (expected & References) != 0 => expected | FlowValueType.Null,
@@ -248,12 +252,28 @@ namespace AuroraScript.Compiler.Backend.Code
             if (!arithmetic && !IsBitwise(op)) return FlowValueType.Dynamic;
             if (left == right && left is FlowValueType.Int64 or FlowValueType.UInt64)
                 return op == Operator.UnSignedRightShift ? FlowValueType.UInt64 : left;
+            if (op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply)
+            {
+                if (left == FlowValueType.Int32 && right is FlowValueType.Int64 or FlowValueType.UInt64) return right;
+                if (right == FlowValueType.Int32 && left is FlowValueType.Int64 or FlowValueType.UInt64) return left;
+                if (MayPromoteInteger(op, left, right))
+                    return FlowValueType.Numeric;
+            }
             if (MayShareExact64(left, right)) return FlowValueType.Dynamic;
             if (arithmetic || ContainsExact64(left | right)) return FlowValueType.Number;
             // Non-numeric operands can yield NaN on the dynamic path.
             if (!IsNumberCompatible(left) || !IsNumberCompatible(right)) return FlowValueType.Number;
             return op == Operator.UnSignedRightShift ? FlowValueType.UInt32 : FlowValueType.Int32;
         }
+
+        public static bool MayPromoteInteger(Operator op, FlowValueType left, FlowValueType right) =>
+            (op == Operator.Add || op == Operator.Subtract || op == Operator.Multiply) &&
+            (ContainsExact64(left) && MayBeInt32(right) || ContainsExact64(right) && MayBeInt32(left));
+
+        private static bool MayBeInt32(FlowValueType type) =>
+            type == FlowValueType.Int32 || (type & FlowValueType.Number) != 0 && type != FlowValueType.Number;
+
+        public static bool IsKnownNumeric(FlowValueType type) => IsNumeric(type) || type == FlowValueType.Numeric;
 
         public static bool IsBitwise(Operator op) =>
             op == Operator.BitwiseAnd || op == Operator.BitwiseOr || op == Operator.BitwiseXor ||
@@ -287,6 +307,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static bool ContainsPackedArray(FlowValueType type) => (type & PackedArrays) != 0;
 
         internal const FlowValueType References = FlowValueType.Object | FlowValueType.String | PackedArrays;
+        internal const FlowValueType NumericStorage = FlowValueType.Numeric | FlowValueType.Int32 | FlowValueType.UInt32;
         internal const FlowValueType NumberStorage = FlowValueType.Number | FlowValueType.Int32 | FlowValueType.UInt32;
 
         public static bool IsNativeDirectParameter(DirectParameterType parameter)

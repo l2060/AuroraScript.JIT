@@ -279,7 +279,7 @@ namespace AuroraScript.Runtime.Types
             _items[index] = value;
         }
 
-        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
+        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt32(_items[index]);
 
         internal override void StoreElement(int index, ScriptDatum value) => _items[index] = ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value));
 
@@ -321,7 +321,7 @@ namespace AuroraScript.Runtime.Types
             _items[index] = value;
         }
 
-        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
+        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt32(_items[index]);
 
         internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((sbyte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
@@ -483,7 +483,7 @@ namespace AuroraScript.Runtime.Types
             _items[index] = value;
         }
 
-        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
+        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt32(_items[index]);
 
         internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((byte)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
@@ -519,7 +519,7 @@ namespace AuroraScript.Runtime.Types
             _items[index] = value;
         }
 
-        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
+        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt32(_items[index]);
 
         internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((short)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 
@@ -555,7 +555,7 @@ namespace AuroraScript.Runtime.Types
             _items[index] = value;
         }
 
-        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromNumber(_items[index]);
+        internal override ScriptDatum GetElementDatumUnchecked(int index) => ScriptDatum.FromInt32(_items[index]);
 
         internal override void StoreElement(int index, ScriptDatum value) => _items[index] = unchecked((ushort)ValueOps.ToInt32Bits(ValueOps.ToArithmeticNumber(value)));
 

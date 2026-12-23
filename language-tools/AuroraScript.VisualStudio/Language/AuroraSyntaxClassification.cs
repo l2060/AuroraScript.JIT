@@ -169,6 +169,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         "uint32",
         "int64",
         "uint64",
+        "float64",
         "void",
         "JSON",
         "Conv8",

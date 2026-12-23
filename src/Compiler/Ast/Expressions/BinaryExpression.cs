@@ -34,7 +34,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
 
             if (Operator == Operator.Add)
             {
-                if (leftSlot.Kind == ValueKind.Number && rightSlot.Kind == ValueKind.Number)
+                if (leftSlot.IsNumberStorage && rightSlot.IsNumberStorage)
                 {
                     ScriptDatum.WriteAsNumber(ref value, leftSlot.Number + rightSlot.Number);
                     return true;
@@ -48,7 +48,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
 
             if (Operator == Operator.Subtract)
             {
-                if (leftSlot.Kind == ValueKind.Number && rightSlot.Kind == ValueKind.Number)
+                if (leftSlot.IsNumberStorage && rightSlot.IsNumberStorage)
                 {
                     ScriptDatum.WriteAsNumber(ref value, leftSlot.Number - rightSlot.Number);
                     return true;
@@ -56,7 +56,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
             }
             if (Operator == Operator.Multiply)
             {
-                if (leftSlot.Kind == ValueKind.Number && rightSlot.Kind == ValueKind.Number)
+                if (leftSlot.IsNumberStorage && rightSlot.IsNumberStorage)
                 {
                     ScriptDatum.WriteAsNumber(ref value, leftSlot.Number * rightSlot.Number);
                     return true;
@@ -64,7 +64,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
             }
             if (Operator == Operator.Divide)
             {
-                if (leftSlot.Kind == ValueKind.Number && rightSlot.Kind == ValueKind.Number)
+                if (leftSlot.IsNumberStorage && rightSlot.IsNumberStorage)
                 {
                     ScriptDatum.WriteAsNumber(ref value, leftSlot.Number / rightSlot.Number);
                     return true;

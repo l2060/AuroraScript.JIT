@@ -23,6 +23,21 @@ public sealed class BuiltinApiCatalogTests
     }
 
     [Fact]
+    public void FloatingPointBoundsBelongToFloat64()
+    {
+        var catalog = LoadCatalog();
+        Assert.True(catalog.TryGetGlobal("Number", out var number));
+        Assert.True(catalog.TryGetGlobal("float64", out var floating));
+        foreach (var name in new[] { "MIN_VALUE", "MAX_VALUE", "MIN_SAFE_INTEGER", "MAX_SAFE_INTEGER" })
+        {
+            Assert.False(number.TryGetMember(name, out _));
+            Assert.True(floating.TryGetMember(name, out var member));
+            Assert.Equal(BuiltinApiKind.Constant, member.Kind);
+            Assert.Equal("float64", member.ReturnType);
+        }
+    }
+
+    [Fact]
     public void LoadsRuntimeApiMetadata()
     {
         var catalog = LoadCatalog();

@@ -115,7 +115,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     // establishes Number arithmetic. Apply any outer truncation last.
                     var other = ReferenceEquals(binary.Left, current) ? binary.Right : binary.Left;
                     return other is LiteralExpression literal &&
-                        FlowValueTypeFacts.IsNumberCompatible(LiteralTypeFacts.GetType(literal))
+                        FlowValueTypeFacts.IsNumberCompatible(LiteralTypeFacts.GetType(literal)) &&
+                        !FlowValueTypeFacts.MayPromoteInteger(binary.Operator, FlowValueType.Dynamic, LiteralTypeFacts.GetType(literal))
                             ? NativeCoercionKind.ArithmeticNumber : NativeCoercionKind.None;
                 }
                 // A null left operand returns the right value unchanged. At

@@ -89,7 +89,7 @@ namespace AuroraScript.Runtime.Types
             if (args.Length == 1)
             {
                 var datum = args[0];
-                if (datum.Kind == ValueKind.Number)
+                if (datum.IsNumberStorage)
                 {
                     capacity = (int)datum.Number;
                 }

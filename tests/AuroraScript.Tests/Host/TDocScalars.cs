@@ -86,7 +86,7 @@ public sealed partial class State : ScriptObject, INativeTypedDocument
 
     private static double ReadNumber(ref TypedDocumentInput input)
     {
-        if (input.Value.Kind != ValueKind.Number || !double.IsFinite(input.Value.Number))
+        if (input.Value.Kind is not (ValueKind.Number or ValueKind.Int32) || !double.IsFinite(input.Value.Number))
         {
             throw input.Error("State requires a finite number.");
         }

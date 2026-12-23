@@ -162,6 +162,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (FlowValueTypeFacts.TryGetCheckedType(target.Name, out var builtin))
             {
                 var type = FlowValueTypeFacts.FromCheckedType(builtin);
+                if (builtin == CheckedType.Number && value != null &&
+                    (FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(value)) || HasCheckedContract(value, target)))
+                    return EmitExpression(value, preferred);
                 if (value != null && NarrowIntegerInfo.For(builtin) is { } narrow)
                 {
                     if (preferred != StackValueKind.Datum || FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(value)))
@@ -194,6 +197,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                         if (!IsPackedStackKind(kind) || TypedRuntimeMetadata.PackedArray(kind).Type != type)
                             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
                         return StackValueKind.Datum;
+                    }
+                    if (builtin == CheckedType.Float64 && preferred != StackValueKind.Int32 &&
+                        _code.GetExpressionType(value) == FlowValueType.Int32)
+                    {
+                        EmitNumber(value);
+                        return StackValueKind.Number;
                     }
                     if (TryEmitProvenCheck(value, type, out var proven)) return proven;
                 }
@@ -245,11 +254,10 @@ namespace AuroraScript.Compiler.Backend.Emission
         private bool CanForwardDatum(Expression value, TypeReference target, FlowValueType type)
         {
             var actual = _code.GetExpressionType(value);
-            // Native scalar facts are exact. int32 and uint32 also have the
-            // Number wire representation. int64/uint64 require their own tags.
+            // Only uint32 shares the float64 tag. int32 needs a tag change.
             if (actual == type && (FlowValueTypeFacts.IsNumeric(type) ||
                 type is FlowValueType.Boolean or FlowValueType.String)) return true;
-            if (type == FlowValueType.Number && actual is FlowValueType.Int32 or FlowValueType.UInt32) return true;
+            if (type == FlowValueType.Number && actual == FlowValueType.UInt32) return true;
             return HasCheckedContract(value, target);
         }
 
@@ -299,7 +307,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitBuiltinBoundary(CheckedType builtin, FlowValueType type, StackValueKind preferred)
         {
-            if (preferred == StackValueKind.Datum)
+            if (preferred == StackValueKind.Datum || builtin == CheckedType.Number)
             {
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
                 return StackValueKind.Datum;

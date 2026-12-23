@@ -21,7 +21,7 @@ public sealed class TypeCheckTests
         foreach (var type in Enum.GetValues<CheckedType>())
         {
             var name = type.ToString();
-            if (type is CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64 ||
+            if (type is CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64 or CheckedType.Float64 ||
                 NarrowIntegerInfo.For(type) != null)
             {
                 Assert.False(FlowValueTypeFacts.IsCheckedTypeName(name));
@@ -66,6 +66,7 @@ public sealed class TypeCheckTests
                     value as Null,
                     value as Boolean,
                     value as Number,
+                    value as float64,
                     value as int8,
                     value as uint8,
                     value as int16,

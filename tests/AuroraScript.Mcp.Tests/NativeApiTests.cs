@@ -44,7 +44,7 @@ public class NativeApiTests(McpHost host)
     [Fact]
     public async Task OverloadsAndDefaultsSurviveLookupRenderingAndOrderIndependentDiffs()
     {
-        const string first = "static func mean(Number a, Number b) Number;";
+        const string first = "static func mean(float64 a, float64 b) float64;";
         const string second = """static func mean(String text = "a\"\\b", String fallback = null) String;""";
         var expected = Source.Replace(first, first + "\n    " + second);
         var type = await host.Tool("get_native_type", new { source = expected, name = "Stats" });
@@ -107,7 +107,7 @@ public class NativeApiTests(McpHost host)
     [Fact]
     public async Task ExportedConstantValuesSurviveLookupAndComparison()
     {
-        const string pi = "static const Number PI = 3.141592653589793;";
+        const string pi = "static const float64 PI = 3.141592653589793;";
         Assert.Contains(pi, Source);
         var source = Source.Replace(pi, pi + "\n    static const Boolean DISABLED = false;\n    static const Number LIMIT = Number.NEGATIVE_INFINITY;");
         Assert.Equal(source, await host.Text("generate_native_declarations", new { source }));
@@ -118,7 +118,7 @@ public class NativeApiTests(McpHost host)
         Assert.False(Member("DISABLED")["value"]!.GetValue<bool>());
         Assert.Equal("Number.NEGATIVE_INFINITY", Member("LIMIT")["value"]!.ToString());
 
-        foreach (var actual in new[] { "static const Number PI = 3;", "static const Number PI;" })
+        foreach (var actual in new[] { "static const float64 PI = 3;", "static const float64 PI;" })
         {
             var diff = await host.Tool("validate_native_declarations", new { source = Source.Replace(pi, actual), expected = Source });
             var change = Assert.Single(diff["differences"]!.AsArray())!;
@@ -134,8 +134,8 @@ public class NativeApiTests(McpHost host)
         Assert.Equal(Source, reverse.Compiler.GenerateNativeDeclarations());
         var source = await host.Text("generate_native_declarations", new { source = Source });
         Assert.Equal(Options.Compiler.GenerateNativeDeclarations(), source);
-        Assert.Contains("constructor(Number x, Number y);", source);
-        Assert.Contains("static func restCount(...values) Number;", source);
+        Assert.Contains("constructor(float64 x, float64 y);", source);
+        Assert.Contains("static func restCount(...values) float64;", source);
         Assert.DoesNotContain("ScriptContext", source);
         var memory = ScriptSources.Memory("mem://native/");
         memory.Add("global.as", "@global(); declare const APP_VERSION; declare type Action(arg) void;");
@@ -224,15 +224,15 @@ public class NativeApiTests(McpHost host)
     public async Task ComparesContractsIndependentOfSpellingOrderAndOtherGlobals()
     {
         var source = Options.Compiler.GenerateNativeDeclarations()
-            .Replace("var Number x;", "Number y;").Replace("var Number y;", "Number x;")
-            .Replace("constructor(Number x, Number y);", "constructor(Number a,Number b);")
+            .Replace("var float64 x;", "float64 y;").Replace("var float64 y;", "float64 x;")
+            .Replace("constructor(float64 x, float64 y);", "constructor(float64 a,float64 b);")
             + "\ndeclare func log(value);\ndeclare var total;\ndeclare type Action(arg) void;";
         var check = await host.Tool("validate_native_declarations", new { source, expected = Source });
         Assert.True(check["valid"]!.GetValue<bool>(), check.ToString());
 
-        source = source.Replace("Number y;", "const Number y;").Replace("func length() Number;", "func size() Number;")
-            .Replace("...values", "values").Replace("Number a,Number b", "Number a,String b")
-            .Replace("static func length(Number x, Number y) Number;", "static func length(Number x, Number y) String;")
+        source = source.Replace("float64 y;", "const float64 y;").Replace("func length() float64;", "func size() float64;")
+            .Replace("...values", "values").Replace("float64 a,float64 b", "float64 a,String b")
+            .Replace("static func length(float64 x, float64 y) float64;", "static func length(float64 x, float64 y) String;")
             + "\ndeclare type Extra {}";
         var result = await host.Tool("validate_native_declarations", new { source, expected = Source });
         Assert.False(result["valid"]!.GetValue<bool>());

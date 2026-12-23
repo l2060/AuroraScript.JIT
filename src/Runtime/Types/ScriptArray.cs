@@ -205,7 +205,7 @@ namespace AuroraScript.Runtime.Types
         public static int NormalizeCapacity(ScriptDatum value)
         {
             // Floating-point casts outside Int64 differ between supported CLR versions.
-            if (value.Kind == ValueKind.Number && double.IsPositiveInfinity(value.Number))
+            if (value.IsNumberStorage && double.IsPositiveInfinity(value.Number))
                 throw new AuroraRuntimeException("Invalid array capacity.");
             return ScriptDatum.TryToInteger(in value, out var requested) ? NormalizeCapacity(requested) : 0;
         }

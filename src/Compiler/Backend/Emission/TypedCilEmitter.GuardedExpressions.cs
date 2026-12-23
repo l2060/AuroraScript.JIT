@@ -367,6 +367,17 @@ namespace AuroraScript.Compiler.Backend.Emission
                         EmitObjectTypeGuard(_savedOperands[guard.Key].Local, wrapper.LocalType, fallback, wrapper);
                         _savedOperands[guard.Key] = (wrapper, packed.WrapperKind);
                     }
+                    else if (guard.Value == FlowValueType.Number &&
+                        (expression is SetElementExpression write && write.Index == guard.Key ||
+                         expression is GetElementExpression read && read.Index == guard.Key))
+                    {
+                        // An index only needs the shared double payload, regardless of the integer tag.
+                        _il.Emit(OpCodes.Ldloca, _savedOperands[guard.Key].Local);
+                        _il.Emit(OpCodes.Call, TypedRuntimeMetadata.DatumKind);
+                        EmitInt32((int)(ValueKind.Number | ValueKind.Int32));
+                        _il.Emit(OpCodes.And);
+                        _il.Emit(OpCodes.Brfalse, fallback);
+                    }
                     else EmitTypeGuard(_savedOperands[guard.Key].Local, guard.Value, fallback);
                 }
 
@@ -487,6 +498,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 FlowValueType.Null => ValueKind.Null,
                 FlowValueType.Number => ValueKind.Number,
+                FlowValueType.Int32 => ValueKind.Int32,
                 FlowValueType.String => ValueKind.String,
                 FlowValueType.Boolean => ValueKind.Boolean,
                 FlowValueType.Int64 => ValueKind.Int64,

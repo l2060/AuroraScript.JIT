@@ -6,6 +6,7 @@ using AuroraScript.Compiler.Backend.Emission;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Property;
+using AuroraScript.Runtime.Types;
 using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
@@ -92,7 +93,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return new NullToken();
                 case ValueKind.Boolean:
                     return new BooleanToken(value.Boolean);
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return new NumberToken(value.Number, constant.NumericHint);
                 case ValueKind.Int64:
                     return new NumberToken(value.Int64, NumericLiteralSuffix.Int64);
@@ -425,6 +426,47 @@ namespace AuroraScript.Compiler.Backend.Analysis
             return false;
         }
 
+        // Primitive type names do not require runtime objects or prototype lookups.
+        internal static bool TryNumericConstant(string type, string name, out InlineConstant constant)
+        {
+            constant = default;
+            if (type == "float64")
+            {
+                double? value = name switch
+                {
+                    "MAX_VALUE" => double.MaxValue,
+                    "MIN_VALUE" => double.MinValue,
+                    "MIN_POSITIVE_VALUE" => double.Epsilon,
+                    "EPSILON" => 2.2204460492503131e-16,
+                    "MAX_SAFE_INTEGER" => TypeCheckOps.MaxSafeInteger,
+                    "MIN_SAFE_INTEGER" => -TypeCheckOps.MaxSafeInteger,
+                    "NaN" => double.NaN,
+                    "POSITIVE_INFINITY" => double.PositiveInfinity,
+                    "NEGATIVE_INFINITY" => double.NegativeInfinity,
+                    _ => null
+                };
+                if (!value.HasValue) return false;
+                constant = new InlineConstant(ScriptDatum.FromNumber(value.Value), NumericLiteralSuffix.Number);
+                return true;
+            }
+
+            if (name is not ("MAX_VALUE" or "MIN_VALUE")) return false;
+            var max = name == "MAX_VALUE";
+            constant = type switch
+            {
+                "int8" => new InlineConstant(ScriptDatum.FromInt32(max ? sbyte.MaxValue : sbyte.MinValue)),
+                "uint8" => new InlineConstant(ScriptDatum.FromInt32(max ? byte.MaxValue : byte.MinValue)),
+                "int16" => new InlineConstant(ScriptDatum.FromInt32(max ? short.MaxValue : short.MinValue)),
+                "uint16" => new InlineConstant(ScriptDatum.FromInt32(max ? ushort.MaxValue : ushort.MinValue)),
+                "int32" => new InlineConstant(ScriptDatum.FromInt32(max ? int.MaxValue : int.MinValue)),
+                "uint32" => new InlineConstant(ScriptDatum.FromNumber(max ? uint.MaxValue : uint.MinValue), NumericLiteralSuffix.UInt32),
+                "int64" => new InlineConstant(ScriptDatum.FromInt64(max ? long.MaxValue : long.MinValue)),
+                "uint64" => new InlineConstant(ScriptDatum.FromUInt64(max ? ulong.MaxValue : ulong.MinValue)),
+                _ => default
+            };
+            return constant.Value.IsNumeric;
+        }
+
         public static bool TryResolvePropertyConstantInfo(
             ModulePlan modulePlan,
             GetPropertyExpression property,
@@ -451,8 +493,9 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return true;
                 }
 
-                if (string.IsNullOrEmpty(ownerName) || !modulePlan.TryGetSymbol(ownerName, out var aliasSymbol))
-                    return false;
+                if (string.IsNullOrEmpty(ownerName)) return false;
+                if (!modulePlan.TryGetSymbol(ownerName, out var aliasSymbol))
+                    return TryNumericConstant(ownerName, member.Identifier.Value, out constant);
                 if (modulePlan.TryGetImportedModule(aliasSymbol, out var imported))
                 {
                     if (!imported.TryGetSymbol(member.Identifier.Value, out var symbolId)) return false;

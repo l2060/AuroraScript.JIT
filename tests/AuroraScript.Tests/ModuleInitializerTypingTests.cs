@@ -43,7 +43,7 @@ public sealed class ModuleInitializerTypingTests
             export func result() { return [size, numericCopy, textCopy, boolCopy, nullCopy, wideCopy, typeof wideCopy]; }
             """, mode);
         using (domain)
-            ScriptAssert.Equal(new object?[] { 0, 5, "hello!", true, null, 2147483648d, "number" }, TestWorkspace.Execute(domain, "result"));
+            ScriptAssert.Equal(new object?[] { 0, 5, "hello!", true, null, 2147483648d, "float64" }, TestWorkspace.Execute(domain, "result"));
 #if NET9_0_OR_GREATER
         if (mode == CompilationMode.Persistence)
         {
@@ -272,7 +272,7 @@ public sealed class ModuleInitializerTypingTests
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             native func decorate(String value) String { return value + '!'; }
-            native func twice(Number value) Number { return value * 2; }
+            native func twice(float64 value) float64 { return value * 2; }
             const prefix = 'seed';
             const text = decorate(prefix + '...');
             const length = text.length;

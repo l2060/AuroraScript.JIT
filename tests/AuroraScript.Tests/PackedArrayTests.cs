@@ -780,7 +780,7 @@ public sealed class PackedArrayTests
             export func writeNeighbor(state) {
                 var width = state.width;
                 var opened = new Int32Array(8);
-                var last = width - 1;
+                var last = width - 1D;
                 opened[last + 1] = 1;
                 return opened[last];
             }

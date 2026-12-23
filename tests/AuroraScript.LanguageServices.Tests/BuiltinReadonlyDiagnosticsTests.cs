@@ -26,6 +26,18 @@ public sealed class BuiltinReadonlyDiagnosticsTests
         Assert.Contains("Math.PI", diagnostic.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("int8.MAX_VALUE")]
+    [InlineData("uint64.MIN_VALUE")]
+    [InlineData("float64.MAX_SAFE_INTEGER")]
+    public void NumericLimitsAreReadonly(string member)
+    {
+        var analysis = Analyze($"@module(TEST); export func run() {{ {member} = 1; }}");
+        var diagnostic = Assert.Single(analysis.Diagnostics);
+        Assert.Equal("AURORA-BUILTIN-READONLY", diagnostic.Code);
+        Assert.Contains(member, diagnostic.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ReportsReadonlyBuiltinMemberDelete()
     {

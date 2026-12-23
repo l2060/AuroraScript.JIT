@@ -140,7 +140,7 @@ public sealed class NativeMemberContractTests
         var keys = new object[] { "x", "y", "z" };
         ScriptAssert.Equal(new object[] { 5, 10, 1, 5, 5, 7, 7, 4, 9, keys, keys, """{"x":7,"y":4,"z":9}""" },
             Execute("members"));
-        ScriptAssert.Equal(new object[] { 2, 1066, 10086 }, Execute("numberField"));
+        ScriptAssert.Equal(new object[] { 0, 10086, 10086 }, Execute("numberField"));
         ScriptAssert.Equal(new object[] { 7, int.MaxValue, int.MinValue, 1, 3, 3 }, Execute("integers"));
         ScriptAssert.Equal(new object[] { 10, 3, 4, 0, 2 }, Execute("frozen"));
         foreach (var method in new[] { "literal", "assertedLiteral", "literalArgument" })

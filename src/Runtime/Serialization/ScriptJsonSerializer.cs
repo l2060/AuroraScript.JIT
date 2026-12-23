@@ -246,7 +246,7 @@ namespace AuroraScript.Runtime.Serialization
                 case ValueKind.Boolean:
                     WriteBooleanValue(writer, datum.Boolean, context);
                     return;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     WriteNumberValue(writer, datum.Number, context);
                     return;
                 case ValueKind.Int64:

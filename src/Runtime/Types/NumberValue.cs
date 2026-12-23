@@ -9,6 +9,15 @@ namespace AuroraScript.Runtime.Types
     public sealed partial class NumberValue : ScriptImmutable
     {
         private readonly double _value;
+        private readonly bool _isInt32;
+
+        internal static NumberValue Box(ScriptDatum value) =>
+            value.Kind == ValueKind.Int32 ? new NumberValue(value) : Of(value.Number);
+
+        private NumberValue(ScriptDatum value) : this(value.Number) => _isInt32 = true;
+
+        internal ScriptDatum Unbox() => _isInt32 ? ScriptDatum.FromInt32(Int32Value) : ScriptDatum.FromNumber(_value);
+
 
         /// <summary>
         /// Initializes a new instance of the <see cref="NumberValue"/> class.
@@ -23,7 +32,7 @@ namespace AuroraScript.Runtime.Types
         public double DoubleValue => _value;
 
         /// <inheritdoc />
-        protected internal override ScriptDatum TypeOfValue => TypeNames.Number;
+        protected internal override ScriptDatum TypeOfValue => _isInt32 ? TypeNames.Int32 : TypeNames.Number;
 
         /// <summary> Gets the value cast to a 32-bit integer. </summary>
         public int Int32Value => (int)_value;

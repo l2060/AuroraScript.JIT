@@ -26,17 +26,17 @@ public sealed class CallableFunctionTypeTests
         using var workspace = new TestWorkspace();
         workspace.WriteSource("lib.as", """
             @module(LIB);
-            export type Map(Number value) Number;
-            export native func apply(Map f) Number { return f(4.5); }
+            export type Map(float64 value) float64;
+            export native func apply(Map f) float64 { return f(4.5); }
             """);
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             import lib from './lib';
-            type Map(Number value) Number;
-            type WeakInput(x) Number;
-            type OtherMap(Number value) Number;
+            type Map(float64 value) float64;
+            type WeakInput(x) float64;
+            type OtherMap(float64 value) float64;
             func other(OtherMap f) { return f(2); }
-            native func checked(Number x) Number { return x; }
+            native func checked(float64 x) float64 { return x; }
             func relay(WeakInput f, value) { return f(value); }
             export func wider(value) { return relay(checked, value); }
             func expose(Map f) { return f; }
@@ -95,10 +95,10 @@ public sealed class CallableFunctionTypeTests
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
-            type Map(Number value) Number;
-            native func apply(Map f) Number { return f(2); }
-            export func immediate(Number x) { return (v => v + 0.5)(x); }
-            export func local(Number x) { var f = v => v + 0.5; return f(x) + f(x); }
+            type Map(float64 value) float64;
+            native func apply(Map f) float64 { return f(2); }
+            export func immediate(float64 x) { return (v => v + 0.5)(x); }
+            export func local(float64 x) { var f = v => v + 0.5; return f(x) + f(x); }
             export func mixed(x) { var f = v => v + 1; return [f(2), f(x)]; }
             export func escape() { var f = v => v + 1; return [apply(f), f('s')]; }
             type Text(String value) String;
@@ -162,16 +162,16 @@ public sealed class CallableFunctionTypeTests
         var (_, domain) = await workspace.CompileModuleAsync(
             """
             @module(TEST);
-            type Predicate(Number value, Array items) Boolean;
+            type Predicate(float64 value, Array items) Boolean;
 
             func apply(
                 Predicate callback,
-                Number value,
+                float64 value,
                 Array items) Boolean {
                 return callback(value, items);
             }
 
-            func hasMore(Number value, Array items) Boolean {
+            func hasMore(float64 value, Array items) Boolean {
                 return items.length > value;
             }
 
@@ -835,17 +835,17 @@ public sealed class CallableFunctionTypeTests
         using var workspace = new TestWorkspace();
         workspace.WriteSource("other.as", """
             @module(OTHER);
-            export type Supply() Number;
-            export func read(Supply f) Number { return f(); }
+            export type Supply() float64;
+            export func read(Supply f) float64 { return f(); }
             """);
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             import other from 'other';
-            type Local() Number;
+            type Local() float64;
             type Text() String;
-            func local(Local f) Number { return f(); }
+            func local(Local f) float64 { return f(); }
             func text(Text f) String { return f(); }
-            func imported(other.Supply f) Number { return f(); }
+            func imported(other.Supply f) float64 { return f(); }
             export func run() { return [local(()=>1), other.read(()=>2), imported(()=>3), text(()=>'ok')]; }
             """, CompilationMode.Persistence);
         using (domain)

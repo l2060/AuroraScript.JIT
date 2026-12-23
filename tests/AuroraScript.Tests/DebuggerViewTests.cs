@@ -20,7 +20,7 @@ public sealed class DebuggerViewTests
         Assert.Equal("object", ScriptDebugView.GetTypeName(obj));
         Assert.Equal("object", ScriptDebugView.FormatValue(obj));
         Assert.Equal(new[] { "Prop1", "Prop2" }, view.Properties.Select(property => property.Name).ToArray());
-        Assert.Equal(new[] { "number", "string" }, view.Properties.Select(property => property.DisplayType).ToArray());
+        Assert.Equal(new[] { "float64", "string" }, view.Properties.Select(property => property.DisplayType).ToArray());
         Assert.Equal(new[] { "42", "\"text\"" }, view.Properties.Select(property => property.DisplayValue).ToArray());
     }
 
@@ -54,7 +54,7 @@ public sealed class DebuggerViewTests
         Assert.Equal("array", ScriptDebugView.GetTypeName(ScriptDatum.FromArray(array)));
         Assert.Equal("[1, \"two\"]", ScriptDebugView.FormatValue(ScriptDatum.FromArray(array)));
         Assert.Equal(new[] { "[0]", "[1]", "Prop1" }, view.Properties.Select(property => property.Name).ToArray());
-        Assert.Equal(new[] { "number", "string", "boolean" }, view.Properties.Select(property => property.DisplayType).ToArray());
+        Assert.Equal(new[] { "float64", "string", "boolean" }, view.Properties.Select(property => property.DisplayType).ToArray());
         Assert.Equal(new[] { "1", "\"two\"", "false" }, view.Properties.Select(property => property.DisplayValue).ToArray());
     }
 
@@ -128,7 +128,7 @@ public sealed class DebuggerViewTests
 
         Assert.Equal(new[] { "first", "2" }, properties.Select(property => property.Name).ToArray());
         Assert.Equal(new[] { "1", "\"second\"" }, properties.Select(property => property.DisplayValue).ToArray());
-        Assert.Equal(new[] { "number", "string" }, properties.Select(property => property.DisplayType).ToArray());
+        Assert.Equal(new[] { "float64", "string" }, properties.Select(property => property.DisplayType).ToArray());
     }
 
     [Fact]
@@ -141,7 +141,7 @@ public sealed class DebuggerViewTests
 
         var view = new ScriptDatumDebugView(datum);
 
-        Assert.Equal("number", ScriptDebugView.GetTypeName(datum));
+        Assert.Equal("int32", ScriptDebugView.GetTypeName(datum));
         Assert.Equal("1", ScriptDebugView.FormatValue(datum));
         Assert.Empty(view.Properties);
     }

@@ -133,7 +133,7 @@ namespace AuroraScript.Compiler.Backend
                 FlowValueType.UInt32 => "uint32",
                 FlowValueType.Int64 => "int64",
                 FlowValueType.UInt64 => "uint64",
-                FlowValueType.Number => "Number",
+                FlowValueType.Number => "float64",
                 FlowValueType.Boolean => "Boolean",
                 FlowValueType.String => "String",
                 _ => null // ScriptDatum or a CLR type with no script contract.

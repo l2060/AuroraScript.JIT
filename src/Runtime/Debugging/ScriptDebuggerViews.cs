@@ -138,7 +138,7 @@ namespace AuroraScript.Runtime.Debugging
             {
                 ValueKind.Null => "null",
                 ValueKind.Boolean => datum.Boolean ? "true" : "false",
-                ValueKind.Number => datum.Number.ToString(),
+                ValueKind.Number or ValueKind.Int32 => datum.Number.ToString(),
                 ValueKind.Int64 => datum.Int64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.UInt64 => datum.UInt64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.String => Quote(datum.StringText ?? string.Empty),

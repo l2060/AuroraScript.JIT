@@ -1581,9 +1581,19 @@
             "Storage tag. Plain NativeType references use NativeObject. Packed arrays, StringBuffer, Path and HashMap use Object. Call TypeOf or GetTypeName for the script type name."
           ]
         },
+        "IsNumeric": {
+          "kind": "property",
+          "signature": "bool IsNumeric",
+          "summary": "Tests the int32, float64, int64 and uint64 tags without conversion."
+        },
+        "FromInt32": {
+          "kind": "factory",
+          "signature": "static ScriptDatum FromInt32(int value)"
+        },
         "Number": {
           "kind": "property",
-          "signature": "double Number"
+          "signature": "double Number",
+          "summary": "Raw double payload for ValueKind.Int32 and ValueKind.Number. Read Int64 or UInt64 for exact 64-bit tags."
         },
         "Int64": {
           "kind": "property",
@@ -1805,11 +1815,12 @@
     "ValueKind": {
       "kind": "enum",
       "namespace": "AuroraScript.Runtime",
-      "values": ["Null", "Boolean", "Number", "String", "Object", "Int64", "UInt64", "Array", "Date", "Regex", "Function", "Type", "ClrFunction", "ClrBonding", "Error", "NativeObject"],
+      "values": ["Null", "Boolean", "Number", "Int32", "String", "Object", "Int64", "UInt64", "Numeric", "Array", "Date", "Regex", "Function", "Type", "ClrFunction", "ClrBonding", "Error", "NativeObject"],
       "summary": "Storage and hot-path dispatch tags for ScriptDatum. Not the script type-name registry.",
       "notes": [
         "NativeObject includes the Object flag and stores a plain NativeType instance by reference. Its script name comes from the closest annotated class.",
         "Native objects such as Int8Array, StringBuffer, Path, and HashMap stay Object and report identity through ScriptObject.TypeOfValue / ScriptDatum.TypeOf.",
+        "Numeric is a mask for Int32, Number, Int64 and UInt64. It cannot be assigned as a tag.",
         "Int64 and UInt64 hold exact integers. typeof reports \"int64\" / \"uint64\"."
       ]
     },

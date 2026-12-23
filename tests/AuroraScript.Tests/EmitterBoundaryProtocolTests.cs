@@ -101,7 +101,7 @@ public sealed class EmitterBoundaryProtocolTests
             var prefix = '[' + value;
             var suffix = value + ']';
             var middle = value + ':' + value;
-            export func compare(state, Number bound) { return [state.value < bound, bound > state.value]; }
+            export func compare(state, float64 bound) { return [state.value < bound, bound > state.value]; }
             export func compareSmall(state, int32 bound) { return state.value < bound; }
             export func iterate(values) { for (var value in values) { if (value != null) return value; } return null; }
             """, CompilationMode.Persistence);

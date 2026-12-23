@@ -313,6 +313,11 @@ namespace AuroraScript.Runtime.Serialization
                 throw Error(token, $"Type '{typeName}' requires a number value.");
             }
             Advance();
+            if (Math.Abs(token.Number) > TypeCheckOps.MaxSafeInteger)
+            {
+                if (_scanner.TryGetInt64Exact(token, out var signed)) return ScriptDatum.FromInt64(signed);
+                if (_scanner.TryGetUInt64Exact(token, out var unsigned)) return ScriptDatum.FromUInt64(unsigned);
+            }
             return ScriptDatum.FromNumber(token.Number);
         }
 
@@ -1803,7 +1808,7 @@ namespace AuroraScript.Runtime.Serialization
             }
             if (kind is TypedDocumentPackedKind.Float32 or TypedDocumentPackedKind.Float64)
             {
-                if (value.Kind == ValueKind.Number && double.IsFinite(value.Number))
+                if (value.IsNumberStorage && double.IsFinite(value.Number))
                 {
                     return;
                 }
@@ -1854,7 +1859,7 @@ namespace AuroraScript.Runtime.Serialization
                 case ValueKind.UInt64 when value.UInt64 <= long.MaxValue:
                     integer = (long)value.UInt64;
                     return true;
-                case ValueKind.Number when TypeCheckOps.IsInt64(value.Number):
+                case ValueKind.Number or ValueKind.Int32 when TypeCheckOps.IsInt64(value.Number):
                     integer = (long)value.Number;
                     return true;
                 default:
@@ -1873,7 +1878,7 @@ namespace AuroraScript.Runtime.Serialization
                 case ValueKind.Int64 when value.Int64 >= 0:
                     integer = (ulong)value.Int64;
                     return true;
-                case ValueKind.Number when TypeCheckOps.IsUInt64(value.Number):
+                case ValueKind.Number or ValueKind.Int32 when TypeCheckOps.IsUInt64(value.Number):
                     integer = (ulong)value.Number;
                     return true;
                 default:

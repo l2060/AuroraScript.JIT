@@ -2014,7 +2014,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                             preferred,
                             out var callableKind))
                         return callableKind;
-                    if (materializeVoid && TryInlinePredicate(call, asCondition: false)) return StackValueKind.Datum;
+                    if (materializeVoid && TryInlinePrimitive(call, asCondition: false)) return StackValueKind.Datum;
                     return EmitCall(call, materializeVoid);
                 case GetPropertyExpression property:
                     return EmitGetProperty(property, preferred);
@@ -2059,6 +2059,16 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (expression is NumericCastExpression)
             {
                 var actual = _code.GetExpressionType(expression.Value);
+                if (expression.AssertedType.Name == "float64")
+                {
+                    if (FlowValueTypeFacts.IsNumeric(actual)) EmitNumber(expression.Value);
+                    else
+                    {
+                        EmitDatum(expression.Value);
+                        _il.Emit(OpCodes.Call, typeof(TypeCheckOps).GetMethod(nameof(TypeCheckOps.CheckNumberValue)));
+                    }
+                    return StackValueKind.Number;
+                }
                 if (TypedDocumentLiteralConstants.TryGetNumber(expression.Value, out var constant))
                 {
                     var integer = Math.Truncate(constant);
@@ -2162,7 +2172,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitCheckedDatumConversion(FlowValueType type, StackValueKind preferred = StackValueKind.Any)
         {
-            if (type is FlowValueType.Null or FlowValueType.Object) return StackValueKind.Datum;
+            if (type is FlowValueType.Null or FlowValueType.Object or FlowValueType.Numeric) return StackValueKind.Datum;
             if (type == FlowValueType.String)
             {
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetStringValue);
@@ -2445,7 +2455,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var receiverType = _code.GetExpressionType(expression.Object);
 
             if (FlowValueTypeFacts.IsPackedArray(receiverType) &&
-                FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(expression.Index)))
+                FlowValueTypeFacts.IsKnownNumeric(_code.GetExpressionType(expression.Index)))
             {
                 return EmitPackedGetElement(expression.Object, expression.Index, receiverType);
             }
@@ -2497,7 +2507,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             var receiverType = _code.GetExpressionType(expression.Object);
 
             if (FlowValueTypeFacts.IsPackedArray(receiverType) &&
-                FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(expression.Index)))
+                FlowValueTypeFacts.IsKnownNumeric(_code.GetExpressionType(expression.Index)))
             {
                 return EmitPackedSetElement(expression, receiverType, materializeVoid);
             }
@@ -4262,6 +4272,21 @@ namespace AuroraScript.Compiler.Backend.Emission
             HostExportDescriptor descriptor,
             bool materializeVoid = true)
         {
+            if (descriptor.Method.DeclaringType == typeof(NumberValue) &&
+                descriptor.Method.Name == nameof(NumberValue.CreateCore) && call.Arguments.Count == 1 &&
+                _code.GetExpressionType(call.Arguments[0]) == FlowValueType.Int32)
+            {
+                EmitInt32Value(call.Arguments[0]);
+                return StackValueKind.Int32;
+            }
+            if (descriptor.Method.DeclaringType == typeof(NumberValue) &&
+                descriptor.Method.Name == nameof(NumberValue.IsIntegerDatum) &&
+                call.Arguments.Count == 1 && FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(call.Arguments[0])))
+            {
+                EmitNumber(call.Arguments[0]);
+                _il.Emit(OpCodes.Call, typeof(NumberValue).GetMethod(nameof(NumberValue.IsIntegerCore)));
+                return StackValueKind.Boolean;
+            }
             if (descriptor.TakesContext)
             {
                 _il.Emit(OpCodes.Ldarg_0);
@@ -4386,6 +4411,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             switch (parameterKind)
             {
                 case AuroraExportValueKind.Number:
+                    if (!FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(argument)))
+                    {
+                        EmitDatum(argument);
+                        parameterType = typeof(ScriptDatum);
+                        return TypedRuntimeMetadata.GetScalarCheck(FlowValueType.Number);
+                    }
                     EmitNumber(argument);
                     return null;
                 case AuroraExportValueKind.Int8:
@@ -4412,6 +4443,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                     parameterType = typeof(double);
                     return TypedRuntimeMetadata.CheckUInt32Number;
                 case AuroraExportValueKind.Int32:
+                    if (_code.GetExpressionType(argument) != FlowValueType.Int32)
+                    {
+                        EmitDatum(argument);
+                        parameterType = typeof(ScriptDatum);
+                        return TypedRuntimeMetadata.CheckInt32Value;
+                    }
                     EmitInt32Value(argument);
                     return null;
                 case AuroraExportValueKind.Int64:
@@ -4835,7 +4872,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 case ValueKind.Boolean:
                     _il.Emit(value.Boolean ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
                     return StackValueKind.Boolean;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     if (type == FlowValueType.Int32)
                     {
                         EmitInt32((int)value.Number);
@@ -4920,10 +4957,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return StackValueKind.Int32;
                 }
                 var leftType = _code.GetExpressionType(left);
-                if (leftType is FlowValueType.Int64 or FlowValueType.UInt64 && _code.GetExpressionType(right) == leftType)
+                if (result is FlowValueType.Int64 or FlowValueType.UInt64)
                 {
                     _observer?.Site(_function, EmissionSite.NumericArithmetic, binary);
-                    return EmitExact64Binary(op, left, right, leftType);
+                    return EmitExact64Binary(op, left, right, result);
                 }
                 if (result == FlowValueType.Number)
                 {
@@ -6117,18 +6154,28 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitExact64Binary(Operator op, Expression left, Expression right, FlowValueType type)
         {
-            if (type == FlowValueType.UInt64) EmitUInt64Value(left);
-            else EmitInt64Value(left);
+            EmitExact64Operand(left, type == FlowValueType.UInt64);
             EmitExact64BinaryRight(op, right, type);
             return type == FlowValueType.UInt64 || op == Operator.UnSignedRightShift
                 ? StackValueKind.UInt64 : StackValueKind.Int64;
         }
 
+        private void EmitExact64Operand(Expression operand, bool unsigned)
+        {
+            // Arithmetic sign-extends int32, including negative operands in wrapping uint64 operations.
+            if (_code.GetExpressionType(operand) == FlowValueType.Int32)
+            {
+                EmitInt32Value(operand);
+                _il.Emit(OpCodes.Conv_I8);
+            }
+            else if (unsigned) EmitUInt64Value(operand);
+            else EmitInt64Value(operand);
+        }
+
         private void EmitExact64BinaryRight(Operator op, Expression right, FlowValueType type)
         {
             var unsigned = type == FlowValueType.UInt64;
-            if (unsigned) EmitUInt64Value(right);
-            else EmitInt64Value(right);
+            EmitExact64Operand(right, unsigned);
 
             if (FlowValueTypeFacts.IsBitwise(op))
             {
@@ -6675,7 +6722,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (_code.GetExpressionType(expression) is not (FlowValueType.Int64 or FlowValueType.UInt64) &&
                 !_savedOperands.ContainsKey(expression) && TryGetNumericConstant(expression, out var constant))
             {
-                if (constant >= int.MinValue && constant <= int.MaxValue &&
+                if (_code.GetExpressionType(expression) == FlowValueType.Int32 && constant >= int.MinValue && constant <= int.MaxValue &&
                     Math.Truncate(constant) == constant &&
                     (constant != 0d ||
                         BitConverter.DoubleToInt64Bits(constant) >= 0))
@@ -6865,7 +6912,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 case NameExpression name:
                     var binding = _code.GetName(name);
                     if (binding.HasConstant &&
-                        binding.Constant.Kind == ValueKind.Number)
+                        binding.Constant.IsNumberStorage)
                     {
                         value = binding.Constant.Number;
                         return true;
@@ -6897,7 +6944,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
             var leftIsNative = IsAlwaysNumericOperand(_code.GetExpressionType(binary.Left));
             var rightIsNative = IsAlwaysNumericOperand(_code.GetExpressionType(binary.Right));
-            if (leftIsNative == rightIsNative)
+            if (leftIsNative == rightIsNative || FlowValueTypeFacts.MayPromoteInteger(binary.Operator,
+                _code.GetExpressionType(binary.Left), _code.GetExpressionType(binary.Right)))
             {
                 return false;
             }
@@ -7185,7 +7233,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldloc, value);
                 return;
             }
-            if (expression is FunctionCallExpression call && TryInlinePredicate(call, asCondition: true)) return;
+            if (expression is FunctionCallExpression call && TryInlinePrimitive(call, asCondition: true)) return;
             if (expression is BinaryExpression binary &&
                 TryEmitLogicalCondition(binary))
             {
@@ -7966,7 +8014,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                         return binding.IsLocal ||
                             (binding.HasConstant && (binding.Constant.Kind == ValueKind.Null ||
                                 binding.Constant.Kind == ValueKind.Boolean ||
-                                binding.Constant.Kind == ValueKind.Number ||
+                                binding.Constant.IsNumberStorage ||
                                 binding.Constant.Kind == ValueKind.String)) ||
                             !string.IsNullOrEmpty(binding.Name);
                     case BinaryExpression binary:

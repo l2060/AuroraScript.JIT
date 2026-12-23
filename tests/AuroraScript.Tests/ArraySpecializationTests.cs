@@ -26,7 +26,7 @@ public sealed class ArraySpecializationTests
             """
             @module(TEST);
 
-            native func arrayWork(Array values, Number count) Number {
+            native func arrayWork(Array values, float64 count) float64 {
                 for (var i = 0; i < count; i++) values[i] += i;
                 values[-1]++;
                 return count + values.length;

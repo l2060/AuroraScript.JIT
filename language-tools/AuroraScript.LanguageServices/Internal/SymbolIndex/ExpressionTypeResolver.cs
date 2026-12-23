@@ -218,7 +218,7 @@ internal sealed class ExpressionTypeResolver
                     ? FlowValueTypeFacts.FromCheckedTypeName(right.Name) : FlowValueType.Dynamic;
                 if (lhs == FlowValueType.None || rhs == FlowValueType.None) return false;
                 if (binary.Operator == Operator.Add &&
-                    (!FlowValueTypeFacts.IsNumeric(lhs) || !FlowValueTypeFacts.IsNumeric(rhs))) return false;
+                    (!FlowValueTypeFacts.IsKnownNumeric(lhs) || !FlowValueTypeFacts.IsKnownNumeric(rhs))) return false;
                 var result = FlowValueTypeFacts.BinaryResult(binary.Operator, lhs, rhs);
                 if (result == FlowValueType.Dynamic) return false;
                 reference = CreateTypeReference(result switch
@@ -375,7 +375,7 @@ internal sealed class ExpressionTypeResolver
             var kind = parameter switch
             {
                 null => AuroraExportValueKind.Datum,
-                "Number" => AuroraExportValueKind.Number,
+                "Number" or "float64" => AuroraExportValueKind.Number,
                 "Object" => AuroraExportValueKind.Object,
                 _ => (AuroraExportValueKind?)null
             };

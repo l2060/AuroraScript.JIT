@@ -71,9 +71,11 @@ public sealed class HostExportGeneratorTests
         Assert.True(catalog.TryGetValueFactory("Number", out var numberFactory));
         Assert.Equal(nameof(NumberValue.CreateCore), numberFactory.Method.Name);
         Assert.Equal(typeof(double), numberFactory.Method.ReturnType);
-        Assert.True(catalog.TryGetConstant("Number", "MAX_VALUE", out var maxValue));
-        Assert.Equal(typeof(NumberValue), maxValue.DeclaringType);
-        Assert.Equal(nameof(NumberValue.MaxValue), maxValue.Name);
+        foreach (var name in new[] { "MIN_VALUE", "MAX_VALUE", "MIN_SAFE_INTEGER", "MAX_SAFE_INTEGER" })
+            Assert.False(catalog.TryGetConstant("Number", name, out _));
+        Assert.True(catalog.TryGetConstant("Number", "NaN", out var nan));
+        Assert.Equal(typeof(NumberValue), nan.DeclaringType);
+        Assert.Equal(nameof(NumberValue.NotANumber), nan.Name);
         Assert.False(catalog.TryGetNativeObject("String", out _));
         Assert.False(catalog.TryGetNativeObject(typeof(string), out _));
         Assert.True(catalog.TryGetNativeValue(FlowValueType.Number, out var number));

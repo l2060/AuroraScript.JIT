@@ -67,6 +67,25 @@ median ns per element, median paired time change and bytes allocated per invocat
 `CreateNumber` assigns a whole struct. `ReuseNumber` uses
 `ScriptDatum.WriteAsNumber(ref slot, value)` on existing Number slots.
 
+## Numeric contracts
+
+Use the baseline capture and candidate build above, then run the [numeric probe](numeric-results.md).
+
+```powershell
+$env:DOTNET_TieredCompilation = '0'
+./benchmark/CompareDatum.ps1 -Numeric -Baseline artifacts/datum-before.dll -Pairs 7
+```
+
+The probe checks 14 workloads covering tag tests, numeric calls, arithmetic, native
+parameters, fields and packed arrays. It verifies every batch against its expected
+result and rejects unequal workloads, allocation growth or a paired slowdown
+above the configured limit.
+
+For the six [two-argument addition cases](numeric-results.md#two-argument-addition),
+supply a baseline built with unified numeric support and use `-Binary`.
+Run `dotnet benchmark/bin/Release/net10.0/Benchmark.dll --expression-probe`
+to check the same inputs with named expression bodies.
+
 ## Script call frames
 
 Use the same DLL capture and benchmark build above. Both binaries must support

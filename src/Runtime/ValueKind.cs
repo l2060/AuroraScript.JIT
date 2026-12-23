@@ -25,8 +25,14 @@ namespace AuroraScript.Runtime
         /// <summary> Represents an exact signed 64-bit integer. </summary>
         Int64 = 1 << 12,
 
+        /// <summary>Ordinary signed integer, stored in the same exact Double payload as Number.</summary>
+        Int32 = short.MinValue,
+
         /// <summary> Represents an exact unsigned 64-bit integer. </summary>
         UInt64 = 1 << 13,
+
+        /// <summary>Mask for testing numeric tags. A datum always carries one concrete tag.</summary>
+        Numeric = Number | Int32 | Int64 | UInt64,
 
         /// <summary> Represents a script array object. </summary>
         Array = Object | (1 << 4),

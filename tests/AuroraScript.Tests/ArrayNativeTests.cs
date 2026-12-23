@@ -90,7 +90,7 @@ public sealed class ArrayNativeTests
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             export native func capacity(int32 value) Array { return Array.withCapacity(value); }
-            export native func numberCapacity(Number value) Array { return Array.withCapacity(value); }
+            export native func numberCapacity(float64 value) Array { return Array.withCapacity(value); }
             export func generic(value) { return Array.withCapacity(value); }
             export func dynamic(value) { var type=Array; return type.withCapacity(value); }
             export native func length(Array value) int32 { return value.length; }
@@ -372,7 +372,7 @@ public sealed class ArrayNativeTests
             export func run(value) { var action = arrayWork; action(value); }
             """, mode);
         var error = Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "run", arguments: [ScriptDatum.FromNumber(1)]));
-        Assert.Contains("expected Array, actual number", error.Message);
+        Assert.Contains("expected Array, actual float64", error.Message);
         Assert.Contains(error.StackTrace, frame => frame.Method == "arrayWork" && frame.Line == 2);
         Assert.Contains(error.StackTrace, frame => frame.Method == "run" && frame.Line == 3);
     }

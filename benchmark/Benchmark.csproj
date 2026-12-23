@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\src\AuroraScript.csproj" />
+    <ProjectReference Include="..\language-tools\AuroraScript.Hosting.Generators\AuroraScript.Hosting.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

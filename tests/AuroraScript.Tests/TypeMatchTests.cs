@@ -187,7 +187,7 @@ public sealed class TypeMatchTests
             new object[] { false, false, false, true, false, false },
             new object[] { false, true, false, false, false, false },
             new object[] { false, false, true, false, false, false },
-            4, 0, 7, 3, 0, false, false, true, false, true, false, true, false, false, true, false, true, true
+            4, 0, 7, 3, 0, false, false, true, false, true, false, true, false, false, true, true, true, true
         }, TestWorkspace.Execute(domain, "run"));
     }
 
@@ -213,7 +213,7 @@ public sealed class TypeMatchTests
             }
             """);
         ScriptAssert.Equal(new object[] { "uint64", "int64", "other", "other", 256, -1,
-            false, false, false, true, true }, TestWorkspace.Execute(domain, "run"));
+            true, true, false, true, true }, TestWorkspace.Execute(domain, "run"));
     }
 
     [Theory]

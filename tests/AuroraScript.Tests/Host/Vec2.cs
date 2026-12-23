@@ -12,6 +12,10 @@ public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
     private double _factoryValue;
     private double _value;
 
+    [Export("mixNumeric")]
+    public static double MixNumeric([AuroraParam(MatchLevel.Exact)] double a,
+        [AuroraParam(MatchLevel.Exact)] int b, sbyte c) => a + b + c;
+
     [Export("DIMENSIONS")]
     public static readonly double Dimensions = 2;
 
@@ -73,7 +77,7 @@ public sealed partial class Vec2 : ScriptObject, INativeTypedDocument
     private static double ReadFiniteNumber(ref TypedDocumentInput input)
     {
         var value = input.Value;
-        if (value.Kind != ValueKind.Number || !double.IsFinite(value.Number))
+        if (value.Kind is not (ValueKind.Number or ValueKind.Int32) || !double.IsFinite(value.Number))
         {
             throw input.Error("Vec2 values require a finite number.");
         }

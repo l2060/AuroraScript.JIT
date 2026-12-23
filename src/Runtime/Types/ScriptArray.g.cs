@@ -21,7 +21,7 @@ namespace AuroraScript.Runtime.Types
         {
             switch (value.Kind)
             {
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     var number = value.Number;
                     if (double.IsFinite(number) && number >= 0d && number <= Array.MaxLength &&
                         number == Math.Truncate(number))
@@ -208,7 +208,7 @@ namespace AuroraScript.Runtime.Types
     {
         public int Compare(ScriptDatum left, ScriptDatum right)
         {
-            if (left.Kind == ValueKind.Number && right.Kind == ValueKind.Number)
+            if (left.IsNumberStorage && right.IsNumberStorage)
             {
                 return left.Number.CompareTo(right.Number);
             }

@@ -168,7 +168,8 @@ public static class BuiltinApiLoader
         var readOnly = ReadReadOnly(element, defaultValue: true);
         var parameters = ReadParameters(element);
         var documentation = ReadDocumentation(element);
-        return new BuiltinApiMember(ownerName, name, kind, returnType, readOnly, parameters, documentation);
+        var value = element.TryGetProperty("value", out var literal) ? literal.GetString() : null;
+        return new BuiltinApiMember(ownerName, name, kind, returnType, readOnly, parameters, documentation, value);
     }
 
     private static bool ReadReadOnly(JsonElement element, bool defaultValue)

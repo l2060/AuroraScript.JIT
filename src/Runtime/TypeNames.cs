@@ -17,7 +17,8 @@ namespace AuroraScript.Runtime
         /// <summary> Standard identifier for strings. </summary>
         public static readonly ScriptDatum String = ScriptDatum.FromString(new StringValue("string"));
         /// <summary> Standard identifier for numbers. </summary>
-        public static readonly ScriptDatum Number = ScriptDatum.FromString(new StringValue("number"));
+        public static readonly ScriptDatum Number = ScriptDatum.FromString(new StringValue("float64"));
+        public static readonly ScriptDatum Int32 = ScriptDatum.FromString("int32");
         /// <summary> Standard identifier for signed 64-bit integers. </summary>
         public static readonly ScriptDatum Int64 = ScriptDatum.FromString(new StringValue("int64"));
         /// <summary> Standard identifier for unsigned 64-bit integers. </summary>

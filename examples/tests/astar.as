@@ -19,7 +19,7 @@ export type AStar {
 	int32 width;
 	int32 height;
 	int32 size;
-	Number minCost;
+	float64 minCost;
 	Boolean uniformCost;
 	int32 searchId;
 	int32 expanded;
@@ -34,7 +34,7 @@ export type AStar {
 	Float64Array heapTies;
 }
 
-native func astarHeuristic(int32 x, int32 y, int32 goalX, int32 goalY, Boolean allowDiagonal, Number minCost) Number {
+native func astarHeuristic(int32 x, int32 y, int32 goalX, int32 goalY, Boolean allowDiagonal, float64 minCost) float64 {
 	const dx = Math.abs(x - goalX);
 	const dy = Math.abs(y - goalY);
 
@@ -50,7 +50,7 @@ native func astarHeuristic(int32 x, int32 y, int32 goalX, int32 goalY, Boolean a
 }
 
 // Order the open set by total cost, then remaining distance, then cell index.
-native func astarHeapPush(Int32Array heapNodes, Float64Array heapScores, Float64Array heapTies, int32 slot, int32 node, Number score, Number tie) void {
+native func astarHeapPush(Int32Array heapNodes, Float64Array heapScores, Float64Array heapTies, int32 slot, int32 node, float64 score, float64 tie) void {
 	while (slot > 0) {
 		const previous = slot - 1;
 		const parent = (previous - previous % 2) / 2;

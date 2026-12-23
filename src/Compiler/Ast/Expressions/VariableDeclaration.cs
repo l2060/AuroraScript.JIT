@@ -106,7 +106,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
                     {
                         token = new BooleanToken(value.Boolean);
                     }
-                    else if (value.Kind == ValueKind.Number)
+                    else if (value.IsNumberStorage)
                     {
                         token = new NumberToken(value.Number);
                     }

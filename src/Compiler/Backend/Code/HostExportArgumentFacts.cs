@@ -1,6 +1,7 @@
 using AuroraScript.Hosting;
 using AuroraScript.Compiler.Ast.Expressions;
 using System.Collections.Generic;
+using System.Reflection;
 using AuroraScript.Runtime.Types;
 using System;
 
@@ -124,7 +125,8 @@ namespace AuroraScript.Compiler.Backend.Code
                             candidate.ParameterKinds[i],
                             candidate.GetScriptParameterType(i),
                             argumentType,
-                            getClrType?.Invoke(arguments[i])))
+                            getClrType?.Invoke(arguments[i])) ||
+                        descriptor.NextOverload == null && CanCheckNumericArgument(candidate, i))
                     {
                         cost += ConversionCost(candidate.ParameterKinds[i], argumentType);
                         continue;
@@ -141,6 +143,21 @@ namespace AuroraScript.Compiler.Backend.Code
             }
             selected = ambiguous ? null : match ?? fallback;
             return selected != null;
+        }
+
+        // A single generated adapter has no overload decision or custom conversion to preserve.
+        // Its exact checks can run on the original arguments after all expressions are evaluated.
+        private static bool CanCheckNumericArgument(HostExportDescriptor target, int index)
+        {
+            if (!target.UsesGeneratedAdapter) return false;
+            return target.ParameterKinds[index] switch
+            {
+                AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
+                AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 => true,
+                AuroraExportValueKind.Number or AuroraExportValueKind.Int32 =>
+                    target.GetScriptParameter(index).GetCustomAttribute<AuroraParamAttribute>()?.Coercion == MatchLevel.Exact,
+                _ => false
+            };
         }
 
         /// <param name="parameterKind">Declared host representation of the parameter.</param>

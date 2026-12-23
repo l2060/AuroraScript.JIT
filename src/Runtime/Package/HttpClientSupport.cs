@@ -535,7 +535,7 @@ namespace AuroraScript.Runtime.Package
                 return null;
             }
 
-            if (timeout.Kind != ValueKind.Number ||
+            if (!timeout.IsNumberStorage ||
                 !double.IsFinite(timeout.Number) ||
                 timeout.Number != Math.Truncate(timeout.Number) ||
                 timeout.Number <= 0 ||

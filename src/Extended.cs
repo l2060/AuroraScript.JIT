@@ -101,7 +101,7 @@ namespace AuroraScript
                 ref readonly var d = ref source[index];
                 switch (d.Kind)
                 {
-                    case ValueKind.Number:
+                    case ValueKind.Number or ValueKind.Int32:
                         value = d.Number;
                         return true;
 
@@ -145,7 +145,7 @@ namespace AuroraScript
                 ref readonly var d = ref source[index];
                 switch (d.Kind)
                 {
-                    case ValueKind.Number:
+                    case ValueKind.Number or ValueKind.Int32:
                         value = (long)d.Number;
                         return true;
 
@@ -190,7 +190,7 @@ namespace AuroraScript
                 ref readonly var d = ref source[index];
                 switch (d.Kind)
                 {
-                    case ValueKind.Number:
+                    case ValueKind.Number or ValueKind.Int32:
                         value = (int)d.Number;
                         return true;
 
@@ -233,7 +233,7 @@ namespace AuroraScript
             if ((uint)index < (uint)source.Length)
             {
                 ref readonly var d = ref source[index];
-                if (d.Kind == ValueKind.Number)
+                if (d.IsNumberStorage)
                 {
                     value = d.Number;
                     return true;
@@ -295,7 +295,7 @@ namespace AuroraScript
                     value = "null";
                     return true;
 
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     value = d.Number.ToString(CultureInfo.InvariantCulture);
                     return true;
 
@@ -457,7 +457,7 @@ namespace AuroraScript
                         value = d.Boolean;
                         return true;
 
-                    case ValueKind.Number:
+                    case ValueKind.Number or ValueKind.Int32:
                         value = d.Number != 0;
                         return true;
 

@@ -16,7 +16,7 @@ namespace AuroraScript.Compiler.Backend.Code
     internal static class TypedRuntimeMetadata
     {
         public static readonly MethodInfo DatumFromNumber = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromNumber), typeof(double));
-        public static readonly MethodInfo DatumFromInt32 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromNumber), typeof(int));
+        public static readonly MethodInfo DatumFromInt32 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromInt32), typeof(int));
         public static readonly MethodInfo DatumFromUInt32 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromNumber), typeof(uint));
         public static readonly MethodInfo DatumFromNumberInt64 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromNumber), typeof(long));
         public static readonly MethodInfo DatumFromInt64 = Method(typeof(ScriptDatum), nameof(ScriptDatum.FromInt64), typeof(long));
@@ -351,13 +351,13 @@ namespace AuroraScript.Compiler.Backend.Code
 
         public static readonly MethodInfo GetStringValue = TypeCheck(nameof(TypeCheckOps.GetStringValue));
 
-        private static readonly MethodInfo CheckNumberValue = TypeCheck(nameof(TypeCheckOps.CheckNumberValue));
+        private static readonly MethodInfo CheckFloat64Value = TypeCheck(nameof(TypeCheckOps.CheckFloat64Value));
         private static readonly MethodInfo CheckBooleanValue = TypeCheck(nameof(TypeCheckOps.CheckBooleanValue));
         private static readonly MethodInfo CheckStringValue = TypeCheck(nameof(TypeCheckOps.CheckStringValue));
 
         public static MethodInfo GetScalarCheck(FlowValueType type) => type switch
         {
-            FlowValueType.Number => CheckNumberValue,
+            FlowValueType.Number => CheckFloat64Value,
             FlowValueType.Boolean => CheckBooleanValue,
             FlowValueType.String => CheckStringValue,
             FlowValueType.Int32 => CheckInt32Value,
@@ -374,6 +374,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 CheckedType.Null => CheckNull,
                 CheckedType.Boolean => CheckBoolean,
                 CheckedType.Number => CheckNumber,
+                CheckedType.Float64 => TypeCheck(nameof(TypeCheckOps.CheckFloat64)),
                 CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 => NarrowIntegerInfo.For(type).Check,
                 CheckedType.Int32 => CheckInt32,
                 CheckedType.UInt32 => CheckUInt32,

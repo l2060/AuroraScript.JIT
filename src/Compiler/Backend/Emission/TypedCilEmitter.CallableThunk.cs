@@ -38,6 +38,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return StackValueKind.Void;
             }
 
+            // Number and a dynamic result both use ScriptDatum. Keep the contract outside
+            // the shared thunk, including when a different module supplied the delegate.
+            if (plan.ReturnType.Type == FlowValueType.Numeric)
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckNumber);
             return GetCallableReturnKind(plan.ReturnType);
         }
 
@@ -49,7 +53,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             return !FlowValueTypeFacts.IsPackedArray(type.Type) &&
                 (type.NativeObject != null || type.Type is FlowValueType.Int32 or FlowValueType.UInt32 or
                     FlowValueType.Int64 or FlowValueType.UInt64 or
-                    FlowValueType.Number or FlowValueType.Boolean or
+                    FlowValueType.Number or FlowValueType.Numeric or FlowValueType.Boolean or
                     FlowValueType.String or FlowValueType.Object or
                     FlowValueType.Dynamic);
         }
@@ -57,8 +61,8 @@ namespace AuroraScript.Compiler.Backend.Emission
         private MethodInfo GetCallableThunk(CallablePlan plan)
         {
             // Thunks only accept lossless scalar, dynamic and native slots.
-            // Their exact CLR delegate type identifies every conversion, including
-            // the return check. Views still belong to the source declaration.
+            // The delegate type identifies the CLR conversions. ScriptDatum
+            // result checks belong to the caller.
             var thunks = _session.CallableThunks;
             if (thunks.TryGetValue(plan.DelegateType, out var existing)) return existing;
 
@@ -149,7 +153,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             il.Emit(
                 OpCodes.Call,
                 TypedRuntimeMetadata.Invoke[plan.ParameterTypes.Length]);
-            EmitCallableResult(il, plan.Callable, plan.ReturnType, materializeVoid: false);
+            if (plan.ReturnType.Type != FlowValueType.Numeric)
+                EmitCallableResult(il, plan.Callable, plan.ReturnType, materializeVoid: false);
 
             il.MarkLabel(done);
             il.Emit(OpCodes.Ret);

@@ -22,7 +22,7 @@ public sealed class BooleanSpecializationTests
             return negate(first) && second;
         }
 
-        native func boolGate(Boolean flag, Number left, Number right) Boolean {
+        native func boolGate(Boolean flag, float64 left, float64 right) Boolean {
             if (flag) return left < right;
             return left > right;
         }

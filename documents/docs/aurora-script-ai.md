@@ -41,7 +41,7 @@ Version target: AuroraScript.JIT 5.0.0
 
 - Empty statement: `;`
 - Block: `{ statement* }`
-- Function body: `func name(args) { ... }`
+- Define a named function with `func name(args) { ... }` or `func add(Number a, Number b) => a + b;`. An optional return type goes before `=>`.
 - Callable type: `type Name();` (weak) or `type Name(Type arg) ReturnType;` (strong). A parameter list distinguishes it from a structural `type Name { ... }`; only `func` defines a body.
 - Execution context: `context name;` or `context name as NativeType;` at module scope. Each name aliases `ScriptContext.UserState`. Typed names require a host `[NativeType]` selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Do not generate `$state`.
 - External declaration in an `@global()` file: `declare func name(args);`, `declare var name;`, `declare const name;`, `declare type Name { ... }`
@@ -174,13 +174,16 @@ a = { b: 1234 };
 
 Literals:
 
-- number: `1`, `1.5`, `10000D` (force `Number`), `1L` (force `int64`), `1UL` (force `uint64`), `0xD76AA478u` (force `UInt32`), `100000` (inferred `Int32` when it fits), hexadecimal `0xFFFF` (integer by default)
+- number: `1`, `1.5`, `10000D` (force `float64`), `1L` (force `int64`), `1UL` (force `uint64`), `0xD76AA478u` (force `UInt32`), `100000` (inferred `Int32` when it fits), hexadecimal `0xFFFF` (integer by default)
 - `int8`, `uint8`, `int16`, `uint16`, `int32` and `uint32` are exact Number constraints. Declarations enforce them;
   `as` asserts only the current value and does not pin a weak local's type.
-  Number arithmetic never changes because of inferred integer storage. Proven
-  integers default to int32; exact results outside int32 use wider internal
-  integer storage, preserving `2147483647 + 1 == 2147483648` and `typeof "number"`.
-  Overflow widens, `% 0` produces NaN, and negative zero is preserved.
+  Narrow integers use the `int32` runtime tag. A `uint32` uses the `float64` tag.
+  `2147483647 + 1` widens to 2147483648.
+- `Number` accepts `int32`, `float64`, `int64` and `uint64` without rounding.
+  `typeof` reports the concrete tag. Use `Number.isNumeric(value)` or `value is Number`
+  to test membership and `(float64)value` to allow rounding explicitly.
+  Read `MIN_VALUE` and `MAX_VALUE` on the concrete type, such as `int8`,
+  `int64` or `float64`. Only `float64` has `MIN_SAFE_INTEGER` and `MAX_SAFE_INTEGER`.
 - `(int32)value` truncates numeric values toward zero and rejects non-finite
   or out-of-range results. Strings and booleans are not numeric casts.
 - Use `(a + b) | 0` or `(a + b) >>> 0` for explicit 32-bit wrapping.
@@ -191,8 +194,8 @@ Literals:
   null, value types do not. Callable annotations are contracts, not just hints.
 - exact 64-bit integers: lowercase `int64` / `uint64` are runtime types
   (`typeof 1L` is `"int64"`, `typeof 1UL` is `"uint64"`). Same-kind arithmetic
-  wraps like CLR `long`/`ulong`, including integer `/`. Mixing with `Number`
-  or the other signedness produces `Number`. Persist with `tdoc Int64` /
+  wraps like CLR `long`/`ulong`, including integer `/`. Combining with `int32` in `+`, `-` or `*` keeps the
+  64-bit type. Combining with `float64` or the other signedness produces `float64`. Persist with `tdoc Int64` /
   `tdoc UInt64` or `Int64Array` / `UInt64Array`. Out-of-range suffixes fail
   at compile time.
 - string: `'text'`, `"text"`
@@ -242,7 +245,7 @@ Use `value is Number` for a Boolean test. In `if` and `while`, `value is Number 
 
 `typeof` results:
 
-- lowercase for primitives and privileged kinds: `"null"`, `"boolean"`, `"number"`, `"string"`, `"object"`, `"array"`, `"date"`, `"regex"`, `"function"`, `"type"`, `"error"`, `"clr:function"`, `"clr:bonding"`
+- lowercase for primitives and privileged kinds: `"null"`, `"boolean"`, `"int32"`, `"float64"`, `"int64"`, `"uint64"`, `"string"`, `"object"`, `"array"`, `"date"`, `"regex"`, `"function"`, `"type"`, `"error"`, `"clr:function"`, `"clr:bonding"`
 - `"type"` for infrastructure NativeTypes (`Math`, `JSON`, `XML`, `XmlDocument`, `XmlElement`, `TDoc`, `console`, `Conv8`, `HotPatch`) and host types registered with `WithNativeTypes` / `AddNativeType`
 - constructor names for native objects stored as `ValueKind.Object`: `"Int8Array"`, `"UInt8Array"`, `"Int16Array"`, `"UInt16Array"`, `"Int32Array"`, `"UInt32Array"`, `"Int64Array"`, `"UInt64Array"`, `"Float32Array"`, `"Float64Array"`, `"BooleanArray"`, `"StringBuffer"`, `"HashMap"`, `"Path"`
 - Do not assume JavaScript `typeof new Int8Array() === "object"`. Use `typeof bytes == "Int8Array"` or `check Int8Array bytes`.

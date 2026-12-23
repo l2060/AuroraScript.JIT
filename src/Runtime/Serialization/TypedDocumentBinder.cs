@@ -69,14 +69,14 @@ namespace AuroraScript.Runtime.Serialization
                         index);
                     return;
                 case ScriptFloat32Array float32:
-                    if (value.Kind != ValueKind.Number || !double.IsFinite(value.Number))
+                    if (!value.IsNumberStorage || !double.IsFinite(value.Number))
                     {
                         throw Error("Float32Array elements must be finite numbers.", ElementPath(path, index));
                     }
                     float32._items[index] = (float)value.Number;
                     return;
                 case ScriptFloat64Array float64:
-                    if (value.Kind != ValueKind.Number || !double.IsFinite(value.Number))
+                    if (!value.IsNumberStorage || !double.IsFinite(value.Number))
                     {
                         throw Error("Float64Array elements must be finite numbers.", ElementPath(path, index));
                     }
@@ -145,7 +145,7 @@ namespace AuroraScript.Runtime.Serialization
                     Require(value.Kind == ValueKind.String, typeName, "requires a string value.", path);
                     return value;
                 case "Number":
-                    Require(value.Kind == ValueKind.Number && double.IsFinite(value.Number), typeName, "requires a finite number.", path);
+                    Require(value.IsNumeric && (!value.IsDouble || double.IsFinite(value.Number)), typeName, "requires a finite number.", path);
                     return value;
                 case "Int64":
                     if (value.Kind == ValueKind.Int64) return value;
@@ -153,7 +153,7 @@ namespace AuroraScript.Runtime.Serialization
                     {
                         return ScriptDatum.FromInt64((long)value.UInt64);
                     }
-                    if (value.Kind == ValueKind.Number && TypeCheckOps.IsInt64(value.Number))
+                    if (value.IsNumberStorage && TypeCheckOps.IsInt64(value.Number))
                     {
                         return ScriptDatum.FromInt64((long)value.Number);
                     }
@@ -164,7 +164,7 @@ namespace AuroraScript.Runtime.Serialization
                     {
                         return ScriptDatum.FromUInt64((ulong)value.Int64);
                     }
-                    if (value.Kind == ValueKind.Number && TypeCheckOps.IsUInt64(value.Number))
+                    if (value.IsNumberStorage && TypeCheckOps.IsUInt64(value.Number))
                     {
                         return ScriptDatum.FromUInt64((ulong)value.Number);
                     }
@@ -353,7 +353,7 @@ namespace AuroraScript.Runtime.Serialization
                 return ScriptDatum.FromHostReference(arrayTarget);
             }
 
-            if (value.Kind is ValueKind.Null or ValueKind.Boolean or ValueKind.Number or
+            if (value.Kind is ValueKind.Null or ValueKind.Boolean or ValueKind.Number or ValueKind.Int32 or
                 ValueKind.Int64 or ValueKind.UInt64 or ValueKind.String)
             {
                 var scalarTarget = CreateNativeTypedDocument(entry, path);
@@ -459,7 +459,7 @@ namespace AuroraScript.Runtime.Serialization
             {
                 ticks = (long)value.UInt64;
             }
-            else if (value.Kind == ValueKind.Number)
+            else if (value.IsNumberStorage)
             {
                 var number = value.Number;
                 if (!double.IsFinite(number) || Math.Truncate(number) != number ||
@@ -580,7 +580,7 @@ namespace AuroraScript.Runtime.Serialization
                     for (var i = 0; i < length; i++)
                     {
                         var element = sourceItems[i];
-                        if (element.Kind != ValueKind.Number || !double.IsFinite(element.Number))
+                        if (!element.IsNumberStorage || !double.IsFinite(element.Number))
                         {
                             throw Error($"{typeName} elements must be finite numbers.", ElementPath(path, i));
                         }
@@ -592,7 +592,7 @@ namespace AuroraScript.Runtime.Serialization
                     for (var i = 0; i < length; i++)
                     {
                         var element = sourceItems[i];
-                        if (element.Kind != ValueKind.Number || !double.IsFinite(element.Number))
+                        if (!element.IsNumberStorage || !double.IsFinite(element.Number))
                         {
                             throw Error($"{typeName} elements must be finite numbers.", ElementPath(path, i));
                         }
@@ -647,7 +647,7 @@ namespace AuroraScript.Runtime.Serialization
                 result = value.Boolean;
                 return true;
             }
-            if (value.Kind == ValueKind.Number && double.IsFinite(value.Number) &&
+            if (value.IsNumberStorage && double.IsFinite(value.Number) &&
                 (value.Number == 0d || value.Number == 1d))
             {
                 result = value.Number == 1d;
@@ -661,7 +661,7 @@ namespace AuroraScript.Runtime.Serialization
         {
             switch (value.Kind)
             {
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     number = value.Number;
                     return double.IsFinite(number) && Math.Truncate(number) == number;
                 case ValueKind.Int64:
@@ -991,7 +991,7 @@ namespace AuroraScript.Runtime.Serialization
         {
             switch (value.Kind)
             {
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return TryConvertClrNumber(value.Number, type, out converted);
                 case ValueKind.Int64:
                     return TryConvertClrInt64(value.Int64, type, out converted);

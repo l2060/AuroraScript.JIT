@@ -142,7 +142,7 @@ namespace Examples
         public void ReadTypedDocument(ref TypedDocumentInput input)
         {
             var value = input.Value;
-            if (!input.IsValue || value.Kind != ValueKind.Number || !TypeCheckOps.IsUInt32(value.Number))
+            if (!input.IsValue || value.Kind is not (ValueKind.Number or ValueKind.Int32) || !TypeCheckOps.IsUInt32(value.Number))
                 throw input.Error("Color requires a uint32 scalar in 0xRRGGBBAA format.");
             EnsureMutable();
             Unpack((uint)value.Number, out var r, out var g, out var b, out var a);
@@ -219,7 +219,7 @@ namespace Examples
         private static double ReadFiniteNumber(ref TypedDocumentInput input)
         {
             var value = input.Value;
-            if (value.Kind != ValueKind.Number || !double.IsFinite(value.Number))
+            if (value.Kind is not (ValueKind.Number or ValueKind.Int32) || !double.IsFinite(value.Number))
             {
                 throw input.Error("Vec2 values require a finite number.");
             }

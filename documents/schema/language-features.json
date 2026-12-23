@@ -135,9 +135,9 @@
     },
     {
       "id": "function.declaration",
-      "syntax": "func name(parameters) { statements }",
+      "syntax": "func name(parameters) [ReturnType] { statements } | func name(parameters) [ReturnType] => expression;",
       "scope": "module-or-block",
-      "notes": ["func is the only keyword that defines a function body."]
+      "notes": ["func defines a named function. An expression body returns its value, or discards it for void. The trailing semicolon is required."]
     },
     {
       "id": "function.type",
@@ -148,6 +148,16 @@
         "A signature with no typed parameters and no return type is weak and preserves dynamic invocation.",
         "Any parameter or return annotation makes the callable strong. Declared types and arity are enforced on native and dynamic paths. Complete signatures also supply contextual lambda types and guarded native dispatch.",
         "export exposes the callable type to importing modules; declare is used in @global() declaration files; no runtime value is emitted."
+      ]
+    },
+    {
+      "id": "constraint.number",
+      "syntax": "func step(Number x) Number { return x + 1; } | x is Number | Number.isNumeric(x) | x as float64 | (float64)x",
+      "scope": "type-contract",
+      "notes": [
+        "Number preserves int32, float64, int64 and uint64 values. typeof returns the concrete tag. Numeric tests do not parse strings.",
+        "float64 boundaries require a lossless conversion. An explicit (float64) cast allows rounding.",
+        "Use int8.MIN_VALUE through uint64.MAX_VALUE for integer bounds. float64.MAX_SAFE_INTEGER describes the safe range of doubles."
       ]
     },
     {
@@ -172,7 +182,7 @@
         "(int32)value truncates numeric values toward zero and rejects non-finite or out-of-range results. It does not parse strings or convert booleans.",
         "/ remains Number division. An exact integer quotient uses ((a - b) / c) as int32; parentheses are required because as binds tighter than /.",
         "Native/direct parameters and returns use CLR System.Int32; dynamic boundaries perform an exact range and integrality check.",
-        "Values retain Number identity, so typeof remains \"number\"."
+        "The runtime tag reported by typeof is \"int32\"."
       ]
     },
     {
@@ -185,7 +195,7 @@
         "U/u suffixes select UInt32 literal storage.",
         "Native/direct parameters and returns use CLR System.UInt32, while UInt32Array element reads preserve the same scalar flow type.",
         "Arithmetic follows Number semantics. Use (a + b) >>> 0 for explicit unsigned wrapping. >> is signed and >>> is unsigned.",
-        "Values retain Number identity, so typeof remains \"number\"."
+        "The runtime tag reported by typeof is \"float64\"."
       ]
     },
     {
@@ -195,8 +205,8 @@
       "notes": [
         "int64 is a first-class runtime integer: typeof is \"int64\", ScriptDatum.Kind is Int64, and new int64 is invalid.",
         "Suffix L/l forces signed 64-bit literal storage. Out-of-range literals such as 9223372036854775808L are compile errors.",
-        "Same-kind + - * / % << >> ~ ++ -- wrap like CLR long, including integer division and MinValue / -1. Mixing with Number or uint64 produces Number.",
-        ">>> on int64 yields uint64. Object keys keep exact 64-bit identity, including values past Number.MAX_SAFE_INTEGER.",
+        "Same-kind + - * / % << >> ~ ++ -- wrap like CLR long, including integer division and MinValue / -1. With int32, + - * retain int64. Mixing with float64 or uint64 produces float64.",
+        ">>> on int64 yields uint64. Object keys keep exact 64-bit identity, including values past float64.MAX_SAFE_INTEGER.",
         "Checked boundaries accept an exact int64, a non-negative uint64 that fits, or an exact Number in signed 64-bit range; they do not truncate. Native ABI is System.Int64.",
         "TDoc type name Int64 and JSON integers outside the safe-integer range preserve the exact payload. Use Int64Array for packed storage."
       ]
@@ -208,7 +218,7 @@
       "notes": [
         "uint64 is a first-class runtime integer: typeof is \"uint64\", ScriptDatum.Kind is UInt64, and new uint64 is invalid.",
         "Suffixes UL/ul/LU/lu force unsigned 64-bit literal storage. Out-of-range literals such as 18446744073709551616UL are compile errors.",
-        "Same-kind arithmetic and bitwise ops wrap like CLR ulong. >> is logical. Mixing with Number or int64 produces Number.",
+        "Same-kind arithmetic and bitwise ops wrap like CLR ulong. >> is logical. With int32, + - * retain uint64. Mixing with float64 or int64 produces float64.",
         "Checked boundaries accept an exact uint64, a non-negative int64, or an exact Number in unsigned 64-bit range. Native ABI is System.UInt64.",
         "TDoc type name UInt64 and JSON integers above signed 64-bit range preserve the exact payload. Use UInt64Array for packed storage."
       ]

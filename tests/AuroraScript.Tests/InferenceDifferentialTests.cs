@@ -98,7 +98,7 @@ public sealed class InferenceDifferentialTests
         foreach (var depth in new[] { 0, 1, 2, 15, 32 })
         foreach (var (source, value) in Inputs)
         {
-            var accepted = value.Kind == ValueKind.Number && value.Number is >= int.MinValue and <= int.MaxValue &&
+            var accepted = value.IsNumberStorage && value.Number is >= int.MinValue and <= int.MaxValue &&
                 value.Number == Math.Truncate(value.Number) && BitConverter.DoubleToInt64Bits(value.Number) != long.MinValue;
             var result = Snapshot(accepted ? value : ScriptDatum.FromString("rejected"));
             var expected = $"[{result},{result},{Snapshot(2)},{Snapshot(value)}]";
@@ -208,7 +208,7 @@ public sealed class InferenceDifferentialTests
             """, mode);
         using (domain)
         {
-            ScriptAssert.Equal(new object[] { "12", 1, 2, 24, 1, 1.5, 3, 2147483648d, 2, 7, "number", "number" },
+            ScriptAssert.Equal(new object[] { "12", 1, 2, 24, 1, 1.5, 3, 2147483648d, 2L, 7, "float64", "float64" },
                 TestWorkspace.Execute(domain, "run", arguments: [1.5]));
             foreach (var value in new[] { 1.5, -0d, double.NaN, 2147483648d })
                 Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "check", arguments: [value]));
@@ -256,7 +256,7 @@ public sealed class InferenceDifferentialTests
                 double.NaN => "0 / 0",
                 double.PositiveInfinity => "1 / 0",
                 double.NegativeInfinity => "-1 / 0",
-                _ => edges[i].ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+                _ => edges[i].ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "D"
             };
             source.AppendLine($"export func literal{i}(Number y) {{ var x = {literal}; {body} }}");
         }
@@ -294,7 +294,7 @@ public sealed class InferenceDifferentialTests
             for (int k = 0; k < expected.Length; k++)
             {
                 var actual = array.GetElement(k);
-                if (actual.Kind != ValueKind.Number || !(double.IsNaN(expected[k]) && double.IsNaN(actual.Number) ||
+                if (!actual.IsNumberStorage || !(double.IsNaN(expected[k]) && double.IsNaN(actual.Number) ||
                     BitConverter.DoubleToInt64Bits(expected[k]) == BitConverter.DoubleToInt64Bits(actual.Number)))
                     Assert.Fail($"seed={seed} case={index} mode={mode} {name} x={x:R} y={y:R} item={k} " +
                         $"expected={expected[k]:R} actual={Snapshot(actual)}\n{body}");
@@ -598,7 +598,7 @@ public sealed class InferenceDifferentialTests
         {
             ValueKind.Null => "null",
             ValueKind.Boolean => value.Boolean.ToString(),
-            ValueKind.Number => double.IsNaN(value.Number) ? "NaN" : $"number({BitConverter.DoubleToInt64Bits(value.Number):X16})",
+            ValueKind.Number or ValueKind.Int32 => double.IsNaN(value.Number) ? "NaN" : $"number({BitConverter.DoubleToInt64Bits(value.Number):X16})",
             ValueKind.Int64 => $"{value.Int64}L",
             ValueKind.UInt64 => $"{value.UInt64}UL",
             ValueKind.String => $"'{value.String.Value}'",

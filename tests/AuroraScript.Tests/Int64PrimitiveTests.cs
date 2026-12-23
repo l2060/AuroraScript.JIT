@@ -105,9 +105,9 @@ public sealed class Int64PrimitiveTests
         ScriptAssert.Equal(true, values.GetElement(10));
         ScriptAssert.Equal(true, values.GetElement(11));
         ScriptAssert.Equal(true, values.GetElement(12));
-        ScriptAssert.Equal("number", values.GetElement(13));
-        ScriptAssert.Equal((double)long.MaxValue, values.GetElement(14));
-        ScriptAssert.Equal("number", values.GetElement(15));
+        ScriptAssert.Equal("int64", values.GetElement(13));
+        AssertInt64(long.MaxValue, values.GetElement(14));
+        ScriptAssert.Equal("float64", values.GetElement(15));
         ScriptAssert.Equal(2d, values.GetElement(16));
         ScriptAssert.Equal(true, values.GetElement(17));
         ScriptAssert.Equal(false, values.GetElement(18));
@@ -146,8 +146,7 @@ public sealed class Int64PrimitiveTests
             TestWorkspace.Execute(domain, "signed", arguments: ScriptDatum.FromUInt64(ulong.MaxValue)));
         Assert.Throws<AuroraRuntimeException>(() =>
             TestWorkspace.Execute(domain, "unsigned", arguments: ScriptDatum.FromInt64(-1)));
-        Assert.Throws<AuroraRuntimeException>(() =>
-            TestWorkspace.Execute(domain, "number", arguments: ScriptDatum.FromInt64(42)));
+        AssertInt64(42, TestWorkspace.Execute(domain, "number", arguments: ScriptDatum.FromInt64(42)));
     }
 
     [Theory]

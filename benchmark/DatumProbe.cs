@@ -14,7 +14,7 @@ namespace AuroraBenchmark;
 // Run the same workload in separate processes so each can load a different runtime DLL.
 internal static class DatumProbe
 {
-    private const int Count = 32768;
+    internal const int Count = 32768;
 
     public static async Task RunAsync(bool scriptTypes)
     {
@@ -234,7 +234,7 @@ internal static class DatumProbe
                     ? Count - 1 : Count * 5);
     }
 
-    private static void Measure(string name, Func<double> work, double expected, int passes = 1)
+    internal static void Measure(string name, Func<double> work, double expected, int passes = 1)
     {
         if (work() != expected) throw new InvalidOperationException(name);
         var repeats = 0;
@@ -262,6 +262,6 @@ internal static class DatumProbe
         }
         Array.Sort(times);
         Array.Sort(bytes);
-        Console.WriteLine(JsonSerializer.Serialize(new { name, ns = times[3], bytes = bytes[3] }));
+        Console.WriteLine(JsonSerializer.Serialize(new { name, ns = times[3], bytes = bytes[3], expected }));
     }
 }

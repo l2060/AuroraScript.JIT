@@ -46,7 +46,7 @@ public sealed class ExpressionExecutionTests
         { "null", null },
         { "'Aurora' + 'Script'", "AuroraScript" },
         { "typeof null", "null" },
-        { "typeof 1", "number" },
+        { "typeof 1", "int32" },
         { "typeof 'x'", "string" },
         { "typeof true", "boolean" },
         { "typeof []", "array" },

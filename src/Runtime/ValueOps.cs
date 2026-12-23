@@ -73,7 +73,7 @@ namespace AuroraScript.Runtime
             {
                 ValueKind.Null => "null",
                 ValueKind.Boolean => value.Boolean.ToString(),
-                ValueKind.Number => value.Number.ToString(),
+                ValueKind.Number or ValueKind.Int32 => value.Number.ToString(),
                 ValueKind.Int64 => value.Int64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.UInt64 => value.UInt64.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ValueKind.String => value.StringText,
@@ -86,7 +86,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Add(ScriptDatum left, ScriptDatum right)
         {
-            if (left.IsDouble && right.IsDouble)
+            if (left.IsNumberStorage && right.IsNumberStorage)
             {
                 return ScriptDatum.FromNumber(left.Number + right.Number);
             }
@@ -97,6 +97,11 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum AddSlow(ScriptDatum left, ScriptDatum right)
         {
+            if (right.IsDouble && left.IsNumeric)
+                return ScriptDatum.FromNumber(AddToNumberRight(left, right.Number));
+            if (left.IsDouble && right.IsNumeric)
+                return ScriptDatum.FromNumber(AddToNumberLeft(left.Number, right));
+            PromoteInteger(ref left, ref right);
             if (left.Kind == ValueKind.String || right.Kind == ValueKind.String)
             {
                 return ScriptDatum.FromString(string.Concat(ToStringForConcat(left), ToStringForConcat(right)));
@@ -137,9 +142,10 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double AddToNumberLeft(double left, ScriptDatum right)
         {
-            return right.IsDouble
-                ? left + right.Number
-                : ToArithmeticNumber(Add(ScriptDatum.FromNumber(left), right));
+            if (right.IsNumberStorage) return left + right.Number;
+            if (right.Kind == ValueKind.Int64) return left + right.Int64;
+            if (right.Kind == ValueKind.UInt64) return left + right.UInt64;
+            return ToArithmeticNumber(Add(ScriptDatum.FromNumber(left), right));
         }
 
         /// <summary>
@@ -149,9 +155,10 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static double AddToNumberRight(ScriptDatum left, double right)
         {
-            return left.IsDouble
-                ? left.Number + right
-                : ToArithmeticNumber(Add(left, ScriptDatum.FromNumber(right)));
+            if (left.IsNumberStorage) return left.Number + right;
+            if (left.Kind == ValueKind.Int64) return left.Int64 + right;
+            if (left.Kind == ValueKind.UInt64) return left.UInt64 + right;
+            return ToArithmeticNumber(Add(left, ScriptDatum.FromNumber(right)));
         }
 
         /// <summary>Concatenates a dynamic value with a literal suffix.</summary>
@@ -210,10 +217,27 @@ namespace AuroraScript.Runtime
             return (long)Math.Ceiling(value);
         }
 
+        // Int32 has a double payload but retains integer arithmetic next to an exact 64-bit operand.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void PromoteInteger(ref ScriptDatum left, ref ScriptDatum right)
+        {
+            if (left.Kind == ValueKind.Int32)
+            {
+                if (right.Kind == ValueKind.Int64) left = ScriptDatum.FromInt64((int)left.Number);
+                else if (right.Kind == ValueKind.UInt64) left = ScriptDatum.FromUInt64(unchecked((ulong)(int)left.Number));
+            }
+            else if (right.Kind == ValueKind.Int32)
+            {
+                if (left.Kind == ValueKind.Int64) right = ScriptDatum.FromInt64((int)right.Number);
+                else if (left.Kind == ValueKind.UInt64) right = ScriptDatum.FromUInt64(unchecked((ulong)(int)right.Number));
+            }
+        }
+
         /// <summary>Implements dynamic subtraction.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Subtract(ScriptDatum left, ScriptDatum right)
         {
+            PromoteInteger(ref left, ref right);
             if (left.Kind == ValueKind.Int64 && right.Kind == ValueKind.Int64)
             {
                 return ScriptDatum.FromInt64(unchecked(left.Int64 - right.Int64));
@@ -240,6 +264,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Multiply(ScriptDatum left, ScriptDatum right)
         {
+            PromoteInteger(ref left, ref right);
             if (left.Kind == ValueKind.Int64 && right.Kind == ValueKind.Int64)
             {
                 return ScriptDatum.FromInt64(unchecked(left.Int64 * right.Int64));
@@ -398,7 +423,7 @@ namespace AuroraScript.Runtime
                         return true;
                     case ValueKind.Boolean:
                         return left.Boolean == right.Boolean;
-                    case ValueKind.Number:
+                    case ValueKind.Number or ValueKind.Int32:
                         return left.Number == right.Number;
                     case ValueKind.Int64:
                         return left.Int64 == right.Int64;
@@ -546,16 +571,16 @@ namespace AuroraScript.Runtime
                 case (ValueKind.UInt64, ValueKind.Int64):
                     comparison = right.Int64 < 0 ? 1 : left.UInt64.CompareTo((ulong)right.Int64);
                     return true;
-                case (ValueKind.Int64, ValueKind.Number):
+                case (ValueKind.Int64, ValueKind.Number or ValueKind.Int32):
                     comparison = CompareInt64Number(left.Int64, right.Number);
                     return true;
-                case (ValueKind.UInt64, ValueKind.Number):
+                case (ValueKind.UInt64, ValueKind.Number or ValueKind.Int32):
                     comparison = CompareUInt64Number(left.UInt64, right.Number);
                     return true;
-                case (ValueKind.Number, ValueKind.Int64):
+                case (ValueKind.Number or ValueKind.Int32, ValueKind.Int64):
                     comparison = -CompareInt64Number(right.Int64, left.Number);
                     return true;
-                case (ValueKind.Number, ValueKind.UInt64):
+                case (ValueKind.Number or ValueKind.Int32, ValueKind.UInt64):
                     comparison = -CompareUInt64Number(right.UInt64, left.Number);
                     return true;
                 default:
@@ -567,7 +592,7 @@ namespace AuroraScript.Runtime
         /// <summary>Projects a stable comparison operand onto the Number lattice in the required direction.</summary>
         public static double GetComparisonBound(ScriptDatum value, bool roundUp)
         {
-            if (value.IsDouble) return value.Number;
+            if (value.IsNumberStorage) return value.Number;
             if (!TryToNumber(value, out var bound)) return double.NaN;
             // For x < n and x >= n use the least double >= n. For x <= n
             // and x > n use the greatest double <= n. Never round equality.
@@ -789,7 +814,7 @@ namespace AuroraScript.Runtime
         {
             switch (value.Kind)
             {
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     number = value.Number;
                     return true;
                 case ValueKind.Int64:
@@ -838,7 +863,7 @@ namespace AuroraScript.Runtime
             {
                 return ScriptDatum.FromUInt64(~value.UInt64);
             }
-            if (value.IsDouble) return ScriptDatum.FromNumber(~ToInt32Bits(value.Number));
+            if (value.IsNumberStorage) return ScriptDatum.FromNumber(~ToInt32Bits(value.Number));
             return ScriptDatum.TryToInteger(value, out var number)
                 ? ScriptDatum.FromNumber(~(int)number)
                 : ScriptDatum.NaN;

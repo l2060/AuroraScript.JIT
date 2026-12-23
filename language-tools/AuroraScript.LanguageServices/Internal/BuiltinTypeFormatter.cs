@@ -111,6 +111,8 @@ internal static class BuiltinTypeFormatter
             .Append(FormatType(member.ReturnType, TypeUsage.Value))
             .Append(' ')
             .Append(member.Name);
+        if (member.ConstantValue != null)
+            builder.Append(" = ").Append(member.ConstantValue);
         return builder.ToString();
     }
 

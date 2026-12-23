@@ -28,7 +28,7 @@ namespace AuroraScript.Runtime
 
         private static bool TryIndex(ScriptDatum value, out int index)
         {
-            if (value.IsDouble) index = NumberIndex(value.Number);
+            if (value.IsNumberStorage) index = NumberIndex(value.Number);
             else if (value.Kind == ValueKind.UInt64) index = UnsignedIndex(value.UInt64);
             else if (ScriptDatum.TryToInteger(in value, out var integer)) index = SignedIndex(integer);
             else
@@ -114,7 +114,7 @@ namespace AuroraScript.Runtime
         public static ScriptDatum NormalizeFieldIndex(ScriptDatum index)
         {
             if (index.Kind is ValueKind.Int64 or ValueKind.UInt64 ||
-                index.Kind == ValueKind.Number && double.IsFinite(index.Number))
+                index.IsNumberStorage && double.IsFinite(index.Number))
             {
                 return index;
             }

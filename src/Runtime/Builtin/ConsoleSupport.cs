@@ -122,7 +122,7 @@ namespace AuroraScript.Runtime.Builtin
             {
                 if (i != 0) line.AppendLiteral(", ");
                 ref readonly var value = ref args[i];
-                if (value.IsDouble) line.AppendFormatted(value.Number);
+                if (value.IsNumberStorage) line.AppendFormatted(value.Number);
                 else if (value.Reference is ISpanFormattable formatted) line.AppendFormatted(formatted);
                 else line.AppendLiteral(DatumToString(ctx, value));
             }

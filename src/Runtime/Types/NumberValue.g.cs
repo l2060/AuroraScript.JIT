@@ -68,7 +68,7 @@ namespace AuroraScript.Runtime.Types
                 return;
             }
 
-            if (args.Length == 1 && args[0].Kind == ValueKind.Number)
+            if (args.Length == 1 && args[0].IsNumberStorage)
             {
                 ScriptDatum.WriteAsString(ref result, FormatString(thisNumber._value, (int)args[0].Number));
                 return;

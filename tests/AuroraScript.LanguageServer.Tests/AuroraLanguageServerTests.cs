@@ -372,6 +372,23 @@ public sealed class AuroraLanguageServerTests
     }
 
     [Fact]
+    public async Task NumericConstantHoverIncludesValueAndLocalizedMeaning()
+    {
+        var server = CreateServer();
+        await Request(server, 21, "initialize", new JsonObject { ["locale"] = "zh-CN" });
+        const string source = "@module(TEST); export func run() => float64.MIN_VALUE;";
+        await DidOpen(server, source);
+        var result = await Request(server, 22, "textDocument/hover", new JsonObject
+        {
+            ["textDocument"] = TextDocument(),
+            ["position"] = Position(source, "MIN_VALUE")
+        });
+        var value = result.Response!.Result!["contents"]!["value"]!.GetValue<string>();
+        Assert.Contains("float64 MIN_VALUE = -1.7976931348623157E+308", value);
+        Assert.Contains("最小有限", value);
+    }
+
+    [Fact]
     public async Task InitializeLocaleControlsBuiltinHoverLanguage()
     {
         var server = CreateServer();

@@ -499,7 +499,7 @@ namespace AuroraScript.Runtime.Types
                 ScriptDatum.WriteAsNumber(ref result, double.NaN);
                 return;
             }
-            ScriptDatum.WriteAsNumber(ref result, str.Value[(int)index]);
+            ScriptDatum.WriteAsNumber(ref result, (double)str.Value[(int)index]);
         }
 
         private static string InvokeReplaceCallback(ScriptContext ctx, ClosureFunction callback, string originalValue, Match match, Span<ScriptDatum> parameters)
@@ -555,7 +555,7 @@ namespace AuroraScript.Runtime.Types
             {
                 case ValueKind.String:
                     return datum.StringText;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return datum.Number.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 case ValueKind.Int64:
                     return datum.Int64.ToString(System.Globalization.CultureInfo.InvariantCulture);

@@ -577,6 +577,15 @@ namespace AuroraScript.Compiler.Analyzer
             if (token is ValueToken vt)
             {
                 if (vt.Type == Tokens.ValueType.StringTemplate) return ParseStringTemplate((StringTemplateToken)vt);
+                if (vt is NumberToken { Suffix: NumericLiteralSuffix.None, HasFractionOrExponent: false } integer)
+                {
+                    if (!integer.HasIntegerValue)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, vt,
+                            "Integer literal is out of range. Use D for floating-point values.");
+                    if (integer.IntegerValue > TypeCheckOps.MaxSafeInteger)
+                        vt = new NumberToken(integer.IntegerValue, integer.IntegerValue <= long.MaxValue
+                            ? NumericLiteralSuffix.Int64 : NumericLiteralSuffix.UInt64) { Range = vt.Range };
+                }
                 if (vt is NumberToken { IsInt64MinMagnitude: true })
                 {
                     throw new AuroraCompilationException(
@@ -773,7 +782,7 @@ namespace AuroraScript.Compiler.Analyzer
         private bool TryParseNumericCast(SourceSpan start, out Expression expression)
         {
             expression = null;
-            if (Lexer.LookAtHead() is not IdentifierToken { Value: "int32" } type)
+            if (Lexer.LookAtHead() is not IdentifierToken { Value: "int32" or "float64" } type)
                 return false;
             var snapshot = Lexer.CreateSnapshot();
             Lexer.Next();
@@ -794,16 +803,21 @@ namespace AuroraScript.Compiler.Analyzer
             SourceSpan prefixRange,
             out Expression expression)
         {
-            if (this.Lexer.LookAtHead() is not NumberToken
-                {
-                    IsInt64MinMagnitude: true
-                } number)
+            if (Lexer.LookAtHead() is NumberToken { Suffix: NumericLiteralSuffix.None, HasFractionOrExponent: false,
+                    HasIntegerValue: true, IntegerValue: > 0x8000000000000000UL } overflow)
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, overflow,
+                    "Negative integer literal is outside the int64 range.");
+            if (Lexer.LookAtHead() is not NumberToken number ||
+                !number.IsInt64MinMagnitude && number is not
+                    { Suffix: NumericLiteralSuffix.None, HasIntegerValue: true, IntegerValue: 0x8000000000000000UL })
             {
                 expression = null;
                 return false;
             }
 
             this.Lexer.Next();
+            if (number.Suffix == NumericLiteralSuffix.None)
+                number = new NumberToken(number.IntegerValue, NumericLiteralSuffix.Int64) { Range = number.Range };
             var literal = SetRange(
                 new LiteralExpression(number),
                 number.Range,
@@ -1579,25 +1593,24 @@ namespace AuroraScript.Compiler.Analyzer
             // ParseFunctionArguments consumes the )
             TypeReference returnType = null;
 
-            if (flags == FunctionFlags.Lambda)
-            {
-                this.Lexer.Expect(Symbols.PT_LAMBDA);
-            }
-            else if (IsTypeReferenceFollowedBy(Symbols.PT_LEFTBRACE))
+            if (IsTypeReferenceFollowedBy(Symbols.PT_LEFTBRACE) || IsTypeReferenceFollowedBy(Symbols.PT_LAMBDA))
             {
                 returnType = ParseTypeReference(allowVoid: true);
             }
 
             using (scopeStack.Scope(ScopeType.FUNCTION))
             {
-                var body = this.ParseBlock();
-                if (!(body is BlockStatement))
+                Statement body;
+                if (Lexer.TestSymbol(Symbols.PT_LAMBDA))
                 {
-                    var newBody = new BlockStatement();
-                    newBody.AddStatement(body);
-                    body = newBody;
+                    var arrow = Lexer.NextRangeOfKind(Symbols.PT_LAMBDA);
+                    body = ParseExpressionBody(returnType?.DisplayName == "void");
+                    SetRange(body, arrow, Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON));
                 }
-                ((BlockStatement)body).IsFunction = true;
+                else
+                {
+                    body = ParseBlock(isFunction: true);
+                }
                 var declaration = new FunctionDeclaration(
                     access,
                     functionName,
@@ -3161,34 +3174,33 @@ namespace AuroraScript.Compiler.Analyzer
             var nameStr = "lambda_" + position.StartLine + "_" + position.StartColumn;
             var nameToken = new IdentifierToken() { Value = nameStr, LineNumber = position.StartLine };
 
-            // Parse Body
-            // Lambda body can be Block or Expression.
-            // `=> { ... }` or `=> expr`
-
-            Statement bodyStmt = null;
-            if (this.Lexer.TestSymbol(Symbols.PT_LEFTBRACE))
+            Statement bodyStmt;
+            using (scopeStack.Scope(ScopeType.FUNCTION))
             {
-                using (scopeStack.Scope(ScopeType.FUNCTION)) bodyStmt = ParseBlock(true); // true = isFunction
-            }
-            else
-            {
-                // Expression body -> ReturnStatement
-                using (scopeStack.Scope(ScopeType.FUNCTION))
-                {
-                    var expr = ParseExpression(0);
-                    if (expr == null)
-                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
-                            Lexer.PeekRange(), "Expected a lambda body.");
-                    var block = new BlockStatement { IsFunction = true, Range = expr.Range };
-                    block.AddStatement(new ReturnStatement(expr) { Range = expr.Range });
-                    bodyStmt = block;
-                }
+                bodyStmt = Lexer.TestSymbol(Symbols.PT_LEFTBRACE)
+                    ? ParseBlock(isFunction: true)
+                    : ParseExpressionBody(discardResult: false);
             }
 
             var funcDecl = new FunctionDeclaration(MemberAccess.Internal, nameToken, args, bodyStmt, FunctionFlags.Lambda);
             SetRange(funcDecl, left.Range, bodyStmt.Range);
             var lambda = new LambdaExpression(funcDecl);
             return SetRange(lambda, left.Range, bodyStmt.Range);
+        }
+
+        private BlockStatement ParseExpressionBody(bool discardResult)
+        {
+            var expression = ParseExpression(0);
+            if (expression == null)
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                    Lexer.PeekRange(), "Expected a function body expression.");
+
+            var block = new BlockStatement { IsFunction = true, Range = expression.Range };
+            Statement statement = discardResult ? new ExpressionStatement(expression) : new ReturnStatement(expression);
+            statement.Range = expression.Range;
+            statement.IsIndependent = true;
+            block.AddStatement(statement);
+            return block;
         }
 
         private AuroraCompilationException InvalidLambdaParameter(Expression expression) =>

@@ -96,7 +96,7 @@ public sealed class CompilationModeTests
         await workspace.CompileModuleAsync(
             """
             @module(TEST);
-            native func sum(Number value, Number total) Number {
+            native func sum(float64 value, float64 total) float64 {
                 if (value <= 0) return total;
                 return sum(value - 1, total + value);
             }

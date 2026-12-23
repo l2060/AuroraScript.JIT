@@ -30,7 +30,7 @@ public sealed class NumberConstructionTests
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(
-            new[] { "isInfinity", "isInteger", "isNaN", "parseFloat", "parseInt", "valueOf" },
+            new[] { "isInfinity", "isInteger", "isNaN", "isNumeric", "parseFloat", "parseInt", "valueOf" },
             members);
 
         var constants = assembly.GetCustomAttributes<AuroraGeneratedConstantAttribute>()
@@ -39,11 +39,7 @@ public sealed class NumberConstructionTests
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(
-            new[]
-            {
-                "MAX_SAFE_INTEGER", "MAX_VALUE", "MIN_SAFE_INTEGER", "MIN_VALUE",
-                "NEGATIVE_INFINITY", "NaN", "POSITIVE_INFINITY"
-            },
+            new[] { "NEGATIVE_INFINITY", "NaN", "POSITIVE_INFINITY" },
             constants);
 
         Assert.Equal("Number", NumberValue.Type.Name);
@@ -63,12 +59,12 @@ public sealed class NumberConstructionTests
         var (engine, domain) = await workspace.CompileModuleAsync(
             """
             @module(TEST);
-            export native func create(Number value) Number { return Number(value); }
-            export native func construct(Number value) Number { return new Number(value); }
-            export native func valueOf(Number value) Number { return Number.valueOf(value); }
-            export native func parseFloat(String value) Number { return Number.parseFloat(value); }
-            export native func parseInt(String value) Number { return Number.parseInt(value); }
-            export native func integer(Number value) Boolean { return Number.isInteger(value); }
+            export native func create(float64 value) float64 { return Number(value); }
+            export native func construct(float64 value) float64 { return new Number(value); }
+            export native func valueOf(float64 value) float64 { return Number.valueOf(value); }
+            export native func parseFloat(String value) float64 { return Number.parseFloat(value); }
+            export native func parseInt(String value) float64 { return Number.parseInt(value); }
+            export native func integer(float64 value) Boolean { return Number.isInteger(value); }
             export func weak(value) { return [Number(value), new Number(value), Number.valueOf(value)]; }
             export func alias(type, value) { return [type(value), new type(value), type.valueOf(value)]; }
             export func invalid(value) {
@@ -84,8 +80,8 @@ public sealed class NumberConstructionTests
                 return [first != first, second != second, third != third];
             }
             export func constants() {
-                return [Number.MAX_VALUE, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER,
-                    Number.MIN_SAFE_INTEGER, Number.NaN != Number.NaN,
+                return [float64.MAX_VALUE, float64.MIN_VALUE, float64.MAX_SAFE_INTEGER,
+                    float64.MIN_SAFE_INTEGER, Number.NaN != Number.NaN,
                     Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
             }
             """,

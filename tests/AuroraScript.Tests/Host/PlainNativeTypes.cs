@@ -31,7 +31,7 @@ public sealed partial class PlainVec2 : Entity, INativeTypedDocument
 
     public void ReadTypedDocument(ref TypedDocumentInput input)
     {
-        if (!input.IsElement || input.ElementIndex > 1 || input.Value.Kind != ValueKind.Number)
+        if (!input.IsElement || input.ElementIndex > 1 || input.Value.Kind is not (ValueKind.Number or ValueKind.Int32))
             throw input.Error("Expected two numbers.");
         if (input.ElementIndex == 0) X = input.Value.Number;
         else Y = input.Value.Number;
@@ -132,7 +132,7 @@ public sealed partial class PlainCode : INativeTypedDocument
     public void WriteTypedDocument(ref TypedDocumentOutput output) => output.WriteValue(Code);
     public void ReadTypedDocument(ref TypedDocumentInput input)
     {
-        if (!input.IsValue || input.Value.Kind != ValueKind.Number)
+        if (!input.IsValue || input.Value.Kind is not (ValueKind.Number or ValueKind.Int32))
             throw input.Error("Expected a numeric code.");
         Code = input.Value.Number;
     }

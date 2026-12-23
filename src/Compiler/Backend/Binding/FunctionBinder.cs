@@ -326,7 +326,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                         value.Kind is not (
                             ValueKind.Null or
                             ValueKind.Boolean or
-                            ValueKind.Number or
+                            ValueKind.Number or ValueKind.Int32 or
                             ValueKind.Int64 or
                             ValueKind.UInt64 or
                             ValueKind.String))
@@ -357,18 +357,19 @@ namespace AuroraScript.Compiler.Backend.Binding
             {
                 if (declared == null) return true;
                 if (NarrowIntegerInfo.For(declared.Name) is { } narrow)
-                    return value.Kind == ValueKind.Number && narrow.Accepts(value.Number);
+                    return TypeCheckOps.TryGetInt32(value, out var integer) && narrow.Accepts(integer);
                 var type = TypeReferenceFacts.GetFlowType(_modulePlan.Declaration, declared, _session.HostExports);
                 if (value.Kind == ValueKind.Null)
                     return type == FlowValueType.Null || (type & FlowValueTypeFacts.References) != 0;
                 return type switch
                 {
-                    FlowValueType.Int32 => value.Kind == ValueKind.Number && TypeCheckOps.IsInt32(value.Number),
-                    FlowValueType.UInt32 => value.Kind == ValueKind.Number && TypeCheckOps.IsUInt32(value.Number),
+                    FlowValueType.Int32 => TypeCheckOps.TryGetInt32(value, out _),
+                    FlowValueType.UInt32 => TypeCheckOps.TryGetUInt32(value, out _),
                     FlowValueType.Int64 => TypeCheckOps.TryGetInt64(value, out _),
                     FlowValueType.UInt64 => TypeCheckOps.TryGetUInt64(value, out _),
                     FlowValueType.Boolean => value.Kind == ValueKind.Boolean,
-                    FlowValueType.Number => value.Kind == ValueKind.Number,
+                    FlowValueType.Numeric => value.IsNumeric,
+                    FlowValueType.Number => TypeCheckOps.TryGetFloat64(value, out _),
                     FlowValueType.String => value.Kind == ValueKind.String,
                     _ => false
                 };
@@ -380,7 +381,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                 {
                     ValueKind.Null => "Null",
                     ValueKind.Boolean => "Boolean",
-                    ValueKind.Number => "Number",
+                    ValueKind.Number or ValueKind.Int32 => "Number",
                     ValueKind.Int64 => "int64",
                     ValueKind.UInt64 => "uint64",
                     ValueKind.String => "String",

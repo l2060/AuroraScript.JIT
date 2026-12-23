@@ -13,8 +13,8 @@ Choose the catalog by the caller. A known path can be queried directly.
 
 | Intent | Script | Result |
 |---|---|---|
-| Ask for a type name | `typeof value` | A string, such as `"number"` |
-| Test a type | `value is Number` | A Boolean. The string `"3"` fails the test |
+| Ask for a type name | `typeof value` | A string, such as `"int32"` or `"float64"` |
+| Test a type | `value is Number` or `Number.isNumeric(value)` | True for all numeric tags, false for the string `"3"` |
 | Use a matched value | `if (value is Number n && n > 0) return n;` | The right operand and branch can read `n` |
 | Reject an input | `if (obj is not Actor actor \|\| actor.hp <= 0) return;` | Subsequent code can access the same actor |
 | Require a contract | `value as Number` | The checked value or a runtime error |
@@ -22,6 +22,27 @@ Choose the catalog by the caller. A known path can be queried directly.
 `is` and `is not` are language operators. Query `aurora_get_runtime_api` for a built-in type such as `Number`, or `aurora_get_native_type` for a project's exported `Actor` members. The example uses a script declaration so it runs without a host registration.
 
 For an invalid binding or an unsafe read, call `aurora_explain_diagnostic` with `code` set to `AS2203`. Compare the [invalid short-circuit expression](../examples/invalid/unassigned-pattern.as) with the [working guard](../examples/valid/type-match.as).
+
+## Numeric limits
+
+Use `Number` for a parameter that accepts any numeric value. Look up limits
+on the concrete type. For example, call `aurora_get_runtime_api` with
+`path` set to `float64.MIN_VALUE`. The signature shows the value and
+`definition.value` stores its display text, preserving all digits of
+64-bit integers.
+
+| Path | Value | Meaning |
+|---|---:|---|
+| `float64.MIN_VALUE` | `-1.7976931348623157E+308` | Most negative finite double |
+| `float64.MAX_VALUE` | `1.7976931348623157E+308` | Largest finite double |
+| `float64.MIN_SAFE_INTEGER` | `-9007199254740991` | Lower safe integer bound for doubles |
+| `float64.MAX_SAFE_INTEGER` | `9007199254740991` | Upper safe integer bound for doubles |
+| `float64.MIN_POSITIVE_VALUE` | `5E-324` | Smallest positive double |
+
+Each integer type exposes its own `MIN_VALUE` and `MAX_VALUE`. For example,
+`uint64.MAX_VALUE` is `18446744073709551615`. A `Number` parameter preserves
+that value as `uint64`. Use `ScriptDatum.IsNumeric` in C# to test membership
+and `ScriptDatum.UInt64` to read a value tagged `ValueKind.UInt64`.
 
 ## Script calls
 

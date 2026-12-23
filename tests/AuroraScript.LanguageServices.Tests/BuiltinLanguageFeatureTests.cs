@@ -473,6 +473,15 @@ public sealed class BuiltinLanguageFeatureTests
     }
 
     [Fact]
+    public void CompletionShowsExactFloatingPointLimits()
+    {
+        const string source = "@module(TEST); export func run() => float64.";
+        var items = CreateService().GetCompletions("test.as", source, new TextPosition(0, source.Length)).Items;
+        Assert.Contains(items, i => i.Label == "MIN_VALUE" && i.Detail.Contains(" = -1.7976931348623157E+308"));
+        Assert.Contains(items, i => i.Label == "MIN_POSITIVE_VALUE" && i.Detail.Contains(" = 5E-324"));
+    }
+
+    [Fact]
     public void CompletionReturnsBuiltinMembers()
     {
         const string source =

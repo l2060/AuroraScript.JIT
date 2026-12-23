@@ -242,12 +242,11 @@ Choose the narrowest type that matches the required semantics:
 
 ## Integer Kernels
 
-Number semantics are independent of inferred storage. The compiler retains native
-integer IL for proven ranges, bounded induction variables and explicit bitwise
-operations. Inferred integers use int32 when their range fits. Exact intermediate
-results beyond int32 use native 64-bit integers: `2147483647 + 1` retains
-`2147483648` and still has `typeof "number"`. Operations needing IEEE rounding
-retain Number precision; inferred storage never introduces wrapping.
+Use `Number` to keep the original numeric tag at a dynamic boundary. Choose
+`float64` for a double-only kernel and `int32` for bounded counters. The
+compiler retains native integer IL for proven ranges, bounded induction
+variables and bitwise operations. `2147483647 + 1` widens to 2147483648.
+Inferred storage alone never introduces wrapping.
 Storage selection also requires integer execution to preserve those semantics
 without simulating floating-point rounding. Unbounded Number counters keep native
 double arithmetic instead of long arithmetic with a saturation branch on every
@@ -295,8 +294,9 @@ remain Number; exact 64-bit literals require `L` or `UL`.
 For exact 64-bit values, suffix literals with `L`/`UL` and declare `int64` /
 `uint64` parameters, returns, and packed `Int64Array`/`UInt64Array` storage.
 Same-kind arithmetic stays on the CLR `long`/`ulong` ABI and wraps, including
-integer division. Mixing with `Number` or the other signedness is a double
-round-trip and loses values past the safe-integer range. `Env.ticks()` is the
+integer division. Adding, subtracting or multiplying by `int32` preserves the
+64-bit kind. Mixing with `float64` or the other 64-bit signedness can lose
+precision beyond the safe-integer range. `Env.ticks()` is the
 zero-allocation monotonic clock for `int64` durations. `int64.toString(16)` /
 `uint64.toString(16)` format all 64 bits as uppercase hex without a Number
 conversion.

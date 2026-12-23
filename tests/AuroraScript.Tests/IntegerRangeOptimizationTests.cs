@@ -150,7 +150,7 @@ public sealed class IntegerRangeOptimizationTests
         ScriptAssert.Equal(-2147483649D, TestWorkspace.Execute(domain, "whileDown", arguments: [ScriptDatum.FromNumber(int.MinValue)]));
         ScriptAssert.Equal(2147483648D, TestWorkspace.Execute(domain, "whileOvershoot", arguments: [ScriptDatum.FromNumber(int.MaxValue)]));
         ScriptAssert.Equal(2147483651D, TestWorkspace.Execute(domain, "wide"));
-        ScriptAssert.Equal(new object[] { 9007199254740992D, -9007199254740992D, "number", "number" },
+        ScriptAssert.Equal(new object[] { 9007199254740992D, -9007199254740992D, "float64", "float64" },
             TestWorkspace.Execute(domain, "precision"));
 #if NET9_0_OR_GREATER
         if (mode == CompilationMode.Persistence)
@@ -190,7 +190,7 @@ public sealed class IntegerRangeOptimizationTests
             export native func unsigned32(uint32 value) uint32 { value++; --value; (value++, --value); return value; }
             export native func signed64(int64 value) int64 { value++; --value; (value++, --value); return value; }
             export native func unsigned64(uint64 value) uint64 { value++; --value; (value++, --value); return value; }
-            export native func number(Number value) Number { value++; --value; (value++, --value); return value; }
+            export native func number(float64 value) float64 { value++; --value; (value++, --value); return value; }
             export func observed() {
                 var value = 3;
                 return [value++, ++value, value--, --value, value];
@@ -456,7 +456,7 @@ public sealed class IntegerRangeOptimizationTests
         ScriptAssert.Equal(2147483649D, TestWorkspace.Execute(domain, "initializerWrite"));
         ScriptAssert.Equal(2147483649D, TestWorkspace.Execute(domain, "nestedBody"));
         ScriptAssert.Equal(2147483648D, TestWorkspace.Execute(domain, "conditionWrite"));
-        ScriptAssert.Equal("number", TestWorkspace.Execute(domain, "identity"));
+        ScriptAssert.Equal("float64", TestWorkspace.Execute(domain, "identity"));
         foreach (var input in new[] { int.MinValue, -65, -1, 0, 1, 65, int.MaxValue })
         {
             ScriptAssert.Equal((double)(((long)input + 4294967296) / 64),

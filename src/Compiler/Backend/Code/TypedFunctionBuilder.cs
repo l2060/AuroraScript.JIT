@@ -528,7 +528,7 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 var root = property.Object is GetPropertyExpression parent ? parent.Object : property.Object;
                 if (root is NameExpression name && Names.TryGetValue(name, out var binding) &&
-                    !binding.IsLocal && binding.ModuleSymbol.IsValid &&
+                    (!binding.IsLocal && !binding.Upvalue.IsValid && binding.ModuleSymbol.IsValid || binding.IsUnshadowedGlobal) &&
                     ModuleConstInliningAnalyzer.TryResolvePropertyConstantInfo(_module, property, out var constant))
                     _function.CompileTimeProperties[property] = constant;
             }
@@ -539,6 +539,14 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (owner is not NameExpression alias || property is not NameExpression member ||
                     !Names.TryGetValue(alias, out var binding) || binding.IsLocal || binding.Upvalue.IsValid)
                     return;
+                if (binding.IsUnshadowedGlobal &&
+                    ModuleConstInliningAnalyzer.TryNumericConstant(binding.Name, member.Identifier.Value, out _) &&
+                    (owner.Parent is SetPropertyExpression || owner.Parent?.Parent is DeleteStatement ||
+                     owner.Parent?.Parent is CompoundExpression compound && compound.Left == owner.Parent ||
+                     owner.Parent?.Parent is AssignmentExpression assignment && assignment.Left == owner.Parent ||
+                     owner.Parent?.Parent is UnaryExpression unary && IsMutation(unary.Operator)))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, member,
+                        $"Constant '{binding.Name}.{member.Identifier.Value}' is read-only.");
                 foreach (var import in _module.Declaration.Imports)
                 {
                     if (!import.Include && import.Name?.Value == binding.Name &&
@@ -818,8 +826,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     _module.Declaration, _function.Declaration?.ReturnType, _hostExports);
                 if (declaredReturnType != FlowValueType.None &&
                     !(_optimisticDirect &&
-                        declaredReturnType == FlowValueType.Number &&
-                        FlowValueTypeFacts.IsNumberCompatible(returnType)))
+                        declaredReturnType == FlowValueType.Numeric &&
+                        FlowValueTypeFacts.IsNumeric(returnType)))
                 {
                     returnType = declaredReturnType;
                 }
@@ -1150,7 +1158,9 @@ namespace AuroraScript.Compiler.Backend.Code
                         {
                             var expected = TypeReferenceFacts.GetFlowType(_module.Declaration, contract, _hostExports);
                             // A Number check preserves the representation of a proven integer.
-                            if (expected != FlowValueType.Number || !FlowValueTypeFacts.IsNumberCompatible(type))
+                            if (!(expected == FlowValueType.Numeric && FlowValueTypeFacts.IsNumeric(type)) &&
+                                !(expected == FlowValueType.Number && type == FlowValueType.Int32 &&
+                                  destination.IsLocal && _locals[destination.Local.Value] == FlowValueType.Int32))
                                 type = expected;
                             assignmentContract = contract;
                         }
@@ -1208,7 +1218,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         else if (TryGetValueFactory(call, out var valueFactory) &&
                             ScriptType.IsPrimitiveConversion(valueFactory.Method.DeclaringType))
                         {
-                            type = GetNativeFlowType(valueFactory.ReturnKind);
+                            type = GetFactoryResult(call, valueFactory);
                         }
                         else if (TryGetDirectReturn(call, out var directReturn, out narrow))
                         {
@@ -1255,7 +1265,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         }
                         else if (TryGetHostExport(call, out var hostExport))
                         {
-                            type = GetNativeFlowType(hostExport.ReturnKind);
+                            type = GetFactoryResult(call, hostExport);
                             if (type == FlowValueType.Int32) narrow = NarrowIntegerInfo.For(hostExport.Method.ReturnType);
                         }
                         else if (TryGetCallableType(
@@ -1401,7 +1411,10 @@ namespace AuroraScript.Compiler.Backend.Code
                     case NewExpression @new:
                         AnalyzeExpression(@new.Expression);
                         type = TryGetValueFactory(@new.Expression, out var newFactory)
-                            ? GetNativeFlowType(newFactory.ReturnKind)
+                            ? GetFactoryResult(@new.Expression, newFactory)
+                            : @new.Expression.Target is NameExpression { Identifier.Value: "Number" } numberName &&
+                              _names.TryGetValue(numberName, out var numberBinding) && numberBinding.IsUnshadowedGlobal
+                            ? FlowValueType.Numeric
                             : GetPackedArrayConstructionType(@new, out var packedType)
                             ? packedType
                             : FlowValueType.Object;
@@ -2029,7 +2042,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     {
                         "array" => FlowValueType.Object,
                         "string" => FlowValueType.String,
-                        "number" => FlowValueType.Number,
+                        "float64" => FlowValueType.Number,
+                        "int32" => FlowValueType.Int32,
                         "boolean" => FlowValueType.Boolean,
                         "int64" => FlowValueType.Int64,
                         "uint64" => FlowValueType.UInt64,
@@ -2222,7 +2236,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 else if (binding.HasConstant)
                 {
                     type = FromDatum(binding.Constant, binding.ConstantNumericHint);
-                    if (binding.Constant.Kind == ValueKind.Number && TypeCheckOps.IsInt32(binding.Constant.Number))
+                    if (binding.Constant.IsNumberStorage && TypeCheckOps.IsInt32(binding.Constant.Number))
                     {
                         known = true;
                         range.Min = range.Max = (int)binding.Constant.Number;
@@ -2301,6 +2315,15 @@ namespace AuroraScript.Compiler.Backend.Code
                     return false;
                 }
                 return FlowValueTypeFacts.TryGetPackedArrayType(binding.Name, out type);
+            }
+
+            private FlowValueType GetFactoryResult(FunctionCallExpression call, HostExportDescriptor descriptor)
+            {
+                if (descriptor.Method.DeclaringType == typeof(NumberValue) &&
+                    descriptor.Method.Name == nameof(NumberValue.CreateCore) && call.Arguments.Count == 1 &&
+                    GetExpressionType(call.Arguments[0]) == FlowValueType.Int32)
+                    return FlowValueType.Int32;
+                return GetNativeFlowType(descriptor.ReturnKind);
             }
 
             private bool TryGetValueFactory(FunctionCallExpression call, out HostExportDescriptor factory)
@@ -2404,7 +2427,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     !_names.TryGetValue(receiver, out var binding)) return;
                 var import = LoadedImportFacts.Resolve(_module, _function, binding);
                 if (!LoadedImportFacts.TryGetStatic(import, name, out var value) ||
-                    value.Kind is not (ValueKind.Null or ValueKind.Boolean or ValueKind.Number or
+                    value.Kind is not (ValueKind.Null or ValueKind.Boolean or ValueKind.Number or ValueKind.Int32 or
                         ValueKind.Int64 or ValueKind.UInt64 or ValueKind.String)) return;
                 _function.CompileTimeProperties[property] = new InlineConstant(value);
                 LoadedImportFacts.Record(import, name, value);
@@ -3154,7 +3177,10 @@ namespace AuroraScript.Compiler.Backend.Code
                 private NativeCoercionKind GetBinaryOperandDemand(Operator op, AstNode operand,
                     Expression left, Expression right)
                 {
-                    if (FlowValueTypeFacts.MayShareExact64(GetExpressionType(left), GetExpressionType(right)))
+                    var leftType = GetExpressionType(left);
+                    var rightType = GetExpressionType(right);
+                    if (FlowValueTypeFacts.MayShareExact64(leftType, rightType) ||
+                        FlowValueTypeFacts.MayPromoteInteger(op, leftType, rightType))
                         return NativeCoercionKind.None;
                     if (FlowValueTypeFacts.IsCoercingArithmetic(op))
                     {
@@ -3229,7 +3255,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 {
                     ValueKind.Null => FlowValueType.Null,
                     ValueKind.Boolean => FlowValueType.Boolean,
-                    ValueKind.Number => numericHint switch
+                    ValueKind.Number or ValueKind.Int32 => numericHint switch
                     {
                         NumericLiteralSuffix.Number => FlowValueType.Number,
                         NumericLiteralSuffix.Int32 => FlowValueType.Int32,

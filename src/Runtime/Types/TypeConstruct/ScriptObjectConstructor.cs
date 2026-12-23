@@ -90,7 +90,7 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                     case ValueKind.Boolean:
                         ScriptDatum.WriteAsBoolean(ref result, var1.Boolean == var2.Boolean);
                         return;
-                    case ValueKind.Number:
+                    case ValueKind.Number or ValueKind.Int32:
                         ScriptDatum.WriteAsBoolean(ref result, var1.Number == var2.Number);
                         return;
                     case ValueKind.Int64:
@@ -142,7 +142,7 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                     return true;
                 case ValueKind.Boolean:
                     return left.Boolean == right.Boolean;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return left.Number == right.Number;
                 case ValueKind.Int64:
                     return left.Int64 == right.Int64;
@@ -242,7 +242,7 @@ namespace AuroraScript.Runtime.Types.TypeConstruct
                     return true;
                 case ValueKind.Boolean:
                     return left.Boolean == right.Boolean;
-                case ValueKind.Number:
+                case ValueKind.Number or ValueKind.Int32:
                     return left.Number == right.Number;
                 case ValueKind.Int64:
                     return left.Int64 == right.Int64;

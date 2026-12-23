@@ -205,14 +205,14 @@ public sealed class TypeBoundaryConsistencyTests
             """, mode);
         using (domain)
         {
-            ScriptAssert.Equal(new object?[] { 2147483648d, int.MaxValue, 2147483650d, 1, "number" },
+            ScriptAssert.Equal(new object?[] { 2147483648d, int.MaxValue, 2147483650d, 1, "float64" },
                 TestWorkspace.Execute(domain, "widened", arguments: [ScriptDatum.FromNumber(int.MaxValue)]));
-            ScriptAssert.Equal(new object?[] { int.MaxValue, 2147483649d, 2147483649d, "number" },
+            ScriptAssert.Equal(new object?[] { int.MaxValue, 2147483649d, 2147483649d, "float64" },
                 TestWorkspace.Execute(domain, "steps"));
             ScriptAssert.Equal(new object?[] { 9007199254740992d, 9007199254740991d, -9007199254740992d, -9007199254740991d, 1 },
                 TestWorkspace.Execute(domain, "precision"));
             var product = (double)int.MaxValue * int.MaxValue;
-            ScriptAssert.Equal(new object?[] { product, product + 1, "number" },
+            ScriptAssert.Equal(new object?[] { product, product + 1, "float64" },
                 TestWorkspace.Execute(domain, "product", arguments: [ScriptDatum.FromNumber(int.MaxValue)]));
             Assert.Throws<AuroraRuntimeException>(() => TestWorkspace.Execute(domain, "invalidWideIndex"));
             ScriptAssert.Equal(new object?[] { 7, -2147483649d, 2 }, TestWorkspace.Execute(domain, "negativeIndex"));

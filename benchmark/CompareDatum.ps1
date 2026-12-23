@@ -5,6 +5,8 @@ param(
     [switch]$ContextPool,
     [switch]$CallFrames,
     [switch]$Dispatch,
+    [switch]$Numeric,
+    [switch]$Binary,
     [ValidateRange(3, 99)][int]$Pairs = 5,
     [ValidateRange(0, 1000)][double]$LimitPercent = 10
 )
@@ -25,7 +27,7 @@ foreach ($side in 'before','after') {
     Copy-Item -LiteralPath $dll -Destination "$dir/AuroraScript.dll"
 }
 
-$probe = if ($Dispatch) { '--dispatch-probe' } elseif ($CallFrames) { '--frame-probe' } elseif ($ContextPool) { '--context-probe' } elseif ($ScriptTypes) { '--type-probe' } else { '--datum-probe' }
+$probe = if ($Binary) { '--binary-probe' } elseif ($Numeric) { '--numeric-probe' } elseif ($Dispatch) { '--dispatch-probe' } elseif ($CallFrames) { '--frame-probe' } elseif ($ContextPool) { '--context-probe' } elseif ($ScriptTypes) { '--type-probe' } else { '--datum-probe' }
 Write-Host "Probe binaries and samples in $root"
 for ($i = 1; $i -le $Pairs; $i++) {
     $order = if ($i % 2) { 'before','after' } else { 'after','before' }
@@ -50,6 +52,7 @@ foreach ($name in ($before.name | Sort-Object -Unique)) {
     $a = @($before | Where-Object name -eq $name)
     $b = @($after | Where-Object name -eq $name)
     if ($a.Count -ne $Pairs -or $b.Count -ne $Pairs) { throw "Missing samples for $name" }
+    if (($Numeric -or $Binary) -and @(@($a.expected) + @($b.expected) | Sort-Object -Unique).Count -ne 1) { throw "Different results for $name" }
     $delta = Get-DatumMedian @(for ($j = 0; $j -lt $Pairs; $j++) { 100 * ($b[$j].ns / $a[$j].ns - 1) })
     $oldBytes = Get-DatumMedian $a.bytes
     $newBytes = Get-DatumMedian $b.bytes

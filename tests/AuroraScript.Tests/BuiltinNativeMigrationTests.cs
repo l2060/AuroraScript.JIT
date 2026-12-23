@@ -93,7 +93,7 @@ public sealed class BuiltinNativeMigrationTests
             @module(TEST);
             export native func text(StringBuffer b, String v) void { b.append(v); b.appendLine(v); }
             export native func integer(StringBuffer b, int32 v) void { b.append(v); b.appendLine(v); }
-            export native func number(StringBuffer b, Number v) void { b.append(v); b.appendLine(v); }
+            export native func number(StringBuffer b, float64 v) void { b.append(v); b.appendLine(v); }
             export native func boolean(StringBuffer b, Boolean v) void { b.append(v); b.appendLine(v); }
             export native func signed(StringBuffer b, int64 v) void { b.append(v); b.appendLine(v); }
             export native func unsigned(StringBuffer b, uint64 v) void { b.append(v); b.appendLine(v); }

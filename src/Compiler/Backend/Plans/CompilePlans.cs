@@ -40,7 +40,7 @@ namespace AuroraScript.Compiler.Backend.Plans
             NumericLiteralSuffix numericHint = NumericLiteralSuffix.None)
         {
             Value = value;
-            NumericHint = value.Kind == ValueKind.Number
+            NumericHint = value.IsNumberStorage
                 ? numericHint
                 : NumericLiteralSuffix.None;
         }

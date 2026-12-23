@@ -63,6 +63,8 @@ namespace AuroraScript.Runtime
         Int16,
         /// <summary>Number constrained to uint16.</summary>
         UInt16,
+        /// <summary>IEEE double, allowing exact conversion of integer inputs.</summary>
+        Float64,
     }
 
     /// <summary>
@@ -71,7 +73,7 @@ namespace AuroraScript.Runtime
     /// </summary>
     public static class TypeCheckOps
     {
-        // Number represents every integer up to 2^53. At the boundary a
+        // float64 represents every integer up to 2^53. At the boundary a
         // unit increment can round back to the same value.
         internal const long UnitStepLimit = 1L << 53;
         internal const long MaxSafeInteger = UnitStepLimit - 1;
@@ -130,6 +132,7 @@ namespace AuroraScript.Runtime
                 CheckedType.Null => CheckNull(value),
                 CheckedType.Boolean => CheckBoolean(value),
                 CheckedType.Number => CheckNumber(value),
+                CheckedType.Float64 => CheckFloat64(value),
                 CheckedType.Int8 => NarrowInteger<sbyte>.Check(value),
                 CheckedType.UInt8 => NarrowInteger<byte>.Check(value),
                 CheckedType.Int16 => NarrowInteger<short>.Check(value),
@@ -173,13 +176,54 @@ namespace AuroraScript.Runtime
         /// <summary>Validates an exact Number value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum CheckNumber(ScriptDatum value) =>
-            value.IsDouble
+            value.IsNumeric
                 ? value
                 : Mismatch(CheckedType.Number, value);
 
         /// <summary>Checks the Number contract and returns its native value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double CheckNumberValue(ScriptDatum value) => CheckNumber(value).Number;
+        public static double CheckNumberValue(ScriptDatum value)
+        {
+            if (value.IsNumberStorage) return value.Number;
+            if (value.Kind == ValueKind.Int64) return value.Int64;
+            if (value.Kind == ValueKind.UInt64) return value.UInt64;
+            Mismatch(CheckedType.Number, value);
+            return 0;
+        }
+
+        /// <summary>Checks a lossless floating-point boundary.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum CheckFloat64(ScriptDatum value) => ScriptDatum.FromNumber(CheckFloat64Value(value));
+
+        /// <summary>Accepts only numeric inputs which round-trip through double.</summary>
+        public static double CheckFloat64Value(ScriptDatum value)
+        {
+            if (TryGetFloat64(value, out var number)) return number;
+            Mismatch(CheckedType.Float64, value);
+            return 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryGetFloat64(ScriptDatum value, out double number)
+        {
+            if (value.IsNumberStorage)
+            {
+                number = value.Number;
+                return true;
+            }
+            if (value.Kind == ValueKind.Int64)
+            {
+                number = value.Int64;
+                return number < 9223372036854775808d && (long)number == value.Int64;
+            }
+            if (value.Kind == ValueKind.UInt64)
+            {
+                number = value.UInt64;
+                return number < 18446744073709551616d && (ulong)number == value.UInt64;
+            }
+            number = 0;
+            return false;
+        }
 
         /// <summary>Checks the Boolean contract and returns its native value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -193,13 +237,27 @@ namespace AuroraScript.Runtime
         /// Validates a Number whose value is an exact signed 32-bit integer.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum CheckInt32(ScriptDatum value)
+        public static ScriptDatum CheckInt32(ScriptDatum value) =>
+            ScriptDatum.FromInt32(CheckInt32Value(value));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryGetInt32(ScriptDatum value, out int result)
         {
-            if (value.IsDouble && IsInt32(value.Number))
+            switch (value.Kind)
             {
-                return value;
+                case ValueKind.Number or ValueKind.Int32 when IsInt32(value.Number):
+                    result = (int)value.Number;
+                    return true;
+                case ValueKind.Int64 when value.Int64 is >= int.MinValue and <= int.MaxValue:
+                    result = (int)value.Int64;
+                    return true;
+                case ValueKind.UInt64 when value.UInt64 <= int.MaxValue:
+                    result = (int)value.UInt64;
+                    return true;
+                default:
+                    result = 0;
+                    return false;
             }
-            return Mismatch(CheckedType.Int32, value);
         }
 
         /// <summary>
@@ -211,15 +269,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int CheckInt32Value(ScriptDatum value)
         {
-            if (value.IsDouble)
-            {
-                var number = value.Number;
-                var truncated = (int)number;
-                if (truncated == number && (truncated != 0 || IsPositiveZero(number)))
-                {
-                    return truncated;
-                }
-            }
+            if (TryGetInt32(value, out var result)) return result;
             Mismatch(CheckedType.Int32, value);
             return 0;
         }
@@ -255,7 +305,7 @@ namespace AuroraScript.Runtime
         {
             return value.Kind switch
             {
-                ValueKind.Number => CastInt32Number(value.Number),
+                ValueKind.Number or ValueKind.Int32 => CastInt32Number(value.Number),
                 ValueKind.Int64 => CastInt32Number(value.Int64),
                 ValueKind.UInt64 => CastInt32Number(value.UInt64),
                 _ => throw new AuroraRuntimeException("An int32 cast requires a numeric value.")
@@ -291,13 +341,27 @@ namespace AuroraScript.Runtime
         /// Validates a Number whose value is an exact unsigned 32-bit integer.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ScriptDatum CheckUInt32(ScriptDatum value)
+        public static ScriptDatum CheckUInt32(ScriptDatum value) =>
+            ScriptDatum.FromNumber(CheckUInt32Value(value));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryGetUInt32(ScriptDatum value, out uint result)
         {
-            if (value.IsDouble && IsUInt32(value.Number))
+            switch (value.Kind)
             {
-                return value;
+                case ValueKind.Number or ValueKind.Int32 when IsUInt32(value.Number):
+                    result = (uint)value.Number;
+                    return true;
+                case ValueKind.Int64 when value.Int64 is >= uint.MinValue and <= uint.MaxValue:
+                    result = (uint)value.Int64;
+                    return true;
+                case ValueKind.UInt64 when value.UInt64 <= uint.MaxValue:
+                    result = (uint)value.UInt64;
+                    return true;
+                default:
+                    result = 0;
+                    return false;
             }
-            return Mismatch(CheckedType.UInt32, value);
         }
 
         /// <summary>
@@ -307,14 +371,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static uint CheckUInt32Value(ScriptDatum value)
         {
-            if (value.IsDouble)
-            {
-                var number = value.Number;
-                if (IsUInt32(number))
-                {
-                    return (uint)number;
-                }
-            }
+            if (TryGetUInt32(value, out var result)) return result;
             Mismatch(CheckedType.UInt32, value);
             return 0;
         }
@@ -378,7 +435,7 @@ namespace AuroraScript.Runtime
                 case ValueKind.UInt64 when value.UInt64 <= long.MaxValue:
                     result = (long)value.UInt64;
                     return true;
-                case ValueKind.Number when IsInt64(value.Number):
+                case ValueKind.Number or ValueKind.Int32 when IsInt64(value.Number):
                     result = (long)value.Number;
                     return true;
                 default:
@@ -436,7 +493,7 @@ namespace AuroraScript.Runtime
                 case ValueKind.Int64 when value.Int64 >= 0:
                     result = (ulong)value.Int64;
                     return true;
-                case ValueKind.Number when IsUInt64(value.Number):
+                case ValueKind.Number or ValueKind.Int32 when IsUInt64(value.Number):
                     result = (ulong)value.Number;
                     return true;
                 default:
@@ -781,7 +838,7 @@ namespace AuroraScript.Runtime
         {
             throw new AuroraRuntimeException(
                 "Type check failed: expected " +
-                (expected is CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 or
+                (expected is CheckedType.Float64 or CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 or
                     CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64
                     ? expected.ToString().ToLowerInvariant() : expected.ToString()) +
                 ", actual " + ScriptDatum.GetTypeName(actual) + ".");

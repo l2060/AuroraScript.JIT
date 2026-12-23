@@ -23,8 +23,14 @@ internal static class ScriptAssert
                 Assert.NotNull(actual.String);
                 Assert.Equal(text, actual.String.Value);
                 return;
+            case long signed when actual.Kind == ValueKind.Int64:
+                Assert.Equal(signed, actual.Int64);
+                return;
+            case ulong unsigned when actual.Kind == ValueKind.UInt64:
+                Assert.Equal(unsigned, actual.UInt64);
+                return;
             case byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal:
-                Assert.Equal(ValueKind.Number, actual.Kind);
+                Assert.True(actual.IsNumberStorage, $"Expected number storage, got {actual.Kind}");
                 Assert.Equal(Convert.ToDouble(expected), actual.Number, precision: 10);
                 return;
             case object?[] expectedArray:

@@ -193,7 +193,7 @@ public sealed class CoreSemanticsRegressionTests
             """);
 
         ScriptAssert.Equal(
-            new object?[] { 4, null, 0, "number", 4 },
+            new object?[] { 4, null, 0, "float64", 4 },
             block.Invoke(Array.Empty<ScriptDatum>()));
     }
 
@@ -234,7 +234,7 @@ public sealed class CoreSemanticsRegressionTests
             """);
 
         ScriptAssert.Equal(
-            new object?[] { 0, 4, 4, 10, "number", null },
+            new object?[] { 0, 4, 4, 10, "float64", null },
             block.Invoke(Array.Empty<ScriptDatum>()));
     }
 
