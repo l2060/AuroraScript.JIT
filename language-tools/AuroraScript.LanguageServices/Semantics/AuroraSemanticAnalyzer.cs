@@ -2,6 +2,9 @@ using AuroraScript.Compiler;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
+using AuroraScript.Compiler.Backend.Code;
+using AuroraScript.LanguageServices.Internal;
+using AuroraScript.LanguageServices.Internal.SymbolIndex;
 using AuroraScript.LanguageServices.Builtins;
 using AuroraScript.LanguageServices.Diagnostics;
 using AuroraScript.LanguageServices.Parsing;
@@ -20,19 +23,29 @@ public sealed class AuroraSemanticAnalyzer
         _builtins = builtins ?? throw new ArgumentNullException(nameof(builtins));
     }
 
-    public AuroraSemanticAnalysis Analyze(AuroraParseResult parseResult)
+    public AuroraSemanticAnalysis Analyze(AuroraParseResult parseResult) => Analyze(parseResult, null);
+
+    internal AuroraSemanticAnalysis Analyze(AuroraParseResult parseResult, AmbientContractCatalog? ambient)
     {
         ArgumentNullException.ThrowIfNull(parseResult);
 
         var diagnostics = new List<LanguageDiagnostic>();
-        if (parseResult.Diagnostics.Count != 0)
+        ExpressionTypeResolver? types = null;
+        foreach (var error in parseResult.Diagnostics)
         {
-            diagnostics.AddRange(parseResult.Diagnostics);
+            if (error.Code == "AS2109" && parseResult.Module is { } module &&
+                AstQuery.Find(module, error.Range.Start)?.Expression is MapKeyValueExpression entry &&
+                entry.Value is TypedDocumentExpression value)
+            {
+                types ??= new ExpressionTypeResolver(module, _builtins, ambient);
+                diagnostics.Add(error.WithTDocFixes(entry.Key.Value, types.InferDocumentContract(value.Value)));
+            }
+            else diagnostics.Add(error);
         }
 
         if (parseResult.Module != null)
         {
-            var walker = new DiagnosticWalker(_builtins, diagnostics);
+            var walker = new DiagnosticWalker(_builtins, diagnostics, ambient);
             walker.Visit(parseResult.Module);
         }
 
@@ -69,11 +82,15 @@ public sealed class AuroraSemanticAnalyzer
         private readonly List<LanguageDiagnostic> _diagnostics;
         private readonly Stack<HashSet<string>> _scopes = new();
         private List<IsExpression>? _patterns;
+        private ModuleDeclaration _module = null!;
+        private readonly AmbientContractCatalog? _ambient;
+        private ExpressionTypeResolver? _documentTypes;
         private readonly HashSet<string> _importAliases = new(StringComparer.Ordinal);
         private readonly Dictionary<string, BuiltinApiModule> _builtinModuleAliases = new(StringComparer.Ordinal);
 
-        public DiagnosticWalker(BuiltinApiCatalog builtins, List<LanguageDiagnostic> diagnostics)
+        public DiagnosticWalker(BuiltinApiCatalog builtins, List<LanguageDiagnostic> diagnostics, AmbientContractCatalog? ambient)
         {
+            _ambient = ambient;
             _builtins = builtins;
             _diagnostics = diagnostics;
         }
@@ -112,6 +129,9 @@ public sealed class AuroraSemanticAnalyzer
                     Visit(expressionStatement.Expression);
                     return;
                 case TypedDocumentExpression typedDocument:
+                    if (typedDocument.Kind == TypedDocumentValueKind.Expression ||
+                        typedDocument is { Type: null, Value: LiteralExpression })
+                        ValidateDocumentAssignment(typedDocument);
                     Visit(typedDocument.Value);
                     return;
                 case IsExpression test:
@@ -244,8 +264,34 @@ public sealed class AuroraSemanticAnalyzer
             }
         }
 
+        private void ValidateDocumentAssignment(TypedDocumentExpression document)
+        {
+            var target = document.Type;
+            if (target == null && document.Parent is MapKeyValueExpression
+                { Parent: MapExpression { Parent: TypedDocumentExpression owner } } entry &&
+                _module.TryResolveType(owner.Type, out var shape) && shape.TryGetField(entry.Key.Value, out var field))
+                target = field.Type;
+            if (target == null) return;
+            var expected = FlowValueTypeFacts.FromCheckedTypeName(target.Name);
+            if (expected == FlowValueType.None) return;
+
+            // Avoid using the initial value of a mutable local as a permanent
+            // type contract. The compiler has the full flow and host information.
+            var actual = FlowValueType.None;
+            if (document.Value is LiteralExpression literal) actual = LiteralTypeFacts.GetType(literal);
+            else if (document.Value is FunctionCallExpression or CheckExpression or TemplateStringExpression &&
+                (_documentTypes ??= new ExpressionTypeResolver(_module, _builtins, _ambient))
+                    .TryResolve(document.Value, out var source, out _, out _))
+                actual = FlowValueTypeFacts.FromCheckedTypeName(source.Name);
+            if (!FlowValueTypeFacts.CanAssign(expected, actual))
+                _diagnostics.Add(new LanguageDiagnostic("AS2108",
+                    $"TDoc type mismatch, expected {target.DisplayName}, actual {actual}.",
+                    TextRange.FromSourceSpan(document.Value.Range), LanguageDiagnosticSeverity.Error));
+        }
+
         private void VisitModule(ModuleDeclaration module)
         {
+            _module = module;
             IndexImports(module);
             PushScope();
             try

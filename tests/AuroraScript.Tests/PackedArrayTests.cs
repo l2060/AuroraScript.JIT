@@ -604,7 +604,7 @@ public sealed class PackedArrayTests
             """
             @module(TEST);
             export func interpolation(value) {
-                var values = tdoc Int32Array $(value);
+                var values = tdoc Int32Array(value);
                 values[0] = values[0] + 2;
                 return values[0];
             }
@@ -645,7 +645,7 @@ public sealed class PackedArrayTests
             func take(value) { return value != null; }
 
             export func interpolation(value) {
-                var values = tdoc Int32Array $(value);
+                var values = tdoc Int32Array(value);
                 values[0] = values[0] + 1;
                 return values[0];
             }

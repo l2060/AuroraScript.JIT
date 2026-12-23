@@ -36,6 +36,14 @@ internal sealed class ExpressionTypeResolver
             new AuroraModuleIndex(_modulePath, string.Empty, module));
     }
 
+    public string? InferDocumentContract(Expression expression)
+    {
+        if (!TryResolve(expression, out var inferred, out _, out _) ||
+            inferred.Name is "dynamic" or "void" or "Null") return null;
+        return FlowValueTypeFacts.IsCheckedTypeName(inferred.Name) || inferred.Token.Range.StartLine > 0
+            ? inferred.DisplayName : null;
+    }
+
     public bool IsLocalReference(NameExpression name)
     {
         return _locals.IsLocalReference(name);
@@ -100,6 +108,8 @@ internal sealed class ExpressionTypeResolver
 
         switch (expression)
         {
+            case GroupExpression group when group.Expressions.Count == 1:
+                return TryResolve(group.Expressions[0], visited, out reference, out declaringModule, out declaringPath);
             case LiteralExpression { Token: StringToken }:
                 reference = CreateTypeReference("String");
                 return true;
@@ -130,6 +140,21 @@ internal sealed class ExpressionTypeResolver
             case TemplateStringExpression:
                 reference = CreateTypeReference("String");
                 return true;
+            case TypedDocumentExpression document:
+                if (document is { TypeName: null or "Object", Kind: TypedDocumentValueKind.Literal, Value: MapExpression map })
+                {
+                    var shape = TypeDeclaration.Anonymous(_module, map, "Object", field =>
+                        TryResolve(field, new HashSet<Expression>(visited), out var type, out _, out _)
+                            ? type : CreateTypeReference("dynamic"));
+                    reference = new TypeReference(shape.Name) { Declaration = shape };
+                    return true;
+                }
+                if (document.Type != null)
+                {
+                    reference = document.Type;
+                    return true;
+                }
+                return TryResolve(document.Value, visited, out reference, out declaringModule, out declaringPath);
             case MapExpression { ConstructedType: { } constructed }:
                 reference = constructed;
                 return true;
@@ -152,6 +177,57 @@ internal sealed class ExpressionTypeResolver
             case GetElementExpression { Index: LiteralExpression { Token: StringToken key } } element:
                 return TryResolveProperty(element.Object, key.Value, visited,
                     out reference, out declaringModule, out declaringPath);
+            case GetElementExpression element when TryResolve(element.Object, visited, out var container, out _, out _):
+                if (FlowValueTypeFacts.TryGetPackedArrayType(container.Name, out var packed))
+                {
+                    reference = CreateTypeReference(FlowValueTypeFacts.GetPackedElementType(packed) switch
+                    {
+                        FlowValueType.Boolean => "Boolean",
+                        FlowValueType.Int64 => "int64",
+                        FlowValueType.UInt64 => "uint64",
+                        _ => "Number"
+                    });
+                    return true;
+                }
+                if (container.Name == "String")
+                {
+                    reference = CreateTypeReference("String");
+                    return true;
+                }
+                if (container.Name == "Array" && element.Object is NameExpression arrayName &&
+                    TypedDocumentLiteralConstants.TryGetNumber(element.Index, out var index) &&
+                    index >= 0 && index == Math.Truncate(index))
+                {
+                    var variable = _locals.TryGetDeclaration(arrayName, out var local)
+                        ? local as VariableDeclaration
+                        : TryFindModuleVariable(arrayName.Identifier.Value, out var global) ? global : null;
+                    var initializer = variable?.Initializer;
+                    if (initializer is TypedDocumentExpression doc) initializer = doc.Value;
+                    if (initializer is ArrayLiteralExpression items && index < items.Elements.Count)
+                    {
+                        for (int i = 0; i <= (int)index; i++)
+                            if (items.Elements[i] is SpreadExpression) return false;
+                        return TryResolve(items.Elements[(int)index], visited, out reference, out declaringModule, out declaringPath);
+                    }
+                }
+                return false;
+            case BinaryExpression binary when FlowValueTypeFacts.IsArithmetic(binary.Operator):
+                var lhs = TryResolve(binary.Left, visited, out var left, out _, out _)
+                    ? FlowValueTypeFacts.FromCheckedTypeName(left.Name) : FlowValueType.Dynamic;
+                var rhs = TryResolve(binary.Right, visited, out var right, out _, out _)
+                    ? FlowValueTypeFacts.FromCheckedTypeName(right.Name) : FlowValueType.Dynamic;
+                if (lhs == FlowValueType.None || rhs == FlowValueType.None) return false;
+                if (binary.Operator == Operator.Add &&
+                    (!FlowValueTypeFacts.IsNumeric(lhs) || !FlowValueTypeFacts.IsNumeric(rhs))) return false;
+                var result = FlowValueTypeFacts.BinaryResult(binary.Operator, lhs, rhs);
+                if (result == FlowValueType.Dynamic) return false;
+                reference = CreateTypeReference(result switch
+                {
+                    FlowValueType.Int64 => "int64",
+                    FlowValueType.UInt64 => "uint64",
+                    _ => "Number"
+                });
+                return true;
             case NameExpression name:
                 return TryResolveName(
                     name,
@@ -342,6 +418,15 @@ internal sealed class ExpressionTypeResolver
                 return true;
             }
 
+            if (_ambient != null && !IsSourceDefinedReference(callable) &&
+                _ambient.TryGetRoot(callable.Identifier.Value, out var ambient) &&
+                ambient.FunctionSignature?.ReturnType is { } returnType)
+            {
+                reference = returnType;
+                declaringPath = ambient.FilePath;
+                return true;
+            }
+
             if (_builtins != null &&
                 !_locals.IsLocalReference(callable) &&
                 _builtins.TryGetGlobal(callable.Identifier.Value, out var global))
@@ -521,6 +606,8 @@ internal sealed class ExpressionTypeResolver
         ref string? path, out TypeFieldDeclaration field)
     {
         field = null!;
+        if (owner.Declaration is TypeDeclaration { IsAnonymous: true } anonymous)
+            return anonymous.TryGetField(name, out field);
         return AuroraShapeQuery.TryResolveScope(owner, _workspace, ref module, ref path) &&
             module.TryGetType(owner.Name, out var shape) &&
             (owner.Qualifier == null || shape.Access == MemberAccess.Export) &&

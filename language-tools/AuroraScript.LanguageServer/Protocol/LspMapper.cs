@@ -31,7 +31,11 @@ internal static class LspMapper
 
     public static TextPosition ReadPosition(JsonObject parameters)
     {
-        var position = parameters["position"]!.AsObject();
+        return PositionValue(parameters["position"]!.AsObject());
+    }
+
+    public static TextPosition PositionValue(JsonObject position)
+    {
         return new TextPosition(
             position["line"]!.GetValue<int>(),
             position["character"]!.GetValue<int>());

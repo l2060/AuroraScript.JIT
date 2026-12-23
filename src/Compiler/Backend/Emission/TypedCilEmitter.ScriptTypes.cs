@@ -19,6 +19,12 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             _il.Emit(OpCodes.Ldarg_0);
             _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextGlobal);
+            if (plan.Type.IsAnonymous)
+            {
+                _session.Builder.LoadStringConstant(_il, plan.Identity);
+                _il.Emit(OpCodes.Call, typeof(ScriptTypeDescriptor).GetMethod(nameof(ScriptTypeDescriptor.GetAnonymous)));
+                return;
+            }
             _il.Emit(OpCodes.Ldfld, ScriptTypes);
             EmitInt32(plan.Index);
             _il.Emit(OpCodes.Ldelem_Ref);
@@ -42,19 +48,20 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitInt32(plan.Index);
                 _session.Builder.LoadStringConstant(_il, plan.Identity);
                 EmitInt32(plan.Contracts.Length);
-                _il.Emit(OpCodes.Newobj, typeof(ScriptTypeDescriptor).GetConstructor([typeof(string), typeof(int)]));
+                EmitInt32(plan.Type.IsAnonymous ? 1 : 0);
+                _il.Emit(OpCodes.Newobj, typeof(ScriptTypeDescriptor).GetConstructor([typeof(string), typeof(int), typeof(bool)]));
                 for (int i = 0; i < plan.Contracts.Length; i++)
                 {
                     var field = plan.Type.Fields[i];
-                    var nested = field.Type.Declaration is TypeDeclaration child ? plans[child].Index : -1;
+                    var nested = field.Type?.Declaration is TypeDeclaration child ? plans[child].Index : -1;
                     _il.Emit(OpCodes.Dup);
                     EmitInt32(i);
                     _session.Builder.LoadStringConstant(_il, field.Name.Value);
-                    _session.Builder.LoadStringConstant(_il, plan.Contracts[i]);
-                    bool builtin = FlowValueTypeFacts.TryGetCheckedType(field.Type.Name, out var kind);
+                    _session.Builder.LoadStringConstant(_il, plan.Contracts[i] ?? string.Empty);
+                    bool builtin = FlowValueTypeFacts.TryGetCheckedType(field.Type?.Name, out var kind);
                     EmitInt32((int)kind);
                     EmitInt32(nested);
-                    if (builtin || nested >= 0) _il.Emit(OpCodes.Ldnull);
+                    if (field.Type == null || builtin || nested >= 0) _il.Emit(OpCodes.Ldnull);
                     else EmitStoreValidator($"$field{plan.Index}_{i}", field.Type, (ModuleDeclaration)plan.Type.Parent);
                     _il.Emit(OpCodes.Call, typeof(ScriptTypeDescriptor).GetMethod(nameof(ScriptTypeDescriptor.Define)));
                 }
@@ -181,6 +188,42 @@ namespace AuroraScript.Compiler.Backend.Emission
             return StackValueKind.Datum;
         }
 
+        private void EmitDocumentField(LocalBuilder instance, int slot, string key,
+            TypedDocumentExpression document, TypeReference contract)
+        {
+            var previous = _typedDocumentPath;
+            _typedDocumentPath = AppendTDocPropertyPath(previous ?? "$", key);
+            try
+            {
+                if (contract == null)
+                {
+                    EmitDatum(document);
+                    return;
+                }
+                if (document.Kind != TypedDocumentValueKind.Expression ||
+                    document.Contract != null && !document.Contract.RefersToSameType(contract))
+                {
+                    EmitDeclaredValue(document, contract);
+                    return;
+                }
+
+                // Evaluate the operand once. The instance's normal store validator
+                // supplies a checked dynamic boundary with a precise document path.
+                if (GetDocumentInputType(document.Value) != FlowValueType.Dynamic)
+                {
+                    EmitDeclaredValue(document.Value, contract);
+                    return;
+                }
+                _il.Emit(OpCodes.Ldloc, instance);
+                EmitInt32(slot);
+                _il.Emit(OpCodes.Ldarg_0);
+                EmitDatum(document.Value);
+                _session.Builder.LoadStringConstant(_il, _typedDocumentPath);
+                _il.Emit(OpCodes.Call, typeof(ScriptTypeDescriptor).GetMethod(nameof(ScriptTypeDescriptor.CheckInitializer)));
+            }
+            finally { _typedDocumentPath = previous; }
+        }
+
         private StackValueKind EmitTypedInitializer(MapExpression expression, StructurePlan plan)
         {
             var slots = DeclareLocal(typeof(ScriptDatum[]));
@@ -201,15 +244,24 @@ namespace AuroraScript.Compiler.Backend.Emission
                 {
                     _il.Emit(OpCodes.Ldloc, slots);
                     EmitInt32(slot);
-                    EmitDeclaredValue(value, plan.Type.Fields[slot].Type);
+                    var contract = plan.Type.Fields[slot].Type;
+                    if (value is TypedDocumentExpression document)
+                        EmitDocumentField(instance, slot, key, document, contract);
+                    else EmitDeclaredValue(value, contract);
                     _il.Emit(OpCodes.Stelem, typeof(ScriptDatum));
+                    if (entry is MapKeyValueExpression { ReadOnly: true })
+                    {
+                        _il.Emit(OpCodes.Ldloc, instance);
+                        _session.Builder.LoadStringConstant(_il, key);
+                        _il.Emit(OpCodes.Call, typeof(ScriptTypeDescriptor).GetMethod(nameof(ScriptTypeDescriptor.MarkReadOnly)));
+                    }
                 }
                 else
                 {
                     _il.Emit(OpCodes.Ldloc, instance);
                     _session.Builder.LoadStringConstant(_il, key);
-                    EmitDatum(value);
-                    EmitInt32(1);
+                    EmitDatumAtTDocProperty(value, key);
+                    EmitInt32(entry is MapKeyValueExpression { ReadOnly: true } ? 0 : 1);
                     EmitInt32(1);
                     _il.Emit(OpCodes.Callvirt, TypedRuntimeMetadata.ScriptObjectDefineDatum);
                 }

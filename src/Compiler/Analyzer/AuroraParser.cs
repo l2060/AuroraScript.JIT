@@ -108,7 +108,13 @@ namespace AuroraScript.Compiler.Analyzer
 
         private readonly EngineOptions _options;
         private List<TDocPathSegment> _tdocPath;
-        private bool _allowTDocInterpolation = true;
+        private bool _scriptTDoc = true;
+        private bool _templateOperand;
+        private HashSet<string> _tdocDeclaredTypes;
+        private ClrTypeCatalog _tdocClrTypes;
+        internal Func<string, bool> IsExternalTDocType { get; init; }
+        // Only editor clients opt in. The compiler always stops at the error.
+        internal Action<AuroraCompilationDiagnostic> ReportTDocMemberError { get; init; }
         private bool _seenEffectiveModuleStatement;
         private bool _seenExplicitModuleMetadata;
 
@@ -278,8 +284,8 @@ namespace AuroraScript.Compiler.Analyzer
         /// </summary>
         public ModuleDeclaration ParseTDocDocument()
         {
-            var previousInterpolationMode = _allowTDocInterpolation;
-            _allowTDocInterpolation = false;
+            var previousMode = _scriptTDoc;
+            _scriptTDoc = false;
             try
             {
                 using (scopeStack.Scope(ScopeType.MODULE))
@@ -321,7 +327,7 @@ namespace AuroraScript.Compiler.Analyzer
             }
             finally
             {
-                _allowTDocInterpolation = previousInterpolationMode;
+                _scriptTDoc = previousMode;
             }
         }
 
@@ -1020,8 +1026,12 @@ namespace AuroraScript.Compiler.Analyzer
                     if (!TryParseTemplateIdentifier(expressionSource, token.Range, out var expr))
                     {
                         string exprText = expressionSource.ToString();
-                        var subLexer = new AuroraLexer(this.Lexer.BaseDirectory, new MemorySource(this.Lexer.BaseDirectory, this.Lexer.FullPath, exprText));
-                        var subParser = new AuroraParser(subLexer, _options);
+                        using var subLexer = new AuroraLexer(this.Lexer.BaseDirectory, new MemorySource(this.Lexer.BaseDirectory, this.Lexer.FullPath, exprText));
+                        var subParser = new AuroraParser(subLexer, _options)
+                        {
+                            IsExternalTDocType = IsKnownTDocType,
+                            _templateOperand = true
+                        };
                         expr = subParser.ParseExpression(0);
                         if (expr == null)
                         {
@@ -2369,48 +2379,74 @@ namespace AuroraScript.Compiler.Analyzer
         // Native TDoc literal syntax
         // =================================================================================
 
-        private Expression ParseTDocValue()
+        private enum TDocPosition { Root, Member, Element }
+
+        private TypedDocumentExpression ParseTDocValue(TDocPosition position = TDocPosition.Root,
+            TypeReference memberType = null, bool ambiguous = false)
         {
-            var start = this.Lexer.PeekRange();
-            string typeName = null;
-            Token typeToken = null;
-
-            // A leading identifier followed by a value-shaped token is the
-            // optional static type. Property names are parsed by the object
-            // member parser before reaching this method, so this rule is
-            // unambiguous for values.
-            var first = this.Lexer.LookAtHead();
-            if (first is IdentifierToken && IsTDocTypePrefix())
+            var first = Lexer.LookAtHead();
+            var start = first.Range;
+            RejectTDocInterpolation();
+            var type = memberType;
+            if (first is IdentifierToken && IsTDocTypePrefix(position, first.Value))
             {
-                typeToken = this.Lexer.Next();
-                typeName = typeToken.Value;
-                start = first.Range;
+                type = _scriptTDoc ? ParseTypeReference() : new TypeReference(Lexer.Next());
+                RejectTDocInterpolation();
             }
 
-            bool interpolation = false;
-            Expression value;
-            if (IsTDocInterpolationStart())
+            if (_scriptTDoc && position == TDocPosition.Root && Lexer.TestNext(Symbols.PT_LEFTPARENTHESIS))
             {
-                if (!_allowTDocInterpolation)
-                {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        this.Lexer.FullPath,
-                        this.Lexer.LookAtHead(),
-                        "Standalone TDoc documents do not support $(expression); use a literal value.");
-                }
-
-                interpolation = true;
-                value = ParseTDocInterpolation();
-            }
-            else
-            {
-                value = ParseTDocRawValue();
+                var operand = ParseTDocOperand();
+                var end = Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
+                return SetRange(new TypedDocumentExpression(operand, type, type == null
+                    ? TypedDocumentValueKind.Expression : TypedDocumentValueKind.Construction), start, end);
             }
 
-            ValidateTDocType(typeName, value, first, interpolation);
-            var result = new TypedDocumentExpression(value, typeName, interpolation, typeToken);
-            return SetRange(result, start, value.Range);
+            // Keep the exact text of standalone numeric tokens for wide integers and dates.
+            if (_scriptTDoc && position != TDocPosition.Root && type == memberType && !IsTDocLiteralValue(first))
+            {
+                if (first.Symbol == Symbols.OP_ASSIGNMENT)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, first,
+                        TDocPathMessage("TDoc members use '[Type] name value' without '='."));
+                var operand = ParseTDocOperand();
+                return SetRange(new TypedDocumentExpression(operand, type, TypedDocumentValueKind.Expression),
+                    operand.Range, operand.Range);
+            }
+
+            var value = ParseTDocRawValue();
+            ValidateTDocType(type?.Name, value, first, ambiguous ? memberType?.Token : null);
+            if (memberType != null && type != memberType)
+            {
+                ValidateTDocType(memberType.Name, value, first);
+                type = memberType;
+            }
+            return SetRange(new TypedDocumentExpression(value, type, TypedDocumentValueKind.Literal), start, value.Range);
+        }
+
+        private bool IsTDocLiteralValue(Token first)
+        {
+            if (first.Symbol == Symbols.PT_LEFTBRACE || first.Symbol == Symbols.PT_LEFTBRACKET) return true;
+            int length;
+            if (first is ValueToken { Type: not Tokens.ValueType.StringTemplate }) length = 1;
+            else if (first.Symbol == Symbols.OP_SUBTRACT && PeekToken(1) is NumberToken) length = 2;
+            else return false;
+            var next = PeekSymbol(length);
+            return next == Symbols.PT_COMMA || next == Symbols.PT_RIGHTBRACKET || next == Symbols.PT_RIGHTBRACE;
+        }
+
+        private void RejectTDocInterpolation()
+        {
+            if (!IsTDocInterpolationStart()) return;
+            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, Lexer.LookAtHead(),
+                _scriptTDoc ? "Use 'name expression', an array expression, or 'tdoc (expression)' instead of $(expression)."
+                            : "Standalone TDoc documents do not support $(expression); use a literal value.");
+        }
+
+        private Expression ParseTDocOperand()
+        {
+            RejectTDocInterpolation();
+            return ParseExpression(0) ?? throw new AuroraCompilationException(AuroraCompilationStage.Parsing,
+                Lexer.FullPath, Lexer.LookAtHead(), TDocPathMessage("A TDoc value requires an expression."));
         }
 
         private Expression ParseTDocRawValue()
@@ -2432,7 +2468,7 @@ namespace AuroraScript.Compiler.Analyzer
                         AuroraCompilationStage.Parsing,
                         this.Lexer.FullPath,
                         token,
-                        "TDoc string values must be quoted literals or $(expression).");
+                        "TDoc string values must be quoted literals.");
                 }
                 if (valueToken is NumberToken numeric) numeric.ReadDocumentInteger(Lexer.InputData);
                 this.Lexer.Next();
@@ -2455,24 +2491,8 @@ namespace AuroraScript.Compiler.Analyzer
                 AuroraCompilationStage.Parsing,
                 this.Lexer.FullPath,
                 token,
-                "TDoc values must be literals, arrays, objects, or $(expression).");
-        }
-
-        private Expression ParseTDocInterpolation()
-        {
-            var dollar = this.Lexer.Next();
-            this.Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
-            var expression = ParseExpression(0);
-            if (expression == null)
-            {
-                throw new AuroraCompilationException(
-                    AuroraCompilationStage.Parsing,
-                    this.Lexer.FullPath,
-                    this.Lexer.LookAtHead(),
-                    "$(...) requires an AuroraScript expression.");
-            }
-            var right = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
-            return SetRange(expression, dollar.Range, right);
+                _scriptTDoc ? "Use a TDoc literal or 'name expression' for a computed member."
+                            : "TDoc values must be literals, arrays or objects.");
         }
 
         private Expression ParseTDocArray(SourceSpan start)
@@ -2492,7 +2512,7 @@ namespace AuroraScript.Compiler.Analyzer
                 PushTDocIndex(array.Elements.Count);
                 try
                 {
-                    array.AddElement(ParseTDocValue());
+                    array.AddElement(ParseTDocValue(TDocPosition.Element));
                 }
                 finally
                 {
@@ -2552,25 +2572,37 @@ namespace AuroraScript.Compiler.Analyzer
                         "TDoc object property names must be identifiers or quoted strings.");
                 }
 
-                var typeName = (string)null;
-                Token typeToken = null;
-                var key = this.Lexer.Next();
-                var next = this.Lexer.LookAtHead();
-                if (key is IdentifierToken &&
-                    IsTDocPropertyName(next) &&
-                    ((next is IdentifierToken && !IsIdentifier(next, "$")) ||
-                        (next is StringToken && IsTDocValueStart(PeekToken(1)))))
+                TypeReference memberType = null;
+                bool ambiguous = false;
+                if (_scriptTDoc && first is IdentifierToken && HasTDocMemberType(out ambiguous))
                 {
-                    // Two adjacent identifier positions mean type + property
-                    // name. This is intentionally positional and does not
-                    // consult a runtime registry during parsing.
-                    typeToken = key;
-                    typeName = key.Value;
-                    key = this.Lexer.Next();
+                    if (ambiguous && !IsKnownTDocType(first.Value))
+                    {
+                        // A missing type never turns this into a legal untyped member.
+                        // Editors can preview the quoted-key interpretation for fixes.
+                        RejectTDocMember(first, $"Unknown TDoc type '{first.Value}'.");
+                    }
+                    else
+                        memberType = ParseTypeReference();
                 }
 
+                var key = Lexer.Next();
+                if (!_scriptTDoc && key is IdentifierToken)
+                {
+                    var next = Lexer.LookAtHead();
+                    if ((next is IdentifierToken && !IsIdentifier(next, "$")) ||
+                        (next is StringToken && IsTDocValueStart(PeekToken(1))))
+                    {
+                        memberType = new TypeReference(key);
+                        key = Lexer.Next();
+                    }
+                }
+
+                // An editor preview has no valid key to reserve. Keep reporting
+                // independent errors even if two invalid declarations share a prefix.
+                var invalidMemberName = ambiguous && memberType == null ? Lexer.LookAtHead() : null;
                 var keyName = key.Value ?? string.Empty;
-                if (!names.Add(keyName))
+                if (invalidMemberName == null && !names.Add(keyName))
                 {
                     throw new AuroraCompilationException(
                         AuroraCompilationStage.Parsing,
@@ -2592,30 +2624,24 @@ namespace AuroraScript.Compiler.Analyzer
                 Expression value;
                 try
                 {
-                    value = ParseTDocValue();
-
-                    // Keep the member path active while validating an
-                    // explicitly typed property.  Besides making nested
-                    // array diagnostics point at the right member, this
-                    // also keeps errors raised by Date/packed-array checks
-                    // consistent with the runtime binder.
-                    if (typeName != null)
-                    {
-                        var originalValue = value;
-                        var originalRange = value.Range;
-                        var isInterpolation = originalValue is TypedDocumentExpression interpolation && interpolation.IsInterpolation;
-                        ValidateTDocType(typeName, UnwrapTDocValue(originalValue), key, isInterpolation);
-                        value = new TypedDocumentExpression(UnwrapTDocValue(originalValue), typeName, isInterpolation, typeToken);
-                        SetRange(value, key.Range, originalRange);
-                    }
+                    var startsWithGroup = _scriptTDoc && memberType == null && key is IdentifierToken &&
+                        Lexer.TestSymbol(Symbols.PT_LEFTPARENTHESIS);
+                    var document = ParseTDocValue(TDocPosition.Member, memberType, ambiguous && !_templateOperand);
+                    if (startsWithGroup && document.Value is not (LambdaExpression or NumericCastExpression))
+                        RejectTDocMember(key, "Parentheses cannot disambiguate a TDoc member.");
+                    value = document;
+                    if (memberType != null) SetRange(value, memberType.Qualifier?.Range ?? memberType.Token.Range, value.Range);
                 }
                 finally
                 {
                     PopTDocPath();
                 }
 
-                var entry = new MapKeyValueExpression(key, value, readOnly, readOnlyToken);
-                SetRange(entry, key.Range, value.Range);
+                var entry = new MapKeyValueExpression(key, value, readOnly, readOnlyToken)
+                {
+                    InvalidTDocMemberName = invalidMemberName
+                };
+                SetRange(entry, memberType?.Qualifier?.Range ?? memberType?.Token.Range ?? key.Range, value.Range);
                 map.AddEntry(entry);
 
                 if (this.Lexer.TestNext(Symbols.PT_COMMA))
@@ -2637,18 +2663,10 @@ namespace AuroraScript.Compiler.Analyzer
             return SetRange(map, start, end);
         }
 
-        private void ValidateTDocType(string typeName, Expression value, Token token, bool interpolation = false)
+        private void ValidateTDocType(string typeName, Expression value, Token token, Token ambiguousType = null)
         {
             if (string.IsNullOrEmpty(typeName) || value == null) return;
             var raw = UnwrapTDocValue(value);
-            // Runtime expressions are deliberately deferred to TypedDocumentBinder;
-            // only literal values are checked here.  This keeps compile-time
-            // diagnostics useful without weakening the runtime contract.
-            if (interpolation || value is TypedDocumentExpression { IsInterpolation: true })
-            {
-                return;
-            }
-
             var valid = typeName switch
             {
                 "Null" => raw is LiteralExpression { Token: NullToken },
@@ -2670,10 +2688,11 @@ namespace AuroraScript.Compiler.Analyzer
             };
             if (!valid)
             {
-                throw new AuroraCompilationException(
-                    AuroraCompilationStage.Parsing,
-                    this.Lexer.FullPath,
-                    token,
+                if (ambiguousType != null)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, ambiguousType,
+                        TDocPathMessage($"'{typeName}' is read as a type and does not accept this value shape. " +
+                            $"To use it as the member name, add an explicit type before it or write \"{typeName}\"."), "AS2110");
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, token,
                     TDocPathMessage($"TDoc type '{typeName}' does not accept this value shape."));
             }
         }
@@ -2688,63 +2707,17 @@ namespace AuroraScript.Compiler.Analyzer
             for (var index = 0; index < array.Elements.Count; index++)
             {
                 var element = array.Elements[index];
-                if (element is TypedDocumentExpression { IsInterpolation: true })
+                if (element is TypedDocumentExpression { IsComputed: true })
                 {
                     continue;
                 }
 
                 var value = UnwrapTDocValue(element);
-                if (typeName == "BooleanArray")
-                {
-                    if (TypedDocumentLiteralConstants.TryGetBoolean(value, out _)) continue;
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        this.Lexer.FullPath,
-                        value.Range,
-                        TDocPathMessage("BooleanArray elements must be true, false, 0, or 1.", index));
-                }
-
-                if (!TypedDocumentLiteralConstants.TryGetNumber(value, out var number) || !double.IsFinite(number))
-                {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        this.Lexer.FullPath,
-                        value.Range,
-                        TDocPathMessage($"{typeName} elements must be finite numbers.", index));
-                }
-                if (typeName is not ("Float32Array" or "Float64Array") && Math.Truncate(number) != number)
-                {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        this.Lexer.FullPath,
-                        value.Range,
-                        TDocPathMessage($"{typeName} elements must be integers.", index));
-                }
-
-                if (!IsTDocPackedRange(typeName, value, number))
-                {
-                    throw new AuroraCompilationException(
-                        AuroraCompilationStage.Parsing,
-                        this.Lexer.FullPath,
-                        value.Range,
-                        TDocPathMessage($"{typeName} element is outside its supported range.", index));
-                }
+                if (TypedDocumentLiteralConstants.PackedElementError(typeName, value) is { } error)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                        value.Range, TDocPathMessage(error, index));
             }
             return true;
-        }
-
-        private static bool IsTDocPackedRange(string typeName, Expression value, double number)
-        {
-            if (typeName == "Int64Array")
-            {
-                return TypedDocumentLiteralConstants.TryGetInt64(value, out _);
-            }
-            if (typeName == "UInt64Array")
-            {
-                return TypedDocumentLiteralConstants.TryGetUInt64(value, out _);
-            }
-            return !TypedDocumentBinder.TryGetPackedKind(typeName, out var kind) ||
-                TypedDocumentBinder.IsPackedRange(kind, number);
         }
 
         private bool ValidateTDocDate(Expression raw)
@@ -2893,10 +2866,110 @@ namespace AuroraScript.Compiler.Analyzer
             return expression is TypedDocumentExpression tdoc ? tdoc.Value : expression;
         }
 
-        private bool IsTDocTypePrefix()
+        private void RejectTDocMember(Token key, string reason)
         {
+            var message = $"{reason} Declare the member type explicitly or quote the name \"{key.Value}\".";
+            var diagnostic = new AuroraCompilationDiagnostic(AuroraCompilationStage.Parsing, message, key.Range, code: "AS2109");
+            if (ReportTDocMemberError == null) throw new AuroraCompilationException(new[] { diagnostic });
+            ReportTDocMemberError(diagnostic);
+        }
+
+        // Two bare identifiers followed by an index, minus or single argument
+        // always start a declaration. Neither whitespace nor type lookup selects
+        // the grammar. Once a key is explicit, parse its value as an expression.
+        private bool HasTDocMemberType(out bool ambiguous)
+        {
+            ambiguous = false;
+            var second = PeekToken(1);
+            if (second.Symbol == Symbols.PT_DOT)
+                return PeekToken(2) is IdentifierToken && IsTDocPropertyName(PeekToken(3));
+            if (!IsTDocPropertyName(second) || IsIdentifier(second, "$")) return false;
+
+            var third = PeekToken(2);
+            var symbol = third.Symbol;
+            if (symbol == Symbols.PT_LEFTBRACKET || symbol == Symbols.PT_LEFTPARENTHESIS ||
+                symbol == Symbols.OP_SUBTRACT)
+            {
+                if (symbol != Symbols.OP_SUBTRACT && !HasSingleTDocArgument(Lexer.Position + 2))
+                    return symbol == Symbols.PT_LEFTBRACKET;
+                ambiguous = second is IdentifierToken;
+                return true;
+            }
+            if (symbol == Symbols.OP_ASSIGNMENT) return true; // Reject a legacy typed initializer at '='.
+            if (symbol == Symbols.OP_INCREMENT || symbol == Symbols.OP_DECREMENT)
+                return PeekToken(3) is IdentifierToken || PeekSymbol(3) == Symbols.PT_LEFTPARENTHESIS;
+            if (third is IdentifierToken) return third.Value is not ("as" or "is");
+            return third is ValueToken || symbol == Symbols.KW_TDOC || symbol == Symbols.PT_LEFTBRACE ||
+                IsPrefixOperator(symbol);
+        }
+
+        // Empty/multiple array elements cannot be an index. Empty/multiple call
+        // arguments cannot be a single grouped operand. Ignore nested delimiters.
+        private bool HasSingleTDocArgument(int open)
+        {
+            int depth = 0;
+            for (int i = open + 1; i < Lexer.TokenCount; i++)
+            {
+                var symbol = Lexer.GetSymbolAt(i);
+                if (symbol == Symbols.PT_LEFTBRACKET || symbol == Symbols.PT_LEFTPARENTHESIS || symbol == Symbols.PT_LEFTBRACE)
+                    depth++;
+                else if (symbol == Symbols.PT_RIGHTBRACKET || symbol == Symbols.PT_RIGHTPARENTHESIS || symbol == Symbols.PT_RIGHTBRACE)
+                {
+                    if (depth == 0) return i != open + 1;
+                    depth--;
+                }
+                else if (depth == 0 && symbol == Symbols.PT_COMMA) return false;
+            }
+            return true;
+        }
+
+        private bool IsTDocTypePrefix(TDocPosition position, string name)
+        {
+            if (_scriptTDoc && position == TDocPosition.Member) return false;
             var next = PeekToken(1);
+            if (!_scriptTDoc) return IsTDocValueStart(next);
+            if (position == TDocPosition.Root)
+                return next.Symbol == Symbols.PT_LEFTPARENTHESIS ||
+                    next.Symbol == Symbols.PT_DOT && PeekToken(2) is IdentifierToken || IsTDocValueStart(next);
+            if (next.Symbol == Symbols.PT_LEFTBRACKET || next.Symbol == Symbols.OP_SUBTRACT)
+                return IsTDocValueStart(next) && (IsKnownTDocType(name) ||
+                    next.Symbol == Symbols.PT_LEFTBRACKET && !HasSingleTDocArgument(Lexer.Position + 1));
             return IsTDocValueStart(next);
+        }
+
+        private bool IsKnownTDocType(string name)
+        {
+            if (IsCheckTypeName(name) || name is "Int64" or "UInt64" or "StringBuffer" or "Path" or "Date" or "Regex" or "HashMap" ||
+                HostExportCatalog.Metadata(_options).TryGetNativeObject(name, out _) ||
+                IsExternalTDocType?.Invoke(name) == true)
+                return true;
+            if (_options.Runtime.CLRTypes.Count != 0 &&
+                (_tdocClrTypes ??= new ClrTypeCatalog(_options.Runtime)).TryGetType(name, 0, out _))
+                return true;
+
+            // Index module declarations only on the first ambiguous prefix. No value
+            // lookup or speculative expression parse, including for forward references.
+            if (!Lexer.ContainsIdentifier("type")) return false;
+            if (_tdocDeclaredTypes == null)
+            {
+                _tdocDeclaredTypes = new HashSet<string>(StringComparer.Ordinal);
+                int depth = 0;
+                for (int i = 0; i + 2 < Lexer.TokenCount; i++)
+                {
+                    var token = Lexer.GetTokenInfo(i);
+                    if (token.Symbol == Symbols.PT_LEFTBRACE) depth++;
+                    else if (token.Symbol == Symbols.PT_RIGHTBRACE) depth--;
+                    else if (depth == 0 && token.Kind == AuroraLexer.LexTokenKind.Identifier && token.Value == "type")
+                    {
+                        var id = Lexer.GetTokenInfo(i + 1);
+                        var open = Lexer.GetTokenInfo(i + 2).Symbol;
+                        if (id.Kind == AuroraLexer.LexTokenKind.Identifier &&
+                            (open == Symbols.PT_LEFTBRACE || open == Symbols.PT_LEFTPARENTHESIS))
+                            _tdocDeclaredTypes.Add(id.Value);
+                    }
+                }
+            }
+            return _tdocDeclaredTypes.Contains(name);
         }
 
         private bool IsTDocInterpolationStart()
@@ -2928,24 +3001,11 @@ namespace AuroraScript.Compiler.Analyzer
             return token is IdentifierToken && StringComparer.Ordinal.Equals(token.Value, value);
         }
 
-        private Token PeekToken(int offset)
-        {
-            var snapshot = this.Lexer.CreateSnapshot();
-            try
-            {
-                Token token = null;
-                for (var i = 0; i <= offset; i++) token = this.Lexer.Next();
-                return token;
-            }
-            finally
-            {
-                this.Lexer.RestoreSnapshot(snapshot);
-            }
-        }
+        private Token PeekToken(int offset) => Lexer.PeekToken(offset);
 
         private Symbols PeekSymbol(int offset)
         {
-            return PeekToken(offset)?.Symbol;
+            return Lexer.GetSymbolAt(Math.Min(Lexer.Position + offset, Lexer.TokenCount - 1));
         }
 
         private IReadOnlyList<ParameterDeclaration> ParseFunctionArguments()

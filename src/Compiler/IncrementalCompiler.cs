@@ -34,8 +34,8 @@ namespace AuroraScript.Compiler
             if (Domain.Global.GetModuleByPath(sourcePath)?.StableExport is { } reason)
                 throw ModulePatchRules.StableModule(sourcePath, reason);
 
-            var moduleSyntaxTrees = await BuildSyntaxTreeAsync(source, cancellationToken).ConfigureAwait(false);
             var globalDeclarations = await BuildGlobalDeclarationIndexAsync(cancellationToken).ConfigureAwait(false);
+            var moduleSyntaxTrees = await BuildSyntaxTreeAsync(source, cancellationToken, globalDeclarations).ConfigureAwait(false);
             LinkModules(moduleSyntaxTrees);
             var mainModule = moduleSyntaxTrees.First(
                 module => ScriptPath.Comparer.Equals(module.Source.FullPath, sourcePath));
@@ -171,8 +171,10 @@ namespace AuroraScript.Compiler
 
         public async Task<List<ModuleDeclaration>> BuildSyntaxTreeAsync(
             ScriptSource source,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            GlobalDeclarationIndex projectGlobals = null)
         {
+            projectGlobals ??= await BuildGlobalDeclarationIndexAsync(cancellationToken).ConfigureAwait(false);
             Queue<ScriptSource> padding = new Queue<ScriptSource>();
             HashSet<String> visited = new HashSet<string>(ScriptPath.Comparer);
             visited.Add(source.FullPath);
@@ -201,7 +203,7 @@ namespace AuroraScript.Compiler
                 }
 
                 var lexer = new AuroraLexer(source.BaseDirectory, source, sourceText);
-                var parser = new AuroraParser(lexer, Options);
+                var parser = new AuroraParser(lexer, Options) { IsExternalTDocType = projectGlobals.IsType };
                 var syntaxTree = parser.Parse();
                 if (syntaxTree.IsGlobalDeclarationFile)
                 {

@@ -197,6 +197,22 @@ namespace AuroraScript.Compiler.Backend.Code
             return (byte)checkedType != byte.MaxValue;
         }
 
+        // Unknown or overlapping contracts need a runtime check. Reject only
+        // when the source cannot contain any value accepted by the target.
+        internal static bool CanAssign(FlowValueType expected, FlowValueType actual)
+        {
+            if (actual == FlowValueType.None || expected == FlowValueType.None) return true;
+            var accepted = expected switch
+            {
+                FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Number => NumberStorage,
+                FlowValueType.Int64 or FlowValueType.UInt64 => NumberStorage | FlowValueType.Int64 | FlowValueType.UInt64,
+                FlowValueType.Object => FlowValueType.Object | PackedArrays | FlowValueType.Null,
+                _ when (expected & References) != 0 => expected | FlowValueType.Null,
+                _ => expected
+            };
+            return (accepted & actual) != 0;
+        }
+
         public static bool IsPackedArray(FlowValueType type)
         {
             return ContainsPackedArray(type) && System.Numerics.BitOperations.IsPow2((uint)type);

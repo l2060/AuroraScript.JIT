@@ -791,15 +791,91 @@ Native TDoc literals:
 ```as
 func createProfile(user) {
     return tdoc Object {
-        readonly String id $(user.id),
+        readonly String id user.id,
         name "Aurora",
-        tags [String "system", Number 4],
+        tags [String "system", user.role],
         Flag enabled false,
     };
 }
 ```
 
-The `tdoc` prefix is valid only in script expressions. It accepts optional explicit type names, `readonly` object members, arrays, objects, scalars (`null` / boolean / number / string), and `$(expression)` in value positions. Property names and type names are static. Standalone `.tdoc` documents start directly with the root value and do not allow the prefix or interpolation. Use `TDoc.parse` and `TDoc.stringify` to convert between text and runtime values.
+Script members use `[readonly] [Type] name value`. Names and types are
+static. The value may be a literal, a variable, a method call or an expression.
+Values evaluate once in source order. Array elements also accept expressions,
+including `[arr[0], value - 1]`.
+
+```as
+func summarize(Int32Array arr, Number value) {
+    return tdoc {
+        Number first arr[0],
+        "result" value - 1,
+        Number offset -1,
+        Int32Array samples [value],
+        readonly Number "first value" arr[0],
+        "Number" value - 1
+    };
+}
+```
+
+After two bare identifiers, a bracket, minus sign or single-argument
+parenthesis starts a typed member. For example, `Number offset -1` sets
+`offset` to negative one. `Int32Array samples [value]` constructs an array.
+Whitespace and comments do not change this rule. An unknown type is a
+compile error, even if the second identifier names a variable in scope.
+
+| Intended value | Explicit type | Quoted name |
+| --- | --- | --- |
+| Index | `Number first arr[0]` | `"first" arr[0]` |
+| Difference | `Number result value - 1` | `"result" value - 1` |
+| Single-argument call | `Number score compute(x)` | `"score" compute(x)` |
+
+The explicit type checks the initial value and later writes. A quoted name
+can also include spaces or escapes, as in `"user\"name" user.name`. Keep
+simple forms such as `name user.name`, `score getScore()` and `total sum(x, y)`.
+In a script member, grouping a value after a bare untyped key, as in
+`first (arr[0])`, cannot replace the type or quotes. Grouping within an
+expression such as `total price * (count + 1)` remains valid.
+
+Visual Studio reports `AS2109` for an unresolved ambiguous prefix or a
+grouped value after a bare untyped key. The preferred fix inserts a type
+when it can be inferred. The other fix quotes the key. `AS2110` indicates
+that the value shape is incompatible with an ambiguous type prefix.
+
+Use `tdoc (expression)` for a computed root and `tdoc Type(expression)`
+to construct a value from runtime data. `Vec2 p position` checks and keeps
+the existing instance. `Vec2 p [x, y]` constructs a new instance from data.
+Parentheses around a member value force expression semantics, so
+`Vec2 p ([x, y])` requires the array itself to satisfy the `Vec2` contract.
+
+```as
+type Point { Number x; Number y; }
+type Player { String name; Point position; }
+
+func makePlayer(user, x, y) {
+    var player = tdoc Player {
+        name user.name,
+        position { x x, y y }
+    };
+    return tdoc Object {
+        readonly Player owner player,
+        Number score x * y,
+        label user.name.toUpperCase(),
+        Int32Array samples [x, y, x + y]
+    };
+}
+```
+
+A named script initializer supplies each declared field exactly once, just
+like `new Player { ... }`. In a TDoc object, explicit field types also check
+later writes through aliases and indexes. Unannotated fields of an anonymous
+object can change type. A known mismatch fails compilation, while a dynamic
+value is checked at runtime. A script type declaration is local to the script
+and does not add a type to the document reader.
+
+Standalone `.tdoc` files and `TDoc.parse(text)` accept data only. They start
+with the root value and do not evaluate scripts, accept `=`, or use the
+`tdoc` prefix. `TDoc.stringify` writes the supported data values and omits
+function members and unsupported host references.
 
 Concrete NativeTypes participate when the CLR class implements `INativeTypedDocument` and is selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Then `tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, and `tdoc Flag false` construct the native instance directly. `WriteTypedDocument` chooses the canonical stored shape (object members, array elements, or a scalar null/boolean/number/string); deserialize and literals accept the shapes that type implements.
 

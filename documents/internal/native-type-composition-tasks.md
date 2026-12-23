@@ -88,7 +88,7 @@ Windows x64，i7-13700KF，.NET 10.0.16，Release，OnlyRun，固定同一逻辑
 | TDoc 读取 Color | 173.23 | 144.98 | 224 | 56 |
 | TDoc 写出 Color | 100.31 | 97.08 | 56 | 56 |
 
-上下文两项均含一次 `domain.Execute` 和 `x + y`，输入为 3、4，结果为 7。强类型函数使用 `context state as UserState;`，弱类型函数使用 `context bag;`。弱类型访问须在当前引擎查找导出成员，本例多用约 28 ns（25.1%）。频繁访问已知状态时建议声明类型。TDoc 输入为 `Vec2 {x 3, y 4, readonly label "point"}` 和 `Color 0x0102CAFE`，写出使用紧凑格式。脚本字面量为 `tdoc Vec2 { x $(n), y 4 }`，传入 3，长度为 5。
+上下文两项均含一次 `domain.Execute` 和 `x + y`，输入为 3、4，结果为 7。强类型函数使用 `context state as UserState;`，弱类型函数使用 `context bag;`。弱类型访问须在当前引擎查找导出成员，本例多用约 28 ns（25.1%）。频繁访问已知状态时建议声明类型。TDoc 输入为 `Vec2 {x 3, y 4, readonly label "point"}` 和 `Color 0x0102CAFE`，写出使用紧凑格式。脚本字面量为 `tdoc Vec2 { x n, y 4 }`，传入 3，长度为 5。
 
 将复测包独立解压后再次运行 8 轮，12 项分配量均与表格一致。强类型上下文从 100.30 ns 变为 100.59 ns，弱类型上下文从 107.32 ns 变为 141.19 ns。两次对照都观察到弱类型读取开销增加，具体耗时随运行环境变化。
 

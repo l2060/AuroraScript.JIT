@@ -77,7 +77,7 @@ public sealed class TempTaskProbeTests
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
             export func run(value) {
-                return [tdoc Object $(value), tdoc Array $(value)];
+                return [tdoc Object(value), tdoc Array(value)];
             }
             """);
         Assert.ThrowsAny<Exception>(() => TestWorkspace.Execute(domain, "run", "TEST", ScriptDatum.FromNumber(42)));
@@ -89,9 +89,9 @@ public sealed class TempTaskProbeTests
         using var workspace = new TestWorkspace();
         var (_, domain) = await workspace.CompileModuleAsync("""
             @module(TEST);
-            export func packed(value) { return tdoc Int8Array $(value); }
-            export func nested(value) { return tdoc Object { Int8Array bytes $(value) }; }
-            export func date(value) { return tdoc Date $(value); }
+            export func packed(value) { return tdoc Int8Array(value); }
+            export func nested(value) { return tdoc Object { Int8Array bytes tdoc Int8Array(value) }; }
+            export func date(value) { return tdoc Date(value); }
             """);
         var values = new ScriptArray();
         values.Push(ScriptDatum.FromNumber(255));
@@ -110,7 +110,7 @@ public sealed class TempTaskProbeTests
         workspace.WriteSource("main.as", """
             @module(TEST);
             const values = [255];
-            const value = tdoc Object { Int8Array bytes $(values) };
+            const value = tdoc Object { Int8Array bytes tdoc Int8Array(values) };
             export func run() { return value; }
             """);
         await engine.BuildAsync(["main.as"]);

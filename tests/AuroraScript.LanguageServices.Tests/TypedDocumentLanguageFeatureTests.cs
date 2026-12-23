@@ -1,3 +1,4 @@
+using AuroraScript.LanguageServices.Diagnostics;
 using AuroraScript.LanguageServices.Builtins;
 using AuroraScript.LanguageServices.Features.Completion;
 using AuroraScript.LanguageServices.Text;
@@ -398,6 +399,206 @@ public sealed class TypedDocumentLanguageFeatureTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("first arr[0]", "Number")]
+    [InlineData("first arr [0]", "Number")]
+    [InlineData("first (arr[0])", "Number")]
+    [InlineData("result (value - 1)", "Number")]
+    [InlineData("point (make(value))", "Vec2")]
+    [InlineData("first arr /* kept */ [0]", "Number")]
+    [InlineData("first flags[1]", "Boolean")]
+    [InlineData("first ids[0]", "uint64")]
+    [InlineData("first words[0]", "String")]
+    [InlineData("result value - 1", "Number")]
+    [InlineData("result value-1", "Number")]
+    [InlineData("result dynamicValue - 1", "Number")]
+    [InlineData("point make(value)", "Vec2")]
+    public void AmbiguousMembersPreferAnExplicitTypeAndBothEditsReparse(string member, string expectedType)
+    {
+        var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        var source = "type Vec2 { Number x; Number y; } func make(Number n) Vec2 { return tdoc Vec2 { x n, y n }; } " +
+            "func f(Int32Array arr, Number value, BooleanArray flags, UInt64Array ids, dynamicValue) { " +
+            "var words = ['hello']; return tdoc { readonly " + member + " }; }";
+        var diagnostic = Assert.Single(service.GetDiagnostics("a.as", source));
+        Assert.Equal("AS2109", diagnostic.Code);
+        Assert.Equal(LanguageDiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal(2, diagnostic.QuickFixes.Count);
+        Assert.True(diagnostic.QuickFixes[0].IsPreferred);
+        Assert.Equal(expectedType + " ", diagnostic.QuickFixes[0].Edit.NewText);
+        Assert.Equal("\"" + member.Split(' ')[0] + "\"", diagnostic.QuickFixes[1].Edit.NewText);
+        foreach (var fix in diagnostic.QuickFixes)
+        {
+            var edit = fix.Edit;
+            Assert.Equal(source.IndexOf(member, StringComparison.Ordinal), edit.Range.Start.Character);
+            var edited = source[..edit.Range.Start.Character] + edit.NewText + source[edit.Range.End.Character..];
+            Assert.Empty(service.GetDiagnostics("a.as", edited));
+        }
+    }
+
+    [Fact]
+    public void UnresolvedValuesDoNotInventATypeAndUnambiguousMembersStayQuiet()
+    {
+        var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        const string source = """
+            func getScore() Number { return 1; }
+            func f(arr, Number value) {
+                return tdoc {
+                    first arr[0], Number result value - 1, Number n -1, Int32Array data [1],
+                    score getScore(), multi sum(1, 2), direct value, next value + 1,
+                    "String" value - 1, "quoted name" arr[0], nested { Number next arr[0] }
+                };
+            }
+            """;
+        var diagnostic = Assert.Single(service.GetDiagnostics("a.as", source));
+        Assert.Equal("AS2109", diagnostic.Code);
+        Assert.Equal("\"first\"", Assert.Single(diagnostic.QuickFixes).Edit.NewText);
+        Assert.Empty(service.GetDiagnostics("file.tdoc", "Object { Int32Array data [1], Number n -1 }"));
+        Assert.Equal("AS2109", Assert.Single(service.GetDiagnostics("a.as",
+            "type Foo { Number result; } func f(Number n) { return tdoc Foo { result n-1 }; }")).Code);
+    }
+
+    [Fact]
+    public void VisibleVariablesDoNotChangeValidDeclarations()
+    {
+        using var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        const string source = "func f(Number value, Array arr) { return tdoc { Number value - 1, Int32Array arr[0] }; }";
+        Assert.Empty(service.GetDiagnostics("a.as", source));
+    }
+
+    [Theory]
+    [InlineData("arr[0]")]
+    [InlineData("arr [0]")]
+    [InlineData("arr  /* gap */ [0]")]
+    [InlineData("arr\n[0]")]
+    public void SpacingNeverChangesInvalidTypeColorOrDiagnostic(string index)
+    {
+        using var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        var source = "func f(Int32Array arr) { return tdoc { first " + index + ", Number next arr[1] }; }";
+        Assert.False(service.ParseText("a.as", source).Success);
+        var error = Assert.Single(service.GetDiagnostics("a.as", source));
+        Assert.Equal("AS2109", error.Code);
+        Assert.Equal(LanguageDiagnosticSeverity.Error, error.Severity);
+        Assert.Equal(PositionOf(source, "first"), error.Range.Start);
+        Assert.Equal(PositionAfter(source, "first"), error.Range.End);
+        var tokens = service.GetSemanticTokens("a.as", source);
+        AssertToken(source, tokens, "first", AuroraSemanticTokenTypes.Type);
+        AssertToken(source, tokens, "next", AuroraSemanticTokenTypes.MapKey);
+    }
+
+    [Fact]
+    public void MultipleAmbiguitiesInOneDocumentGetIndependentEdits()
+    {
+        using var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        const string source = "func f(Number value) { var array = [0,1]; return tdoc { Player array [0], first array[1], result value - 1 }; }";
+        var errors = service.GetDiagnostics("a.as", source);
+        Assert.Equal(3, errors.Count);
+        Assert.All(errors, error =>
+        {
+            Assert.Equal("AS2109", error.Code);
+            Assert.Equal(LanguageDiagnosticSeverity.Error, error.Severity);
+            Assert.Equal(2, error.QuickFixes.Count);
+            Assert.True(error.QuickFixes[0].IsPreferred);
+        });
+        Assert.Equal("int32 ", errors[0].QuickFixes[0].Edit.NewText);
+        Assert.Equal("\"Player\"", errors[0].QuickFixes[1].Edit.NewText);
+        var edited = source;
+        for (var i = errors.Count - 1; i >= 0; i--)
+        {
+            var edit = errors[i].QuickFixes[0].Edit;
+            edited = edited.Insert(edit.Range.Start.Character, edit.NewText);
+        }
+        Assert.Empty(service.GetDiagnostics("a.as", edited));
+    }
+
+    [Fact]
+    public void InvalidTypedShapePointsAtTheAmbiguousPrefix()
+    {
+        using var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        const string source = "func f(Int32Array arr) { return tdoc { Number arr[0] }; }";
+        var diagnostic = Assert.Single(service.GetDiagnostics("a.as", source));
+        Assert.Equal("AS2110", diagnostic.Code);
+        Assert.Contains("explicit type", diagnostic.Message);
+        Assert.Equal(2, diagnostic.QuickFixes.Count);
+        Assert.True(diagnostic.QuickFixes[0].IsPreferred);
+        Assert.Equal("Number ", diagnostic.QuickFixes[0].Edit.NewText);
+        var edit = diagnostic.QuickFixes[1].Edit;
+        Assert.Equal("\"Number\"", edit.NewText);
+        Assert.Empty(service.GetDiagnostics("a.as", source[..edit.Range.Start.Character] +
+            edit.NewText + source[edit.Range.End.Character..]));
+        Assert.Empty(service.GetDiagnostics("a.as", source.Insert(edit.Range.Start.Character, "Number ")));
+        var unknown = Assert.Single(service.GetDiagnostics("a.as", source.Replace("Int32Array arr", "arr")));
+        Assert.Equal(edit.NewText, Assert.Single(unknown.QuickFixes).Edit.NewText);
+    }
+
+    [Fact]
+    public void PreferredTypeCanComeFromAHostFunctionContract()
+    {
+        using var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        service.OpenOrUpdateDocument("host.global.as", "@global(); declare type Vector { Number x; } declare func point(Number n) Vector;");
+        const string source = "func f(Number n) { return tdoc { position point(n) }; }";
+        service.OpenOrUpdateDocument("main.as", source);
+        var diagnostic = Assert.Single(service.GetDiagnostics("main.as"));
+        var fix = diagnostic.QuickFixes[0];
+        Assert.True(fix.IsPreferred);
+        Assert.Equal("Vector ", fix.Edit.NewText);
+        service.OpenOrUpdateDocument("main.as", source.Insert(fix.Edit.Range.Start.Character, fix.Edit.NewText));
+        Assert.Empty(service.GetDiagnostics("main.as"));
+    }
+
+    [Fact]
+    public void AmbientTypesDetermineWhetherADeclarationIsValid()
+    {
+        using var service = new AuroraLanguageService(BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        const string source = "func f(Array values) { var d = tdoc { Vector point [1] }; return d.point; }";
+        service.OpenOrUpdateDocument("main.as", source);
+        Assert.Equal("AS2109", Assert.Single(service.GetDiagnostics("main.as")).Code);
+        service.OpenOrUpdateDocument("host.global.as", "@global(); declare type Vector { Number x; }");
+        Assert.Empty(service.GetDiagnostics("main.as"));
+        AssertToken(source, service.GetSemanticTokens("main.as"), "Vector", AuroraSemanticTokenTypes.Type);
+        Assert.Contains("Vector", service.GetHover("main.as", PositionAfter(source, "return d."))!.Contents);
+        service.OpenOrUpdateDocument("host.global.as", "@global();");
+        Assert.Equal("AS2109", Assert.Single(service.GetDiagnostics("main.as")).Code);
+    }
+
+    [Fact]
+    public void ScriptDocumentsResolveNamedAndInferredFields()
+    {
+        const string source = """
+            type Point { Number x; Number y; }
+            func make(Number n) {
+                var p = tdoc Point { x n, y n + 1 };
+                var record = tdoc Object { readonly String label "hello", point p };
+                return [p.x, record.label, record.point.y];
+            }
+            """;
+        var service = new AuroraLanguageService(
+            BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        Assert.Empty(service.GetDiagnostics("main.as", source));
+        Assert.Contains("Number x", service.GetHover("main.as", source, PositionAfter(source, "[p."))!.Contents);
+        Assert.Contains("String label", service.GetHover("main.as", source, PositionAfter(source, "record."))!.Contents);
+        Assert.Contains("Number y", service.GetHover("main.as", source, PositionAfter(source, "record.point."))!.Contents);
+        Assert.Contains(service.GetCompletions("main.as", source, PositionAfter(source, "record.")).Items,
+            item => item.Label == "point" && item.Detail == "Point");
+        Assert.NotNull(service.GetDefinition("main.as", source, PositionAfter(source, "tdoc ")));
+        Assert.NotEmpty(service.GetDiagnostics("main.as", "var d = tdoc Object { x $(v) };"));
+        Assert.Contains(service.GetDiagnostics("main.as", "var d = tdoc { Number x 'bad' };"),
+            diagnostic => diagnostic.Severity == LanguageDiagnosticSeverity.Error);
+        Assert.Contains(service.GetDiagnostics("main.as", "type A { Number x; } var d = tdoc A { x false };"),
+            diagnostic => diagnostic.Code == "AS2108");
+    }
+
+    [Theory]
+    [InlineData("Object { x = 1 }")]
+    [InlineData("Object { x = foo() }")]
+    [InlineData("Object { x [foo(), 2] }")]
+    [InlineData("Object { x (3) }")]
+    public void StandaloneTDocRejectsScriptExpressions(string text)
+    {
+        var service = new AuroraLanguageService(
+            BuiltinApiLoader.LoadFromFile(BuiltinApiCatalogTests.GetRuntimeApiPath()));
+        Assert.NotEmpty(service.GetDiagnostics("config.tdoc", text));
     }
 
     [Fact]

@@ -1686,11 +1686,10 @@ namespace AuroraScript.Compiler.Backend.Code
                         return TryGetNativeConstruction(@new, out var constructed)
                             ? constructed
                             : null;
-                    case TypedDocumentExpression tdoc
-                        when !string.IsNullOrEmpty(tdoc.TypeName) &&
-                            _hostExports.TryGetNativeObject(tdoc.TypeName, out var documentType) &&
-                            !documentType.ClrType.IsAbstract && typeof(INativeTypedDocument).IsAssignableFrom(documentType.ClrType):
-                        return documentType;
+                    case TypedDocumentExpression tdoc:
+                        if (tdoc.Contract == null) return _nativeObjectTypes?.GetValueOrDefault(tdoc.Value);
+                        return TypeReferenceFacts.TryGetNativeObject(_hostExports, tdoc.Contract, out var documentType)
+                            ? documentType : null;
                     case CheckExpression check
                         when TypeReferenceFacts.TryGetNativeObject(
                             _hostExports,
@@ -1729,6 +1728,11 @@ namespace AuroraScript.Compiler.Backend.Code
                                 callable.ReturnType,
                                 out var callableReturned):
                         return callableReturned;
+                    case GetPropertyExpression property when TryGetStaticPropertyName(property.Property, out var key) &&
+                        InferFieldNativeType(property.Object, key) is { } fieldNative:
+                        return fieldNative;
+                    case GetElementExpression { Index: LiteralExpression { Token: StringToken key } } element:
+                        return InferFieldNativeType(element.Object, key.Value);
                     case GetPropertyExpression property
                         when _nativeObjectTypes?.TryGetValue(property.Object, out var receiver) == true &&
                             TryGetStaticPropertyName(
@@ -1911,8 +1915,26 @@ namespace AuroraScript.Compiler.Backend.Code
                 };
             }
 
+            private HostNativeObjectDescriptor InferFieldNativeType(Expression owner, string name)
+            {
+                var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, owner, name);
+                if (TypeReferenceFacts.TryGetNativeObject(_hostExports, field, out var native)) return native;
+                return field == null && TryGetFieldValue(owner, name, out var value)
+                    ? _nativeObjectTypes?.GetValueOrDefault(value) : null;
+            }
+
+            private bool TryGetFieldValue(Expression owner, string name, out Expression value)
+            {
+                value = null;
+                return owner is NameExpression local && _names.TryGetValue(local, out var binding) && binding.IsLocal &&
+                    _binding.LocalDefinitions.TryGetFieldInitializer(binding.Local, name, out value);
+            }
+
             private TypeDeclaration InferStructuralType(Expression expression)
             {
+                if (expression is TypedDocumentExpression document)
+                    return document.Contract?.Declaration as TypeDeclaration ??
+                        _structuralTypes?.GetValueOrDefault(document.Value);
                 if (expression is CheckExpression check &&
                     TypeReferenceFacts.TryGetCustomType(
                         _module.Declaration,
@@ -1962,7 +1984,9 @@ namespace AuroraScript.Compiler.Backend.Code
             private TypeDeclaration InferStructuralFieldType(Expression owner, string name)
             {
                 var field = TypeReferenceFacts.GetFieldContract(_module, _function, _names, _structuralTypes, owner, name);
-                return TypeReferenceFacts.TryGetCustomType(_module.Declaration, field, out var nested) ? nested : null;
+                if (TypeReferenceFacts.TryGetCustomType(_module.Declaration, field, out var nested)) return nested;
+                return field == null && TryGetFieldValue(owner, name, out var value)
+                    ? _structuralTypes?.GetValueOrDefault(value) : null;
             }
 
             private static ModuleDeclaration GetTypeModule(TypeDeclaration declaration)
@@ -2127,85 +2151,11 @@ namespace AuroraScript.Compiler.Backend.Code
                 return type != FlowValueType.None;
             }
 
-            private static FlowValueType GetTypedDocumentFlowType(
-                TypedDocumentExpression expression,
-                FlowValueType inferred)
+            private FlowValueType GetTypedDocumentFlowType(TypedDocumentExpression expression, FlowValueType inferred)
             {
-                if (expression.IsInterpolation || ContainsTDocInterpolation(expression.Value))
-                {
-                    // An explicit array type is also a runtime-checked cast. Keep
-                    // that exact type in flow so one boundary check unlocks native
-                    // element access for the rest of the local hot path.
-                    return expression.TypeName switch
-                    {
-                        "Array" => FlowValueType.Object,
-                        "Int32Array" => FlowValueType.Int32Array,
-                        "Int8Array" => FlowValueType.Int8Array,
-                        "Float32Array" => FlowValueType.Float32Array,
-                        "Float64Array" => FlowValueType.Float64Array,
-                        "BooleanArray" => FlowValueType.BooleanArray,
-                        "UInt8Array" => FlowValueType.UInt8Array,
-                        "Int16Array" => FlowValueType.Int16Array,
-                        "UInt16Array" => FlowValueType.UInt16Array,
-                        "UInt32Array" => FlowValueType.UInt32Array,
-                        "Int64Array" => FlowValueType.Int64Array,
-                        "UInt64Array" => FlowValueType.UInt64Array,
-                        "Int64" => FlowValueType.Int64,
-                        "UInt64" => FlowValueType.UInt64,
-                        _ => FlowValueType.Dynamic
-                    };
-                }
-                return expression.TypeName switch
-                {
-                    null or "" => inferred,
-                    "Null" => FlowValueType.Null,
-                    "Boolean" => FlowValueType.Boolean,
-                    "Number" => FlowValueType.Number,
-                    "Int64" => FlowValueType.Int64,
-                    "UInt64" => FlowValueType.UInt64,
-                    "String" => FlowValueType.String,
-                    "Object" or "StringBuffer" or "Date" or "Regex" or "Path" or "HashMap" => FlowValueType.Object,
-                    "Array" => FlowValueType.Object,
-                    "Int32Array" => FlowValueType.Int32Array,
-                    "Int8Array" => FlowValueType.Int8Array,
-                    "Float32Array" => FlowValueType.Float32Array,
-                    "Float64Array" => FlowValueType.Float64Array,
-                    "BooleanArray" => FlowValueType.BooleanArray,
-                    "UInt8Array" => FlowValueType.UInt8Array,
-                    "Int16Array" => FlowValueType.Int16Array,
-                    "UInt16Array" => FlowValueType.UInt16Array,
-                    "UInt32Array" => FlowValueType.UInt32Array,
-                    "Int64Array" => FlowValueType.Int64Array,
-                    "UInt64Array" => FlowValueType.UInt64Array,
-                    _ => FlowValueType.Object
-                };
-            }
-
-            private static bool ContainsTDocInterpolation(Expression expression)
-            {
-                if (expression is TypedDocumentExpression tdoc)
-                {
-                    return tdoc.IsInterpolation || ContainsTDocInterpolation(tdoc.Value);
-                }
-                if (expression is ArrayLiteralExpression array)
-                {
-                    for (var i = 0; i < array.Elements.Count; i++)
-                    {
-                        if (ContainsTDocInterpolation(array.Elements[i])) return true;
-                    }
-                }
-                else if (expression is MapExpression map)
-                {
-                    for (var i = 0; i < map.Entries.Count; i++)
-                    {
-                        if (ContainsTDocInterpolation(map.Entries[i])) return true;
-                    }
-                }
-                else if (expression is MapKeyValueExpression entry)
-                {
-                    return ContainsTDocInterpolation(entry.Value);
-                }
-                return false;
+                if (expression.Contract == null) return inferred;
+                var type = TypeReferenceFacts.GetFlowType(_module.Declaration, expression.Contract, _hostExports);
+                return type == FlowValueType.None ? FlowValueType.Dynamic : type;
             }
 
             private bool TryGetDirectReturn(FunctionCallExpression call, out FlowValueType result, out NarrowIntegerInfo narrow)

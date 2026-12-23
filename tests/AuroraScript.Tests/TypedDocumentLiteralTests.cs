@@ -34,10 +34,10 @@ public sealed class TypedDocumentLiteralTests
             @module(TEST);
             export func run(user) {
                 var value = tdoc Object {
-                    readonly String id $(user.id),
+                    readonly String id user.id,
                     name "Aurora",
-                    dynamic $(user.role),
-                    tags ["a", $(user.role), 3],
+                    dynamic user.role,
+                    tags ["a", user.role, 3],
                 };
                 return [value.id, value.name, value.dynamic, value.tags[1], value.tags.length];
             }
@@ -249,20 +249,20 @@ public sealed class TypedDocumentLiteralTests
             """
             @module(TEST);
             const seed = 1;
-            const moduleValue = tdoc UInt16Array [0, $(seed), 65535];
+            const moduleValue = tdoc UInt16Array [0, seed, 65535];
 
-            export func int32(value) { return tdoc Int32Array [-1, $(value), 1]; }
-            export func int8(value) { return tdoc Int8Array [-1, $(value), 1]; }
-            export func float32(value) { return tdoc Float32Array [1.5, $(value), 2.5]; }
-            export func float64(value) { return tdoc Float64Array [1.5, $(value), 2.5]; }
-            export func boolean(value) { return tdoc BooleanArray [true, $(value), false]; }
-            export func uint8(value) { return tdoc UInt8Array [0, $(value), 255]; }
-            export func int16(value) { return tdoc Int16Array [-1, $(value), 1]; }
-            export func uint16(value) { return tdoc UInt16Array [0, $(value), 65535]; }
-            export func uint32(value) { return tdoc UInt32Array [0, $(value), 4294967295]; }
-            export func int64(value) { return tdoc Int64Array [-1, $(value), 9007199254740993]; }
-            export func uint64(value) { return tdoc UInt64Array [0, $(value), 18446744073709551615]; }
-            export func nestedUInt8(value) { return tdoc Object { UInt8Array bytes [$(value)] }; }
+            export func int32(value) { return tdoc Int32Array [-1, value, 1]; }
+            export func int8(value) { return tdoc Int8Array [-1, value, 1]; }
+            export func float32(value) { return tdoc Float32Array [1.5, value, 2.5]; }
+            export func float64(value) { return tdoc Float64Array [1.5, value, 2.5]; }
+            export func boolean(value) { return tdoc BooleanArray [true, value, false]; }
+            export func uint8(value) { return tdoc UInt8Array [0, value, 255]; }
+            export func int16(value) { return tdoc Int16Array [-1, value, 1]; }
+            export func uint16(value) { return tdoc UInt16Array [0, value, 65535]; }
+            export func uint32(value) { return tdoc UInt32Array [0, value, 4294967295]; }
+            export func int64(value) { return tdoc Int64Array [-1, value, 9007199254740993]; }
+            export func uint64(value) { return tdoc UInt64Array [0, value, 18446744073709551615]; }
+            export func nestedUInt8(value) { return tdoc Object { UInt8Array bytes [value] }; }
             export func moduleResult() { return moduleValue; }
             """);
 
@@ -326,8 +326,8 @@ public sealed class TypedDocumentLiteralTests
             """
             @module(TEST);
             export func run(x, y) {
-                var named = tdoc Vec2 { x $(x), y $(y) };
-                var packed = tdoc Vec2 [$(x), $(y)];
+                var named = tdoc Vec2 { x x, y y };
+                var packed = tdoc Vec2 [x, y];
                 return [named.length(), packed.length(), packed.x, packed.y];
             }
             """,
@@ -383,9 +383,9 @@ public sealed class TypedDocumentLiteralTests
             """
             @module(TEST);
             export func run(flag, code, record) {
-                var boundFlag = tdoc Flag $(flag);
-                var boundState = tdoc State $(code);
-                var boundUser = tdoc User $(record);
+                var boundFlag = tdoc Flag(flag);
+                var boundState = tdoc State(code);
+                var boundUser = tdoc User(record);
                 return [boundFlag.value, boundState.code, boundUser.record];
             }
             """,

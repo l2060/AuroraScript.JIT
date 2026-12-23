@@ -285,8 +285,10 @@
       "notes": [
         "Constructs a TDoc value directly inside an AuroraScript expression.",
         "Object members use optional readonly and type-name prefixes followed by a static property name and value.",
-        "Only value positions accept $(expression); property names and type names are static.",
-        "Standalone .tdoc documents omit the tdoc prefix and do not allow interpolation.",
+        "Use [readonly] [Type] name expression, tdoc (expression), or tdoc Type(expression) in scripts. Array elements accept expressions. Property names and type names are static.",
+        "Two bare identifiers before brackets, subtraction or a single argument start a typed declaration. Unknown types fail compilation. Use Number first arr[0], \"result\" value - 1 or Number score compute(x). A grouped value cannot disambiguate a bare name.",
+        "A named script type uses its declared fields. Explicit fields check initialization and later writes. An inferred anonymous field can change type.",
+        "Standalone .tdoc documents and TDoc.parse accept data only and omit the tdoc prefix.",
         "Concrete registered NativeTypes implementing INativeTypedDocument can be used as TypeName. The engine constructs the host class directly. Plain classes retain their original CLR reference.",
         "INativeTypedDocument.WriteTypedDocument chooses an object body (WriteMember), an array body (WriteElement), or a scalar body (WriteValue for null, boolean, number, or string). INativeTypedDocument.ReadTypedDocument reads those shapes through TypedDocumentInput.",
         "An object-body NativeType with IDynamicExtensible or ScriptObject storage can persist extra properties with WriteDynamicMembers and DefineDynamicMember. These helpers preserve readonly."

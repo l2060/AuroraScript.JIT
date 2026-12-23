@@ -26,6 +26,7 @@ namespace AuroraScript.Runtime
         public readonly AuroraEngine Engine;
 
         internal ScriptTypeDescriptor[] ScriptTypes;
+        internal Dictionary<string, ScriptTypeDescriptor> AnonymousTypes;
 
         // The script-visible registry holds one entry per resolved full path.
         internal readonly ScriptObject Modules = ScriptObject.CreateDataRegistry();

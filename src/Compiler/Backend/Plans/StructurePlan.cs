@@ -1,6 +1,7 @@
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Backend.Code;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 
 namespace AuroraScript.Compiler.Backend.Plans
@@ -28,6 +29,7 @@ namespace AuroraScript.Compiler.Backend.Plans
                 var field = type.Fields[i];
                 _slots.Add(field.Name.Value, i);
                 var reference = field.Type;
+                if (reference == null) continue;
                 Contracts[i] = reference.Declaration switch
                 {
                     FunctionTypeDeclaration fn => "func:" + fn.Signature.Arity + ":" +
@@ -36,6 +38,19 @@ namespace AuroraScript.Compiler.Backend.Plans
                     _ => reference.DisplayName
                 };
             }
+            if (type.IsAnonymous)
+            {
+                // Private layouts may change independently on hot reload. Length
+                // prefixes also disambiguate arbitrary quoted property names.
+                var key = new StringBuilder(Identity);
+                for (int i = 0; i < Contracts.Length; i++)
+                {
+                    var name = type.Fields[i].Name.Value;
+                    key.Append('|').Append(name.Length).Append(':').Append(name)
+                        .Append(Contracts[i]?.Length ?? 0).Append(':').Append(Contracts[i]);
+                }
+                Identity = key.ToString();
+            }
         }
 
         internal int Slot(string name) => _slots.GetValueOrDefault(name, -1);
@@ -43,6 +58,7 @@ namespace AuroraScript.Compiler.Backend.Plans
         internal bool Accepts(StructurePlan source)
         {
             if (this == source) return true;
+            if (source.Type.IsAnonymous || Type.IsAnonymous) return false;
             if (source.Contracts.Length < Contracts.Length) return false;
             if (_compatibility != null && _compatibility.TryGetValue(source, out var result)) return result;
             result = true;
@@ -66,6 +82,16 @@ namespace AuroraScript.Compiler.Backend.Plans
                 token.ThrowIfCancellationRequested();
                 plans ??= new(ReferenceEqualityComparer.Instance);
                 plans.Add(declaration, new(declaration, plans.Count));
+            }
+            // Named slots keep their original indices regardless of local TDoc literals.
+            foreach (var module in modules)
+            {
+                if (module.Declaration.AnonymousTypes == null) continue;
+                foreach (var declaration in module.Declaration.AnonymousTypes)
+                {
+                    plans ??= new(ReferenceEqualityComparer.Instance);
+                    plans.Add(declaration, new(declaration, plans.Count));
+                }
             }
             return plans;
         }

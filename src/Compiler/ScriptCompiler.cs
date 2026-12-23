@@ -65,6 +65,8 @@ namespace AuroraScript.Compiler
             _compilationCancellationToken = cancellationToken;
 
             await PreloadProjectGlobalDeclarationsAsync(cancellationToken).ConfigureAwait(false);
+            // All parser workers must see the same type names, regardless of module order.
+            GlobalDeclarations = _globalDeclarations.ToIndex();
 
             for (var i = 0; i < sources.Length; i++)
             {
@@ -255,7 +257,7 @@ namespace AuroraScript.Compiler
             }
 
             var lexer = new AuroraLexer(source.BaseDirectory, source, sourceText);
-            var parser = new AuroraParser(lexer, _options);
+            var parser = new AuroraParser(lexer, _options) { IsExternalTDocType = GlobalDeclarations.IsType };
             var syntaxTree = parser.Parse();
             if (syntaxTree.IsGlobalDeclarationFile)
             {

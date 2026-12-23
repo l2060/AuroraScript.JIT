@@ -37,7 +37,9 @@ public sealed class AuroraParseService
         string sourceName,
         string sourceText,
         string? baseDirectory,
-        AuroraWorkspaceSnapshot? workspaceSnapshot)
+        AuroraWorkspaceSnapshot? workspaceSnapshot,
+        GlobalDeclarationIndex? globals = null,
+        bool resolveImports = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceName);
         ArgumentNullException.ThrowIfNull(sourceText);
@@ -58,12 +60,20 @@ public sealed class AuroraParseService
         try
         {
             using var lexer = new AuroraLexer(baseDirectory, source);
-            var parser = new AuroraParser(lexer, options);
+            List<LanguageDiagnostic>? memberErrors = null;
+            var parser = new AuroraParser(lexer, options)
+            {
+                IsExternalTDocType = (globals ?? GlobalDeclarationIndex.Empty).IsType,
+                ReportTDocMemberError = error => (memberErrors ??= new()).Add(new LanguageDiagnostic(
+                    error.Code, error.Message, TextRange.FromSourceSpan(error.Location), LanguageDiagnosticSeverity.Error))
+            };
             var module = IsTypedDocumentPath(sourceName)
                 ? parser.ParseTDocDocument()
                 : parser.Parse();
-            var diagnostics = ResolveImports(module, source, options);
-            return new AuroraParseResult(module, diagnostics);
+            var diagnostics = resolveImports ? ResolveImports(module, source, options) : Array.Empty<LanguageDiagnostic>();
+            if (memberErrors == null) return new AuroraParseResult(module, diagnostics);
+            memberErrors.AddRange(diagnostics);
+            return new AuroraParseResult(module, memberErrors);
         }
         catch (AuroraCompilationException ex)
         {
@@ -170,7 +180,7 @@ public sealed class AuroraParseService
         {
             var diagnostic = exception.Diagnostics[i];
             diagnostics.Add(new LanguageDiagnostic(
-                "AURORA-COMPILE",
+                diagnostic.Code == "AS2110" ? diagnostic.Code : "AURORA-COMPILE",
                 diagnostic.Message,
                 TextRange.FromSourceSpan(diagnostic.Location),
                 LanguageDiagnosticSeverity.Error));

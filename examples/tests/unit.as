@@ -31,6 +31,8 @@ export func testEmpty() {
 
 
 export func testTypedDocument() {
+	var array = [0, 1, 2, 3];
+
 	var doc = tdoc Object {
 		Int8Array points [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
 		readonly age 32,
@@ -39,9 +41,11 @@ export func testTypedDocument() {
 		StringBuffer buff 'Hello ',
 		Vec2 vec {x 1000, y 2000, ext ['this', 'extend', 'members', 3000], o { k 1.1, p 2.2, i 3.3 } },
 		numbers {
-			INT_64 {  Int64 min -9223372036854775808, Int64 max 9223372036854775807 },
+			INT_64 { Int64 min -9223372036854775808, Int64 max 9223372036854775807 },
 			UINT_64 { UInt64 min 0, UInt64 max 18446744073709551615 }
-		}
+		},
+		int32 Player array[0]
+
 	};
 	doc.buff.append('Hanks');
 	console.log(JSON.stringify(doc));

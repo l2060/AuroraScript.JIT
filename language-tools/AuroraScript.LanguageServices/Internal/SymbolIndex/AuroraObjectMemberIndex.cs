@@ -211,6 +211,9 @@ internal sealed class AuroraObjectMemberIndex
     {
         switch (expression)
         {
+            case TypedDocumentExpression document:
+                VisitExpression(document.Value);
+                return;
             case AssignmentExpression assignment:
                 VisitAssignment(assignment);
                 VisitExpression(assignment.Right);

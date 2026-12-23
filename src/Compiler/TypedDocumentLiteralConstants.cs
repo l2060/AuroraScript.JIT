@@ -1,5 +1,6 @@
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Tokens;
+using AuroraScript.Runtime.Serialization;
 using System;
 
 namespace AuroraScript.Compiler
@@ -7,6 +8,26 @@ namespace AuroraScript.Compiler
     /// <summary>Shared by TDoc validation, constant folding and IL emission.</summary>
     internal static class TypedDocumentLiteralConstants
     {
+        // Both explicit and contextually typed arrays use the same range checks
+        // before the emitter is allowed to store a literal directly.
+        internal static string PackedElementError(string typeName, Expression value)
+        {
+            if (typeName == "BooleanArray")
+                return TryGetBoolean(value, out _) ? null : "BooleanArray elements must be true, false, 0, or 1.";
+            if (!TryGetNumber(value, out var number) || !double.IsFinite(number))
+                return $"{typeName} elements must be finite numbers.";
+            if (typeName is not ("Float32Array" or "Float64Array") && Math.Truncate(number) != number)
+                return $"{typeName} elements must be integers.";
+            var valid = typeName switch
+            {
+                "Int64Array" => TryGetInt64(value, out _),
+                "UInt64Array" => TryGetUInt64(value, out _),
+                _ => TypedDocumentBinder.TryGetPackedKind(typeName, out var kind) &&
+                    TypedDocumentBinder.IsPackedRange(kind, number)
+            };
+            return valid ? null : $"{typeName} element is outside its supported range.";
+        }
+
         internal static bool TryGetNumber(Expression expression, out double value)
         {
             if (!TryGetNumberToken(expression, out var token, out var negative))
@@ -21,7 +42,7 @@ namespace AuroraScript.Compiler
 
         internal static bool TryGetBoolean(Expression expression, out bool value)
         {
-            while (expression is TypedDocumentExpression { IsInterpolation: false } typed)
+            while (expression is TypedDocumentExpression { IsComputed: false } typed)
             {
                 expression = typed.Value;
             }
@@ -77,7 +98,7 @@ namespace AuroraScript.Compiler
             out NumberToken token,
             out bool negative)
         {
-            while (expression is TypedDocumentExpression { IsInterpolation: false } typed)
+            while (expression is TypedDocumentExpression { IsComputed: false } typed)
             {
                 expression = typed.Value;
             }

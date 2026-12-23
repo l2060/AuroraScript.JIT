@@ -94,7 +94,7 @@ internal static class ScriptSignatureQuery
         {
             case MapKeyValueExpression entry when entry.Key != null &&
                 SameRange(TextRange.FromSourceSpan(entry.Key.Range), definitionRange) &&
-                entry.Value is LambdaExpression lambda:
+                (entry.Value is TypedDocumentExpression document ? document.Value : entry.Value) is LambdaExpression lambda:
                 name = entry.Key.Value;
                 signature = lambda.Function.Signature;
                 return true;
@@ -132,6 +132,8 @@ internal static class ScriptSignatureQuery
                 return TryFindLambda(expression.Expression, definitionRange, out name, out signature);
             case Compiler.Ast.Statements.ReturnStatement returnStatement:
                 return TryFindLambda(returnStatement.Expression, definitionRange, out name, out signature);
+            case TypedDocumentExpression typed:
+                return TryFindLambda(typed.Value, definitionRange, out name, out signature);
             case MapExpression map:
                 for (var i = 0; i < map.Entries.Count; i++)
                 {

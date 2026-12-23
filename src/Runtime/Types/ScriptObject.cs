@@ -478,7 +478,7 @@ namespace AuroraScript.Runtime.Types
                 if (!meta.Writable && (!force || meta.ModuleConstant))
                     ThrowHelper.ThrowDisableWritable();
                 propertyFlags |= meta.Flags & preserve;
-                if (hiddenClass.DeclaredType is { } type && meta.Slot < type.Count)
+                if (hiddenClass.DeclaredType is { } type && type.HasContract(meta.Slot))
                 {
                     if (propertyFlags != meta.Flags || value.Reference is BondingAccessor)
                         throw new AuroraRuntimeException($"Cannot redefine declared field '{key}'.");
@@ -586,7 +586,7 @@ namespace AuroraScript.Runtime.Types
             {
                 EnsureWritable();
                 if (!meta.Writable) ThrowHelper.ThrowDisableWritable();
-                if (hiddenClass.DeclaredType is { } type && meta.Slot < type.Count)
+                if (hiddenClass.DeclaredType is { } type && type.HasContract(meta.Slot))
                     throw new AuroraRuntimeException($"Cannot delete declared field '{key}'.");
                 hiddenClass = hiddenClass.RemoveProperty(key);
                 propertyValues[meta.Slot] = default;
@@ -792,7 +792,7 @@ namespace AuroraScript.Runtime.Types
                 var descriptor = GetOwnProperty(meta.Slot);
                 if (target.hiddenClass.TryGet(key, out var targetMeta))
                 {
-                    if (target.hiddenClass.DeclaredType is { } type && targetMeta.Slot < type.Count)
+                    if (target.hiddenClass.DeclaredType is { } type && type.HasContract(targetMeta.Slot))
                     {
                         if (descriptor.IsAccessor) throw new AuroraRuntimeException($"Cannot redefine declared field '{key}'.");
                         target.SetPropertyDatum(context, key, property);

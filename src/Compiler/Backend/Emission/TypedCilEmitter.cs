@@ -2815,14 +2815,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return EmitExpression(expression.Value);
             }
 
-            // Interpolated TDoc values always pass through the shared binder.  In
-            // particular, an interpolation must not bypass the outer explicit type
-            // (Object/Array/PackedArray/Date/CLR alias).
-            if (expression.IsInterpolation)
+            if (expression.Kind == TypedDocumentValueKind.Expression ||
+                !IsBuiltInTDocTypeName(typeName) && FlowValueTypeFacts.IsCheckedTypeName(typeName))
+                return EmitBoundary(expression.Value, expression.Contract, StackValueKind.Datum);
+            if (expression.Kind == TypedDocumentValueKind.Construction)
             {
                 EmitBoundTypedLiteral(typeName, expression.Value);
                 return StackValueKind.Datum;
             }
+            if (expression.Value is MapExpression { ConstructedType: not null } initializer)
+                return EmitMap(initializer);
 
             // Keep the factory result as the declared CLR reference until an actual Datum boundary.
             if (!IsBuiltInTDocTypeName(typeName) &&
@@ -2848,7 +2850,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             // one of its elements is dynamic.  Validate that element through the
             // shared binder, but write it straight into the final packed storage
             // instead of first building a ScriptArray of ScriptDatum values.
-            if (ContainsTDocInterpolation(expression.Value) &&
+            if (ContainsTDocExpression(expression.Value) &&
                 FlowValueTypeFacts.TryGetPackedArrayType(typeName, out var packedArrayType) &&
                 expression.Value is ArrayLiteralExpression packedArrayValue &&
                 !HasSpread(packedArrayValue.Elements))
@@ -2856,11 +2858,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return EmitBoundTypedPackedArray(packedArrayValue, packedArrayType);
             }
 
-            // Other nested interpolations build their natural runtime shape and
+            // Other nested expressions build their natural runtime shape and
             // pass through the shared binder.  This keeps the outer explicit type
             // contract intact and prevents unchecked CIL narrowing.
-            if (ContainsTDocInterpolation(expression.Value) &&
-                typeName is not ("Regex" or "HashMap"))
+            if (ContainsTDocExpression(expression.Value) &&
+                typeName is not ("Regex" or "HashMap" or "Object" or "Array"))
             {
                 EmitBoundTypedLiteral(typeName, expression.Value);
                 return StackValueKind.Datum;
@@ -2939,11 +2941,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return EmitTypedPackedArray(expression.Value, FlowValueType.UInt64Array);
                 case "StringBuffer":
                 case "Path":
-                    if (expression.IsInterpolation)
-                    {
-                        EmitDatum(expression.Value);
-                        return StackValueKind.Datum;
-                    }
                     EmitTypedGlobalConstructor(typeName, expression.Value);
                     return StackValueKind.Datum;
                 case "Date":
@@ -2957,11 +2954,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                     EmitBoundTypedLiteral(typeName, expression.Value);
                     return StackValueKind.Datum;
                 case "Regex":
-                    if (expression.IsInterpolation)
-                    {
-                        EmitDatum(expression.Value);
-                        return StackValueKind.Datum;
-                    }
                     EmitTypedRegex(expression.Value);
                     return StackValueKind.Datum;
                 case "HashMap":
@@ -3093,33 +3085,33 @@ namespace AuroraScript.Compiler.Backend.Emission
                 "Int64Array" or "UInt64Array";
         }
 
-        private static bool ContainsTDocInterpolation(Expression value)
+        private static bool ContainsTDocExpression(Expression value)
         {
             if (value is TypedDocumentExpression tdoc)
             {
-                return tdoc.IsInterpolation || ContainsTDocInterpolation(tdoc.Value);
+                return tdoc.IsComputed || ContainsTDocExpression(tdoc.Value);
             }
             if (value is ArrayLiteralExpression array)
             {
                 for (var i = 0; i < array.Elements.Count; i++)
                 {
-                    if (ContainsTDocInterpolation(array.Elements[i])) return true;
+                    if (ContainsTDocExpression(array.Elements[i])) return true;
                 }
             }
             else if (value is MapExpression map)
             {
                 for (var i = 0; i < map.Entries.Count; i++)
                 {
-                    if (ContainsTDocInterpolation(map.Entries[i])) return true;
+                    if (ContainsTDocExpression(map.Entries[i])) return true;
                 }
             }
             else if (value is MapKeyValueExpression entry)
             {
-                return ContainsTDocInterpolation(entry.Value);
+                return ContainsTDocExpression(entry.Value);
             }
             else if (value is SpreadExpression spread)
             {
-                return ContainsTDocInterpolation(spread.Expression);
+                return ContainsTDocExpression(spread.Expression);
             }
             return false;
         }
@@ -3231,7 +3223,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             ArrayLiteralExpression array,
             FlowValueType arrayType)
         {
-            // Even in a native-direct method, an array containing interpolation is
+            // Even in a native-direct method, an array containing expressions is
             // a dynamic boundary.  Keep the wrapper here so it can be converted to
             // a ScriptDatum without rebuilding a temporary ScriptArray.
             var target = DeclareLocal(TypedRuntimeMetadata.PackedArray(arrayType).Items.DeclaringType);
@@ -3243,7 +3235,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             for (var i = 0; i < array.Elements.Count; i++)
             {
                 var value = array.Elements[i];
-                if (!ContainsTDocInterpolation(value))
+                if (!ContainsTDocExpression(value))
                 {
                     _il.Emit(OpCodes.Ldloc, target);
                     _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.PackedArray(arrayType).Items);
@@ -3252,6 +3244,18 @@ namespace AuroraScript.Compiler.Backend.Emission
                     continue;
                 }
 
+                var input = value is TypedDocumentExpression { Kind: TypedDocumentValueKind.Expression } element
+                    ? element.Value : value;
+                var accepted = arrayType switch
+                {
+                    FlowValueType.BooleanArray => FlowValueTypeFacts.NumberStorage | FlowValueType.Boolean,
+                    FlowValueType.Float32Array or FlowValueType.Float64Array => FlowValueTypeFacts.NumberStorage,
+                    _ => FlowValueTypeFacts.NumberStorage | FlowValueType.Int64 | FlowValueType.UInt64
+                };
+                var actual = GetDocumentInputType(input);
+                if (actual != FlowValueType.None && (accepted & actual) == 0)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Emission, input,
+                        $"TDoc type mismatch at {basePath}[{i}]: {arrayType} cannot store {actual}.", "AS2108");
                 _il.Emit(OpCodes.Ldloc, target);
                 EmitInt32(i);
                 EmitDatumAtTDocIndex(value, i);

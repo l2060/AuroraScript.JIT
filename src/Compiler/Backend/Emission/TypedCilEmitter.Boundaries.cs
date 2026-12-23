@@ -57,6 +57,21 @@ namespace AuroraScript.Compiler.Backend.Emission
                 ValidateBoundary(call.Arguments[i], target.Declaration.Parameters[i].DeclaredType);
         }
 
+        private FlowValueType GetDocumentInputType(Expression value)
+        {
+            // A generic call site can lose the return representation. Its declared
+            // contract still rules out incompatible field initializers.
+            var contract = value switch
+            {
+                FunctionCallExpression call => GetKnownFunction(call.Target)?.Declaration.ReturnType,
+                NameExpression name => GetBindingContract(_code.GetName(name)),
+                GetPropertyExpression property => GetStructuralFieldType(property),
+                _ => null
+            };
+            var declared = TypeReferenceFacts.GetFlowType(_module.Declaration, contract, _session.CompileSession.HostExports);
+            return declared == FlowValueType.None ? _code.GetExpressionType(value) : declared;
+        }
+
         private void ValidateBoundary(Expression value, TypeReference target)
         {
             if (target == null || value == null) return;
@@ -65,20 +80,22 @@ namespace AuroraScript.Compiler.Backend.Emission
                 CallableContractAnalyzer.ValidateCompatibility(value, function, signature);
             if (target.Declaration is TypeDeclaration shape)
                 ValidateScriptValue(value, shape, assertion: false);
-            var expected = TypeReferenceFacts.GetFlowType(_module.Declaration, target, _session.CompileSession.HostExports);
-            var actual = _code.GetPossibleValueTypes(value);
-            if (actual == FlowValueType.None || expected == FlowValueType.None) return;
-            var accepted = expected switch
+            var expected = TypeReferenceFacts.GetFlowType(_module.Declaration, target, _session.CompileSession.HostExports, out var native);
+            var actual = _typedDocumentPath != null ? GetDocumentInputType(value) : _code.GetPossibleValueTypes(value);
+            if (_typedDocumentPath != null && native != null)
             {
-                FlowValueType.Int32 or FlowValueType.UInt32 or FlowValueType.Number => FlowValueTypeFacts.NumberStorage,
-                FlowValueType.Int64 or FlowValueType.UInt64 => FlowValueTypeFacts.NumberStorage | FlowValueType.Int64 | FlowValueType.UInt64,
-                FlowValueType.Object => FlowValueType.Object | FlowValueTypeFacts.PackedArrays | FlowValueType.Null,
-                _ when (expected & FlowValueTypeFacts.References) != 0 => expected | FlowValueType.Null,
-                _ => expected
-            };
-            if ((accepted & actual) == 0)
+                var source = _code.GetNativeObjectType(value);
+                if (value is MapExpression || _code.GetStructuralType(value) != null ||
+                    source != null && !native.ClrType.IsAssignableFrom(source.ClrType) &&
+                    !source.ClrType.IsAssignableFrom(native.ClrType))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
+                        $"TDoc type mismatch at {_typedDocumentPath}: expected {target.DisplayName}, actual {source?.TypeName ?? "Object"}.", "AS2108");
+            }
+            if (actual == FlowValueType.None || expected == FlowValueType.None) return;
+            if (!FlowValueTypeFacts.CanAssign(expected, actual))
                 throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
-                    $"Type mismatch: expected {target.DisplayName}, actual {_code.GetExpressionType(value)}.", "AS2108");
+                    (_typedDocumentPath == null ? "Type mismatch" : $"TDoc type mismatch at {_typedDocumentPath}") +
+                    $": expected {target.DisplayName}, actual {(_typedDocumentPath == null ? _code.GetExpressionType(value) : actual)}.", "AS2108");
             if (TypedDocumentLiteralConstants.TryGetNumber(value, out var number) &&
                 (NarrowIntegerInfo.For(target.Name) is { } narrow && !narrow.Accepts(number) ||
                  expected == FlowValueType.Int32 && !TypeCheckOps.IsInt32(number) ||

@@ -77,9 +77,17 @@ namespace AuroraScript.Compiler.Backend.Code
                     Definitions[i] = new(1);
                     if (slot.Declaration is VariableDeclaration { Initializer: null })
                         (UnobservedInitialNulls ??= new bool[slots.Length])[i] = true;
-                    if (!binding.Function.IsModuleInitializer && slot.Declaration is VariableDeclaration { DeclaredType: null, Initializer: MapExpression { ConstructedType: null } map } &&
-                        IndexFields(map) is { } fields)
-                        (_fields ??= new())[i] = fields;
+                    if (!binding.Function.IsModuleInitializer && slot.Declaration is VariableDeclaration { DeclaredType: null } local)
+                    {
+                        var map = local.Initializer switch
+                        {
+                            MapExpression { ConstructedType: null } plain => plain,
+                            TypedDocumentExpression { TypeName: null or "Object", Value: MapExpression document } => document,
+                            _ => null
+                        };
+                        if (map != null && IndexFields(map) is { } fields)
+                            (_fields ??= new())[i] = fields;
+                    }
                 }
                 if (UnobservedInitialNulls != null) _assigned = new bool[slots.Length];
                 if (binding.Function.HasDefaultParameters)
@@ -195,7 +203,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 var result = new Dictionary<string, Expression>(StringComparer.Ordinal);
                 foreach (var item in map.Entries)
                 {
-                    if (item is not MapKeyValueExpression { ReadOnly: false } entry ||
+                    if (item is not MapKeyValueExpression entry ||
                         string.IsNullOrEmpty(entry.Key?.Value) || !result.TryAdd(entry.Key.Value, entry.Value)) return null;
                 }
                 return result;
@@ -227,7 +235,8 @@ namespace AuroraScript.Compiler.Backend.Code
                 Dictionary<int, Dictionary<string, Expression>> result = null;
                 foreach (var (slot, fields) in _fields)
                 {
-                    if (!Candidates[slot] || WrittenLocals[slot] != LocalWriteKind.None || fields.Count == 0) continue;
+                    if (!Candidates[slot] || WrittenLocals[slot] != LocalWriteKind.None || fields.Count == 0 ||
+                        _binding.Function.LocalSlots[slot].Declaration is VariableDeclaration { Initializer: TypedDocumentExpression }) continue;
                     bool eligible = true;
                     foreach (var value in fields.Values)
                     {

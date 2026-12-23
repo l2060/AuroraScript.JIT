@@ -38,8 +38,9 @@ public sealed class FormattingFeatureTests
             Int64 min -9223372036854775808,
             negative -2.5,
             nested { Int64 min -9223372036854775808 },
-            value $(n-1),
-            other $((tdoc Int64 -2)+n-1),
+            Number value n-1,
+            result n-1,
+            Int64 other (tdoc Int64 -2)+n-1,
             };
             var tail=n-1;
             """;
@@ -49,10 +50,11 @@ public sealed class FormattingFeatureTests
         Assert.Contains("scalar = tdoc Int64 -9223372036854775808", formatted);
         Assert.Contains("Int64 min -9223372036854775808", formatted);
         Assert.Contains("negative -2.5", formatted);
-        Assert.Contains("$(n - 1)", formatted);
-        Assert.Contains("$((tdoc Int64 -2) + n - 1)", formatted);
+        Assert.Contains("Number value n - 1", formatted);
+        Assert.Contains("result n - 1", formatted);
+        Assert.Contains("other (tdoc Int64 -2) + n - 1", formatted);
         Assert.Contains("tail = n - 1", formatted);
-        Assert.Empty(service.GetDiagnostics("limits.as", formatted));
+        Assert.Equal("AS2109", Assert.Single(service.GetDiagnostics("limits.as", formatted)).Code);
         Assert.Empty(service.FormatDocument("limits.as", formatted, new FormattingOptions()).Edits);
     }
 

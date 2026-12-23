@@ -69,6 +69,9 @@ namespace AuroraScript.Compiler.GlobalDeclarations
         public IReadOnlyDictionary<string, FunctionTypeDeclaration> CallableTypes { get; }
         public IReadOnlyList<ModuleDeclaration> Modules { get; }
 
+        public bool IsType(string name) =>
+            TryGet(name, out var declaration) && declaration.Kind == GlobalDeclarationKind.Type;
+
         public bool TryGet(string name, out GlobalDeclarationInfo declaration)
         {
             return Declarations.TryGetValue(name, out declaration);

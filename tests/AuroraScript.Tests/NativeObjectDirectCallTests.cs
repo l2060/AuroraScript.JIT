@@ -443,8 +443,17 @@ public sealed class NativeObjectDirectCallTests
                 var int32 damage = player.hp - 70;
                 return player.hit(damage);
             }
+            type Record { PlainVec2 p; }
+            export native func inferredX(Number x) Number {
+                var d = tdoc Object { p new PlainVec2(x, 4) };
+                return d.p.x;
+            }
+            export native func declaredX(Number x) Number {
+                var d = tdoc Record { p [x, 4] };
+                return d.p.x;
+            }
             export native func documentX(Number x) Number {
-                var p = tdoc PlainVec2 [$(x), 4];
+                var p = tdoc PlainVec2 [x, 4];
                 return p.x;
             }
             export native func point(Number x) Number {
@@ -487,6 +496,11 @@ public sealed class NativeObjectDirectCallTests
         Require(context, 0x7B, nameof(Actor), nameof(Actor.Hp));
         Require(context, 0x6F, nameof(Actor), nameof(Actor.Hit));
         AssertNoCallsTo(reader, context, nameof(ScriptDatum), "FromHostReference");
+        foreach (var name in new[] { "inferredX", "declaredX" })
+        {
+            ScriptAssert.Equal(7, domain.Execute("TEST", name, ScriptDatum.FromNumber(7)));
+            Require(Body(name + "$native"), 0x7B, nameof(PlainVec2), nameof(PlainVec2.X));
+        }
         var document = Body("documentX$native");
         Require(document, 0x7B, nameof(PlainVec2), nameof(PlainVec2.X));
         Require(document, 0x28, "TypedDocumentBinder", "CreateNativeTypedDocument");

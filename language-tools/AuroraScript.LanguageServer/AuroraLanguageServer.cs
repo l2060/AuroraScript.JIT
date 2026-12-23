@@ -1,5 +1,6 @@
 using AuroraScript.LanguageServer.Protocol;
 using AuroraScript.LanguageServices;
+using AuroraScript.LanguageServices.Text;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -63,6 +64,8 @@ public sealed class AuroraLanguageServer : IDisposable
                 return Respond(id, HandleReferences(parameters));
             case "textDocument/rename":
                 return Respond(id, HandleRename(parameters));
+            case "textDocument/codeAction":
+                return Respond(id, HandleCodeActions(parameters));
             case "textDocument/formatting":
                 return Respond(id, HandleFormatting(parameters));
             case "textDocument/semanticTokens/full":
@@ -209,6 +212,42 @@ public sealed class AuroraLanguageServer : IDisposable
         var uri = LspMapper.ReadTextDocumentUri(parameters);
         var result = _languageService.GetSemanticTokens(SourceName(uri));
         return LspMapper.SemanticTokens(result, omitNumbers: VisualStudio);
+    }
+
+    private JsonArray HandleCodeActions(JsonObject parameters)
+    {
+        var actions = new JsonArray();
+        if (parameters["context"]?["only"] is JsonArray kinds &&
+            !System.Linq.Enumerable.Any(kinds, kind => kind?.GetValue<string>() == "quickfix"))
+            return actions;
+        var uri = LspMapper.ReadTextDocumentUri(parameters);
+        var range = parameters["range"]!.AsObject();
+        var start = LspMapper.PositionValue(range["start"]!.AsObject());
+        var end = LspMapper.PositionValue(range["end"]!.AsObject());
+        // Recompute against the open buffer. A client can send stale diagnostics.
+        foreach (var diagnostic in _languageService.GetDiagnostics(SourceName(uri)))
+        {
+            if (diagnostic.QuickFixes.Count == 0 || Before(end, diagnostic.Range.Start) ||
+                Before(diagnostic.Range.End, start)) continue;
+            foreach (var fix in diagnostic.QuickFixes)
+            {
+                actions.Add(new JsonObject
+                {
+                    ["title"] = fix.Title,
+                    ["kind"] = "quickfix",
+                    ["isPreferred"] = fix.IsPreferred,
+                    ["diagnostics"] = new JsonArray(LspMapper.Diagnostic(diagnostic)),
+                    ["edit"] = new JsonObject
+                    {
+                        ["changes"] = new JsonObject { [uri] = LspMapper.TextEdits(new[] { fix.Edit }) }
+                    }
+                });
+            }
+        }
+        return actions;
+
+        static bool Before(TextPosition a, TextPosition b) =>
+            a.Line < b.Line || a.Line == b.Line && a.Character < b.Character;
     }
 
     private JsonNode HandleFormatting(JsonObject parameters)
@@ -385,6 +424,7 @@ public sealed class AuroraLanguageServer : IDisposable
                 ["referencesProvider"] = true,
                 ["renameProvider"] = true,
                 ["documentFormattingProvider"] = true,
+                ["codeActionProvider"] = true,
                 ["semanticTokensProvider"] = new JsonObject
                 {
                     ["legend"] = LspMapper.SemanticTokenLegend(),

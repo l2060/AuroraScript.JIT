@@ -18,6 +18,7 @@ internal sealed class AuroraWorkspaceIndex
     private readonly AuroraParseService _parseService;
     private readonly AuroraWorkspaceSnapshot _snapshot;
     private readonly AuroraWorkspaceIndexCache? _cache;
+    private GlobalDeclarationIndex? _globals;
     private readonly Dictionary<string, AuroraModuleIndex> _modules = new(PathComparer);
     private readonly HashSet<string> _visiting = new(PathComparer);
 
@@ -64,9 +65,10 @@ internal sealed class AuroraWorkspaceIndex
         AuroraParseService parseService,
         AuroraWorkspaceSnapshot snapshot,
         string rootPath,
-        AuroraWorkspaceIndexCache? cache)
+        AuroraWorkspaceIndexCache? cache,
+        GlobalDeclarationIndex? globals = null)
     {
-        var index = ForDocument(parseService, snapshot, rootPath, cache);
+        var index = ForDocument(parseService, snapshot, rootPath, cache, globals);
         foreach (var path in index._snapshot.Documents.Keys)
         {
             index.EnsureModule(path);
@@ -80,9 +82,10 @@ internal sealed class AuroraWorkspaceIndex
         AuroraParseService parseService,
         AuroraWorkspaceSnapshot snapshot,
         string rootPath,
-        AuroraWorkspaceIndexCache? cache)
+        AuroraWorkspaceIndexCache? cache,
+        GlobalDeclarationIndex? globals = null)
     {
-        var index = new AuroraWorkspaceIndex(parseService, snapshot, cache);
+        var index = new AuroraWorkspaceIndex(parseService, snapshot, cache) { _globals = globals };
         index.EnsureModule(rootPath);
         return index;
     }
@@ -125,7 +128,9 @@ internal sealed class AuroraWorkspaceIndex
                 return cachedModule;
             }
 
-            var parseResult = _parseService.ParseText(path, text, _snapshot.BaseDirectory, _snapshot);
+            if (_globals == null && text.Contains("tdoc", StringComparison.Ordinal))
+                _globals = AuroraLanguageService.BuildGlobalDeclarationIndex(_snapshot);
+            var parseResult = _parseService.ParseText(path, text, _snapshot.BaseDirectory, _snapshot, _globals);
             if (parseResult.Module == null)
             {
                 return null;

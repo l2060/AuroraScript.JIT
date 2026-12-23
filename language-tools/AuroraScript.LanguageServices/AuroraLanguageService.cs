@@ -161,29 +161,51 @@ public sealed class AuroraLanguageService : IDisposable
             return new AuroraParseResult(null, Array.Empty<LanguageDiagnostic>());
         }
 
-        return _parseService.ParseText(normalizedPath, text, _workspace.BaseDirectory, _workspace.CreateSnapshot());
+        GlobalDeclarationIndex globals;
+        lock (_indexLock) globals = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath).Index;
+        return _parseService.ParseText(normalizedPath, text, _workspace.BaseDirectory, _workspace.CreateSnapshot(), globals);
     }
 
     public IReadOnlyList<LanguageDiagnostic> GetDiagnostics(string sourceName, string sourceText, string? baseDirectory = null)
     {
         var parseResult = ParseText(sourceName, sourceText, baseDirectory);
-        var analyzer = new AuroraSemanticAnalyzer(_builtins);
-        return AppendGlobalDiagnostics(analyzer.Analyze(parseResult).Diagnostics, baseDirectory, sourceName, sourceText, null);
+        var diagnostics = AnalyzeDocument(parseResult, sourceName, sourceText, baseDirectory, null);
+        return AppendGlobalDiagnostics(diagnostics, baseDirectory, sourceName, sourceText, null);
     }
 
     public IReadOnlyList<LanguageDiagnostic> GetDiagnostics(string path)
     {
-        if (!TryGetWorkspaceText(path, out var normalizedPath, out _))
+        if (!TryGetWorkspaceText(path, out var normalizedPath, out var text))
         {
             return Array.Empty<LanguageDiagnostic>();
         }
 
-        var parseResult = ParseDocument(path);
-        var analyzer = new AuroraSemanticAnalyzer(_builtins);
-        var diagnostics = analyzer.Analyze(parseResult).Diagnostics;
-        GlobalDeclarationIndex globalIndex;
-        lock (_indexLock) globalIndex = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath).Index;
-        return AppendGlobalDiagnostics(diagnostics, globalIndex, normalizedPath);
+        AmbientContractCatalog ambient;
+        lock (_indexLock) ambient = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath);
+        var parseResult = _parseService.ParseText(normalizedPath, text, _workspace.BaseDirectory, _workspace.CreateSnapshot(), ambient.Index);
+        var diagnostics = AnalyzeDocument(parseResult, normalizedPath, text, _workspace.BaseDirectory, ambient);
+        return AppendGlobalDiagnostics(diagnostics, ambient.Index, normalizedPath);
+    }
+
+    private IReadOnlyList<LanguageDiagnostic> AnalyzeDocument(AuroraParseResult parsed, string path, string text,
+        string? baseDirectory, AmbientContractCatalog? ambient)
+    {
+        if (parsed.Diagnostics is not [{ Code: "AS2110" } error])
+            return new AuroraSemanticAnalyzer(_builtins).Analyze(parsed, ambient).Diagnostics;
+
+        // The compiler rejected a type prefix, so there is no AST to query.
+        // Preview the quoted key in memory to infer the alternative expression.
+        var range = error.Range;
+        var start = TextPositionMapper.ToOffset(text, range.Start);
+        var end = TextPositionMapper.ToOffset(text, range.End);
+        var name = text[start..end];
+        var quote = LanguageQuickFix.QuoteTDocName(name, range);
+        var preview = text[..start] + quote.Edit.NewText + text[end..];
+        var module = _parseService.ParseText(path, preview, baseDirectory, null, ambient?.Index, resolveImports: false).Module;
+        var type = module != null && AstQuery.Find(module, range.Start)?.Expression is MapKeyValueExpression entry &&
+            entry.Value is TypedDocumentExpression value
+            ? new ExpressionTypeResolver(module, _builtins, ambient).InferDocumentContract(value.Value) : null;
+        return new[] { error.WithTDocFixes(name, type) };
     }
 
     public HoverResult? GetHover(string sourceName, string sourceText, TextPosition position, string? baseDirectory = null)
@@ -650,7 +672,10 @@ public sealed class AuroraLanguageService : IDisposable
             return FormattingResult.Empty;
         }
 
-        return FormatDocument(normalizedPath, text, options);
+        GlobalDeclarationIndex? globals = null;
+        if (text.Contains("tdoc", StringComparison.Ordinal))
+            lock (_indexLock) globals = GetAmbientCatalog(CreateIndexSnapshot(), normalizedPath).Index;
+        return AuroraDocumentFormatter.Format(normalizedPath, text, options, globals);
     }
 
     private bool TryGetUserSymbolHover(
@@ -875,7 +900,7 @@ public sealed class AuroraLanguageService : IDisposable
         {
             var snapshot = CreateIndexSnapshot();
             ambient = GetAmbientCatalog(snapshot, path);
-            return AuroraWorkspaceIndex.ForDocument(_parseService, snapshot, path, _workspaceIndexCache);
+            return AuroraWorkspaceIndex.ForDocument(_parseService, snapshot, path, _workspaceIndexCache, ambient.Index);
         }
     }
 
@@ -884,7 +909,7 @@ public sealed class AuroraLanguageService : IDisposable
         lock (_indexLock)
         {
             var snapshot = CreateIndexSnapshot();
-            return AuroraWorkspaceIndex.Build(_parseService, snapshot, rootPath, _workspaceIndexCache);
+            return AuroraWorkspaceIndex.Build(_parseService, snapshot, rootPath, _workspaceIndexCache, GetAmbientCatalog(snapshot, rootPath).Index);
         }
     }
 
@@ -960,10 +985,12 @@ public sealed class AuroraLanguageService : IDisposable
             builder.AddFile(document.Path, document.Text);
             _globalSources.Add(document.Path, document.Text);
         }
+        // A changed ambient type can change the parse of an unchanged TDoc member.
+        _workspaceIndexCache.Clear();
         return _ambientCatalog = new AmbientContractCatalog(builder.ToIndex());
     }
 
-    private static GlobalDeclarationIndex BuildGlobalDeclarationIndex(AuroraWorkspaceSnapshot snapshot)
+    internal static GlobalDeclarationIndex BuildGlobalDeclarationIndex(AuroraWorkspaceSnapshot snapshot)
     {
         var builder = new GlobalDeclarationWorkspaceIndexBuilder(includeDocumentation: true);
         foreach (var document in snapshot.Documents.Values)

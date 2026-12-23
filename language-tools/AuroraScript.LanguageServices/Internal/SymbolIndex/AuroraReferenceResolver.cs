@@ -383,6 +383,9 @@ internal static class AuroraReferenceResolver
                 case ArrayLiteralExpression array:
                     for (var i = 0; i < array.Elements.Count; i++) Visit(array.Elements[i]);
                     return;
+                case TypedDocumentExpression document:
+                    Visit(document.Value);
+                    return;
                 case MapExpression map:
                     for (var i = 0; i < map.Entries.Count; i++) Visit(map.Entries[i]);
                     return;

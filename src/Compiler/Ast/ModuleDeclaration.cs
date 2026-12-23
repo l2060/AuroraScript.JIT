@@ -20,6 +20,7 @@ namespace AuroraScript.Compiler.Ast
         private List<FunctionTypeDeclaration> _functionTypes;
         private Dictionary<string, FunctionTypeDeclaration> _functionTypesByName;
         private List<TypeDeclaration> _types;
+        internal List<TypeDeclaration> AnonymousTypes { get; set; }
         private Dictionary<string, TypeDeclaration> _typesByName;
         private List<AmbientDeclaration> _ambientDeclarations;
         private Dictionary<string, AmbientDeclaration> _ambientDeclarationsByName;

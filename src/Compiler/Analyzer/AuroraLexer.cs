@@ -430,6 +430,12 @@ namespace AuroraScript.Compiler.Analyzer
 
         internal int TokenCount => this.tokens?.Count ?? 0;
 
+        internal Symbols GetSymbolAt(int index) => Symbols.FromId(this.tokens[index].SymbolId);
+
+        internal bool ContainsIdentifier(string name) => _nameIds.ContainsKey(name);
+
+        internal Token PeekToken(int offset) => Materialize(Math.Min(Position + offset, TokenCount - 1));
+
         internal LexerTokenInfo GetTokenInfo(int index)
         {
             var token = this.tokens[index];

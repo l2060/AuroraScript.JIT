@@ -1190,7 +1190,7 @@ var restored = TDoc.parse(TDoc.stringify(named));
 return [restored.label, packed.x, packed.y];
 ```
 
-The TDoc type-name prefix comes from `[NativeType]` through the engine catalog, so the implementation never declares its own script name. A NativeType that does not implement `INativeTypedDocument` is omitted from TDoc output (serialized as `null`) and is not a valid TDoc type name.
+The TDoc type-name prefix comes from `[NativeType]` through the engine catalog, so the implementation never declares its own script name. A registered NativeType can be assigned by reference in a script field such as `Actor owner player`. Without `INativeTypedDocument`, it cannot be constructed from TDoc data, and the writer omits such members or emits `null` at the root.
 
 When flow analysis proves a local always holds one native object type, the compiler stores that local as the CLR type (`Vec2`) instead of `ScriptDatum`. Proven `new`, field reads/writes, `++`/`--`, compound assignments such as `+=`, and method calls bind to CLR constructors, fields, and methods (`newobj` / `ldfld` / `stfld` / `callvirt`) without boxing through `ScriptDatum`. Typed parameters can also retain the native CLR reference. Unknown receivers use the dynamic property protocol.
 

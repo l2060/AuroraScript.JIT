@@ -15,13 +15,18 @@ namespace AuroraScript.Runtime
 
         private readonly Field[] _fields;
         private readonly string _identity;
+        private readonly bool _anonymous;
         private ScriptTypeDescriptor[] _registry;
         private HiddenClass _initial;
         private Dictionary<ScriptTypeDescriptor, int[]> _mappings;
 
-        public ScriptTypeDescriptor(string identity, int count)
+        // Persisted assemblies also target the two-argument constructor.
+        public ScriptTypeDescriptor(string identity, int count) : this(identity, count, false) { }
+
+        public ScriptTypeDescriptor(string identity, int count, bool anonymous)
         {
             _identity = identity;
+            _anonymous = anonymous;
             _fields = new Field[count];
         }
 
@@ -33,12 +38,14 @@ namespace AuroraScript.Runtime
 
         public static void Install(ScriptGlobal global, ScriptTypeDescriptor[] types)
         {
+            int named = types.Length;
+            while (named != 0 && types[named - 1]._anonymous) named--;
             var previous = global.ScriptTypes;
             if (previous != null)
             {
                 // Existing functions and instances retain their slot numbers on hot reload.
-                if (types.Length != previous.Length) throw LayoutChanged();
-                for (int i = 0; i < types.Length; i++)
+                if (named != 0 && previous.Length != named) throw LayoutChanged();
+                for (int i = 0; i < named; i++)
                 {
                     var before = previous[i];
                     var after = types[i];
@@ -47,24 +54,38 @@ namespace AuroraScript.Runtime
                         if (before._fields[j].Name != after._fields[j].Name ||
                             before._fields[j].Contract != after._fields[j].Contract) throw LayoutChanged();
                 }
-                return;
             }
-            foreach (var type in types)
+            else if (named != 0)
+                global.ScriptTypes = named == types.Length ? types : types[..named];
+
+            for (int index = previous == null ? 0 : named; index < types.Length; index++)
             {
-                type._registry = types;
+                var type = types[index];
+                type._registry = global.ScriptTypes;
                 var fields = new HiddenProperty[type.Count];
                 for (int i = 0; i < fields.Length; i++)
                     fields[i] = new HiddenProperty(type._fields[i].Name, new PropertyMeta((ushort)i,
                         PropertyFlags.Writable | PropertyFlags.Enumerable));
                 type._initial = new HiddenClass(type, fields);
+                if (type._anonymous)
+                    (global.AnonymousTypes ??= new(StringComparer.Ordinal)).TryAdd(type._identity, type);
             }
-            global.ScriptTypes = types;
 
             static AuroraRuntimeException LayoutChanged() =>
                 new("Script type layout changed. Create a new domain to load the new declarations.");
         }
 
+        public static ScriptTypeDescriptor GetAnonymous(ScriptGlobal global, string key) =>
+            global.AnonymousTypes[key];
+
         internal int Count => _fields.Length;
+
+        internal bool HasContract(int slot) => slot < Count && _fields[slot].Contract.Length != 0;
+
+        public static void MarkReadOnly(ScriptObject owner, string key)
+        {
+            owner.hiddenClass = owner.hiddenClass.AddProperty(key, PropertyFlags.Enumerable, out _);
+        }
 
         public ScriptObject Create(ScriptDatum[] values) => new(_initial, values);
 
@@ -72,6 +93,20 @@ namespace AuroraScript.Runtime
             value.Reference is BondingAccessor
                 ? throw new AuroraRuntimeException("Cannot use an accessor as a declared field.")
                 : value;
+
+        public static ScriptDatum CheckInitializer(ScriptObject owner, int slot, ScriptContext context,
+            ScriptDatum value, string path)
+        {
+            try
+            {
+                var type = owner.hiddenClass.DeclaredType;
+                return type.ValidateWrite(slot, context, RequireData(value));
+            }
+            catch (AuroraRuntimeException error)
+            {
+                throw new AuroraRuntimeException($"TDoc value at {path}: {error.Message}");
+            }
+        }
 
         internal ScriptDatum ValidateWrite(int slot, ScriptContext context, ScriptDatum value)
         {
@@ -113,6 +148,9 @@ namespace AuroraScript.Runtime
             owner.EnsureWritable();
             var actual = owner.hiddenClass.DeclaredType;
             if (actual != expected) slot = ResolveSlot(actual, expected, slot);
+            if (owner.hiddenClass != actual._initial &&
+                owner.hiddenClass.TryGet(actual._fields[slot].Name, out var meta) && !meta.Writable)
+                ThrowHelper.ThrowDisableWritable();
             owner.propertyValues[slot] = value;
             return value;
         }
@@ -127,7 +165,7 @@ namespace AuroraScript.Runtime
         // Only declarations participate. A dynamic extension never contributes a slot.
         private int[] Map(ScriptTypeDescriptor target)
         {
-            if (_registry != target._registry || Count < target.Count) return null;
+            if (_anonymous || target._anonymous || _registry != target._registry || Count < target.Count) return null;
             if (_mappings != null && _mappings.TryGetValue(target, out var cached)) return cached;
             int[] slots = new int[target.Count];
             for (int i = 0; i < slots.Length; i++)

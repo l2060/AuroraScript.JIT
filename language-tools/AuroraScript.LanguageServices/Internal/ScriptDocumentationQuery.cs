@@ -478,6 +478,8 @@ internal static class ScriptDocumentationQuery
                     }
                 }
                 return false;
+            case TypedDocumentExpression document:
+                return TryFindMemberDeclaration(document.Value, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case MapExpression map:
                 for (var i = 0; i < map.Entries.Count; i++)
                 {

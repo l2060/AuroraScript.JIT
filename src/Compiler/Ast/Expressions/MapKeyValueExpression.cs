@@ -12,6 +12,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
         }
 
 
+        internal Token InvalidTDocMemberName { get; init; }
         public readonly Token Key;
         public readonly Expression Value;
         public readonly bool ReadOnly;

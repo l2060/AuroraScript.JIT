@@ -62,7 +62,7 @@ internal static class AuroraShapeQuery
             items.Add(new CompletionItem(field.Name.Value,
                 method == null ? CompletionItemKind.Property : CompletionItemKind.Method,
                 method == null ? field.Type.DisplayName : FormatMethod(method),
-                documentation: AmbientDocumentation.Read(lines, field.Range)?.Summary, readOnly: false));
+                documentation: AmbientDocumentation.Read(lines, field.Range)?.Summary, readOnly: field.IsReadOnly));
         }
         return new CompletionResult(items);
     }
@@ -199,6 +199,11 @@ internal static class AuroraShapeQuery
         string? modulePath,
         out TypeDeclaration declaration)
     {
+        if (reference?.Declaration is TypeDeclaration { IsAnonymous: true } anonymous)
+        {
+            declaration = anonymous;
+            return true;
+        }
         declaration = null!;
         return reference != null && TryResolveScope(reference, index, ref module, ref modulePath) &&
             module.TryGetType(reference.Name, out declaration) &&
@@ -256,6 +261,13 @@ internal static class AuroraShapeQuery
         {
             name = entry.Key;
             return TryResolveType(module, type, index, sourcePath, out var owner) &&
+                owner.TryGetField(name.Value, out field);
+        }
+
+        if (context.Expression is MapKeyValueExpression { Parent: MapExpression { Parent: TypedDocumentExpression document } } member)
+        {
+            name = member.Key;
+            return TryGetShape(document, module, index, sourcePath, out var owner) &&
                 owner.TryGetField(name.Value, out field);
         }
 
@@ -579,6 +591,9 @@ internal static class AuroraShapeQuery
         resolvePath = usePath ?? string.Empty;
         switch (initializer)
         {
+            case TypedDocumentExpression document:
+                return new ExpressionTypeResolver(useModule, workspace: index, modulePath: usePath)
+                    .TryResolve(document, out reference, out resolveModule, out resolvePath);
             case MapExpression { ConstructedType: { } constructed }:
                 reference = constructed;
                 return true;

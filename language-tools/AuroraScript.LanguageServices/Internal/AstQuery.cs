@@ -87,6 +87,7 @@ internal static class AstQuery
                 Visit(expressionStatement.Expression, state);
                 return;
             case TypedDocumentExpression typedDocument:
+                VisitTypeReference(typedDocument.Type, state);
                 Visit(typedDocument.Value, state);
                 return;
             case IsExpression test:
@@ -160,7 +161,7 @@ internal static class AstQuery
                 VisitList(map.Entries, state);
                 return;
             case MapKeyValueExpression mapEntry:
-                if (mapEntry.Parent is MapExpression { ConstructedType: not null } &&
+                if (mapEntry.Parent is MapExpression { ConstructedType: not null } or MapExpression { Parent: TypedDocumentExpression } &&
                     mapEntry.Key.Range.Contains(state.Position))
                 {
                     state.Expression = mapEntry;

@@ -1,30 +1,27 @@
 namespace AuroraScript.Compiler.Ast.Expressions
 {
-    /// <summary>
-    /// Compile-time wrapper for a value written in the native TDoc literal
-    /// syntax. The wrapper carries the optional static type name; the runtime
-    /// value is emitted directly from <see cref="Value"/> and this node is not
-    /// retained by the runtime.
-    /// </summary>
+    internal enum TypedDocumentValueKind { Literal, Expression, Construction }
+
+    // Only construction accepts a data representation in place of an instance.
     internal sealed class TypedDocumentExpression : Expression
     {
-        internal TypedDocumentExpression(Expression value, string typeName, bool interpolation, Token typeToken = null)
+        internal TypedDocumentExpression(Expression value, TypeReference type, TypedDocumentValueKind kind)
         {
             Value = value;
-            TypeName = typeName;
-            IsInterpolation = interpolation;
-            TypeToken = typeToken;
-            if (value != null) value.Parent = this;
+            Type = type;
+            Kind = kind;
+            value.Parent = this;
         }
 
         public readonly Expression Value;
-        public readonly string TypeName;
-        public readonly bool IsInterpolation;
-        public readonly Token TypeToken;
+        public readonly TypedDocumentValueKind Kind;
+        public TypeReference Type { get; internal set; }
+        // Source spelling (e.g. Int64) and script boundary (int64) can differ.
+        public TypeReference Contract { get; internal set; }
+        public string TypeName => Type?.Name;
+        public Token TypeToken => Type?.Token;
+        public bool IsComputed => Kind != TypedDocumentValueKind.Literal;
 
-        public override void Accept(IAstVisitor visitor)
-        {
-            visitor.AcceptTypedDocumentExpression(this);
-        }
+        public override void Accept(IAstVisitor visitor) => visitor.AcceptTypedDocumentExpression(this);
     }
 }

@@ -90,7 +90,7 @@ public sealed class TextMateGrammarTests
         AssertPattern(repository, "tdoc", "keyword.modifier.readonly.tdoc.aurora", "readonly");
         AssertPattern(repository, "tdoc", "meta.tdoc.member.aurora", "id \"UX01\"");
         AssertPattern(repository, "tdoc", "meta.tdoc.member.aurora", "count -1");
-        AssertBeginPattern(repository, "tdoc", "meta.embedded.tdoc.expression.aurora", "$(value)");
+        AssertPattern(repository, "tdoc", "meta.tdoc.typed-member.aurora", "Number count n");
     }
 
     [Fact]
@@ -136,6 +136,13 @@ public sealed class TextMateGrammarTests
     }
 
     [Theory]
+    [InlineData("first arr[0]", "first", "arr")]
+    [InlineData("first arr [0]", "first", "arr")]
+    [InlineData("result value-1", "result", "value")]
+    [InlineData("result value - 1", "result", "value")]
+    [InlineData("Number first arr[0]", "Number", "first")]
+    [InlineData("Number first arr [0]", "Number", "first")]
+    [InlineData("score times(value)", "score", "times")]
     [InlineData("Vec2 vec { x 1000 }", "Vec2", "vec")]
     [InlineData("Int64 i64 9007199254740993", "Int64", "i64")]
     [InlineData("UInt64 ui64 9807199254740993", "UInt64", "ui64")]
@@ -163,6 +170,9 @@ public sealed class TextMateGrammarTests
             AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.member.aurora", type + " 42");
         }
         AssertPattern(repository, "tdoc", "meta.tdoc.member.aurora", "numbers { Int64 i64 1 }");
+        AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.typed-member.aurora", "score getScore()");
+        AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.typed-member.aurora", "score sum(1, 2)");
+        AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.typed-member.aurora", "return values[0]");
         AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.typed-member.aurora", "return values [0]");
         AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.typed-member.aurora", "var values = [0]");
     }

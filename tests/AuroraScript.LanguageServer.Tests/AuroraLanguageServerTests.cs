@@ -60,7 +60,56 @@ public sealed class AuroraLanguageServerTests
         Assert.NotNull(capabilities["signatureHelpProvider"]);
         Assert.True(capabilities["renameProvider"]!.GetValue<bool>());
         Assert.True(capabilities["documentFormattingProvider"]!.GetValue<bool>());
+        Assert.True(capabilities["codeActionProvider"]!.GetValue<bool>());
         Assert.NotNull(capabilities["semanticTokensProvider"]);
+    }
+
+    [Theory]
+    [InlineData("first arr[0]")]
+    [InlineData("first arr [0]")]
+    [InlineData("first (arr[0])")]
+    [InlineData("result value - 1")]
+    public async Task VisualStudioOffersPreferredTDocTypeEditAndDropsStaleActions(string member)
+    {
+        using var server = AuroraLanguageServerFactory.CreateDefault(visualStudio: true);
+        var source = "func f(Int32Array arr, Number value) { return tdoc { readonly " + member + " }; }";
+        var notification = await DidOpen(server, source);
+        var diagnostic = Assert.Single(PublishedDiagnostics(notification, TestUri))!;
+        Assert.Equal("AS2109", diagnostic["code"]!.GetValue<string>());
+        Assert.Equal(1, diagnostic["severity"]!.GetValue<int>());
+        var offset = source.IndexOf(member, StringComparison.Ordinal);
+        var actions = await Actions(offset + 2, "quickfix");
+        Assert.Equal(2, actions.Count);
+        Assert.True(actions[0]!["isPreferred"]!.GetValue<bool>());
+        Assert.Equal("quickfix", actions[0]!["kind"]!.GetValue<string>());
+        var edit = Assert.Single(actions[0]!["edit"]!["changes"]![TestUri]!.AsArray())!;
+        Assert.Equal("Number ", edit["newText"]!.GetValue<string>());
+        Assert.Equal(offset, edit["range"]!["start"]!["character"]!.GetValue<int>());
+        Assert.Equal(offset, edit["range"]!["end"]!["character"]!.GetValue<int>());
+        Assert.Empty(await Actions(0, "quickfix"));
+        Assert.Empty(await Actions(offset, "refactor"));
+        var changed = await DidChange(server, TestUri, source.Insert(offset, edit["newText"]!.GetValue<string>()), 2);
+        Assert.Empty(PublishedDiagnostics(changed, TestUri));
+        Assert.Empty(await Actions(offset, "quickfix"));
+
+        async Task<JsonArray> Actions(int column, string kind)
+        {
+            var position = new JsonObject { ["line"] = 0, ["character"] = column };
+            var response = await server.HandleAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0", ["id"] = 5, ["method"] = "textDocument/codeAction",
+                ["params"] = new JsonObject
+                {
+                    ["textDocument"] = new JsonObject { ["uri"] = TestUri },
+                    ["range"] = new JsonObject { ["start"] = position, ["end"] = position.DeepClone() },
+                    ["context"] = new JsonObject
+                    {
+                        ["only"] = new JsonArray(kind), ["diagnostics"] = new JsonArray(diagnostic.DeepClone())
+                    }
+                }
+            });
+            return response.Response!.Result!.AsArray();
+        }
     }
 
     [Fact]
@@ -985,6 +1034,46 @@ public sealed class AuroraLanguageServerTests
         var data = semanticTokens["data"]!.AsArray();
         Assert.NotEmpty(data);
         Assert.Equal(0, data.Count % 5);
+    }
+
+    [Fact]
+    public async Task VisualStudioClassifiesBothIndexSpellingsTheSameBeforeAndAfterFixing()
+    {
+        using var server = AuroraLanguageServerFactory.CreateDefault(visualStudio: true);
+        const string source = "func f(Int32Array arr) { return tdoc { first arr[0], first arr [0] }; }";
+        var opened = await DidOpen(server, source);
+        Assert.Equal(2, PublishedDiagnostics(opened, TestUri).Count);
+        var tokens = await ReadTokens();
+        foreach (var offset in new[] { source.IndexOf("first", StringComparison.Ordinal), source.LastIndexOf("first", StringComparison.Ordinal) })
+        {
+            Assert.Equal(AuroraSemanticTokenTypes.Type, tokens[offset]);
+            Assert.Equal(AuroraSemanticTokenTypes.MapKey, tokens[offset + "first ".Length]);
+        }
+
+        const string fixedSource = "func f(Int32Array arr) { return tdoc { Number first arr[0], Number second arr [0] }; }";
+        var changed = await DidChange(server, TestUri, fixedSource, 2);
+        Assert.Empty(PublishedDiagnostics(changed, TestUri));
+        tokens = await ReadTokens();
+        Assert.Equal(AuroraSemanticTokenTypes.MapKey, tokens[fixedSource.IndexOf("first", StringComparison.Ordinal)]);
+        Assert.Equal(AuroraSemanticTokenTypes.MapKey, tokens[fixedSource.IndexOf("second", StringComparison.Ordinal)]);
+
+        async Task<System.Collections.Generic.Dictionary<int, int>> ReadTokens()
+        {
+            var response = await Request(server, 82, "textDocument/semanticTokens/full", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = TestUri }
+            });
+            var data = response.Response!.Result!.AsObject()["data"]!.AsArray();
+            var tokensByColumn = new System.Collections.Generic.Dictionary<int, int>();
+            int column = 0;
+            for (int i = 0; i < data.Count; i += 5)
+            {
+                Assert.Equal(0, data[i]!.GetValue<int>());
+                column += data[i + 1]!.GetValue<int>();
+                tokensByColumn.Add(column, data[i + 3]!.GetValue<int>());
+            }
+            return tokensByColumn;
+        }
     }
 
     [Fact]

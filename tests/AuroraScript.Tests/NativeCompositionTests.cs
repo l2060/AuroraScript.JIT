@@ -43,7 +43,7 @@ public sealed class NativeCompositionTests
         var engine = await Build(workspace, mode, """
             const pair = tdoc PlainVec2 [3, 4];
             export func literal(n) {
-                var x = tdoc PlainRecord { n $(n), readonly label "keep", PlainVec2 point [3, 4], PlainCode tag 27 };
+                var x = tdoc PlainRecord { n n, readonly label "keep", PlainVec2 point [3, 4], PlainCode tag 27 };
                 x.extra = pair.sum;
                 return x;
             }
@@ -55,10 +55,10 @@ public sealed class NativeCompositionTests
             export func remove(x) { delete x.label; }
             export func again(x) { return TDoc.parse(TDoc.stringify(x)); }
             export func cycle(x) { x.back = x; return TDoc.stringify(x); }
-            export func same(x) { return tdoc PlainRecord $(x); }
-            export func convert(x) { return tdoc PlainRecord $({n: x, a: 7}); }
-            export func pairSum(x) { return (tdoc PlainVec2 $(x)).sum; }
-            export func code(n) { var c = tdoc PlainCode $(n); return c.code; }
+            export func same(x) { return tdoc PlainRecord(x); }
+            export func convert(x) { return tdoc PlainRecord({n: x, a: 7}); }
+            export func pairSum(x) { return (tdoc PlainVec2(x)).sum; }
+            export func code(n) { var c = tdoc PlainCode(n); return c.code; }
             export native func direct() Number {
                 var p = tdoc PlainVec2 [2, 3];
                 var v = tdoc PlainCode 11;
@@ -92,6 +92,21 @@ public sealed class NativeCompositionTests
         ScriptAssert.Equal(9, domain.Execute("TEST", "pairSum", TypedDocumentSerializer.Deserialize(engine, "[4, 5]")));
         engine.ClearDynamicMembers(record);
         Assert.DoesNotContain("label", TypedDocumentSerializer.Serialize(engine, value));
+    }
+
+    [Fact]
+    public async Task DocumentAssignmentsKeepRegisteredNativeReferencesWithoutAReader()
+    {
+        using var workspace = new TestWorkspace();
+        var engine = await Build(workspace, CompilationMode.Dynamic, """
+            export func run(Boss b) {
+                var doc = tdoc Object { Actor owner b, target b.self() };
+                return [doc.owner == b, doc.target == b, doc.owner.hit(10), TDoc.stringify(doc)];
+            }
+            """, typeof(Actor), typeof(Boss));
+        using var domain = engine.CreateDomain();
+        ScriptAssert.Equal(new object[] { true, true, 95, "{}" },
+            domain.Execute("TEST", "run", engine.ToNativeDatum(new Boss())));
     }
 
     [Fact]

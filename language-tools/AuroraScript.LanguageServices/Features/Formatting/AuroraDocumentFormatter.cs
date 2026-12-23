@@ -1,5 +1,9 @@
 using AuroraScript.Compiler;
+using AuroraScript.Compiler.Analyzer;
+using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.GlobalDeclarations;
 using AuroraScript.Compiler.Syntax;
+using AuroraScript.Source;
 using AuroraScript.LanguageServices.Parsing;
 using AuroraScript.LanguageServices.Text;
 using System;
@@ -10,7 +14,7 @@ namespace AuroraScript.LanguageServices.Features.Formatting;
 
 internal static class AuroraDocumentFormatter
 {
-    public static FormattingResult Format(string sourceName, string sourceText, FormattingOptions options)
+    public static FormattingResult Format(string sourceName, string sourceText, FormattingOptions options, GlobalDeclarationIndex? globals = null)
     {
         sourceText ??= string.Empty;
         options ??= new FormattingOptions();
@@ -29,7 +33,7 @@ internal static class AuroraDocumentFormatter
         var protectedLines = new bool[lines.Count];
         var blockStringLines = new bool[lines.Count];
         var tokens = new List<FormatToken>();
-        CollectTokens(sourceText, sourceName, lines.Count, protectedLines, blockStringLines, tokens);
+        CollectTokens(sourceText, sourceName, lines.Count, protectedLines, blockStringLines, tokens, globals);
 
         var lineIndents = ComputeLineIndents(lines.Count, protectedLines, tokens);
         var formatted = BuildFormattedText(sourceText, lines, protectedLines, blockStringLines, lineIndents, tokens, options);
@@ -50,12 +54,13 @@ internal static class AuroraDocumentFormatter
         int lineCount,
         bool[] protectedLines,
         bool[] blockStringLines,
-        List<FormatToken> tokens)
+        List<FormatToken> tokens,
+        GlobalDeclarationIndex? globals)
     {
         var scanner = new AuroraSyntaxScanner(sourceText, sourceName);
         var documentRoot = AuroraParseService.IsTypedDocumentPath(sourceName);
-        var contexts = new Stack<(bool IsDocument, int ClosingSymbol)>();
-        var previousDollar = false;
+        var starts = !documentRoot && sourceText.Contains("tdoc", StringComparison.Ordinal)
+            ? DocumentValueStarts.Scan(sourceName, sourceText, globals) : null;
         while (scanner.TryRead(out var element))
         {
             if (element.IsToken)
@@ -77,52 +82,58 @@ internal static class AuroraDocumentFormatter
                     MarkProtectedLines(protectedLines, token.StartLine + 1, token.EndLine);
                 }
 
-                var hasContext = contexts.TryPeek(out var context);
-                var inDocument = hasContext ? context.IsDocument : documentRoot;
                 tokens.Add(new FormatToken(
                     token.StartLine - 1,
                     token.Offset,
                     token.Length,
                     token.Kind,
                     token.SymbolId,
-                    inDocument && token.SymbolId == Symbols.OP_SUBTRACT.Id));
-
-                // An inline TDoc ends after its scalar or outer container. Interpolation
-                // temporarily restores script spacing, including nested expressions.
-                if (!inDocument && token.SymbolId == Symbols.KW_TDOC.Id)
-                {
-                    contexts.Push((true, -1));
-                }
-                else if (IsOpeningSymbol(token.SymbolId))
-                {
-                    if (hasContext && context.ClosingSymbol == -1) contexts.Pop();
-                    if (inDocument || contexts.Count > 0)
-                    {
-                        var interpolation = previousDollar && token.SymbolId == Symbols.PT_LEFTPARENTHESIS.Id;
-                        var closing = token.SymbolId == Symbols.PT_LEFTBRACE.Id ? Symbols.PT_RIGHTBRACE.Id
-                            : token.SymbolId == Symbols.PT_LEFTBRACKET.Id ? Symbols.PT_RIGHTBRACKET.Id
-                            : Symbols.PT_RIGHTPARENTHESIS.Id;
-                        contexts.Push((inDocument && !interpolation, closing));
-                    }
-                }
-                else if (hasContext && IsClosingSymbol(token.SymbolId) && token.SymbolId == context.ClosingSymbol)
-                {
-                    contexts.Pop();
-                }
-                else if (hasContext && context.ClosingSymbol == -1 &&
-                    token.Kind is SyntaxTokenKind.Number or SyntaxTokenKind.String or
-                        SyntaxTokenKind.StringBlock or SyntaxTokenKind.Boolean or SyntaxTokenKind.Null)
-                {
-                    contexts.Pop();
-                }
-                previousDollar = token.Kind == SyntaxTokenKind.Identifier &&
-                    token.Length == 1 && sourceText[token.Offset] == '$';
+                    documentRoot && token.SymbolId == Symbols.OP_SUBTRACT.Id ||
+                    starts?.Contains(token.Offset) == true));
             }
             else if (element.Trivia.Kind == SyntaxTriviaKind.BlockComment &&
                 element.Trivia.EndLine > element.Trivia.StartLine)
             {
                 MarkProtectedLines(protectedLines, element.Trivia.StartLine + 1, element.Trivia.EndLine);
             }
+        }
+    }
+
+    // A minus after an identifier may start a typed literal or continue an
+    // expression. Use the parser's decision without resolving imports.
+    private sealed class DocumentValueStarts : IAstVisitor
+    {
+        private readonly HashSet<int> _offsets = new();
+
+        public static HashSet<int> Scan(string sourceName, string text, GlobalDeclarationIndex? globals)
+        {
+            var visitor = new DocumentValueStarts();
+            try
+            {
+                var source = new MemorySource(Environment.CurrentDirectory, sourceName, text);
+                using var lexer = new AuroraLexer(source.BaseDirectory, source);
+                var parser = new AuroraParser(lexer, EngineOptions.Default)
+                {
+                    ReportTDocMemberError = static _ => { },
+                    IsExternalTDocType = (globals ?? GlobalDeclarationIndex.Empty).IsType
+                };
+                parser.Parse().Accept(visitor);
+            }
+            catch (AuroraCompilationException)
+            {
+                // Formatting incomplete buffers still uses the ordinary token rules.
+            }
+            return visitor._offsets;
+        }
+
+        // The formatter treats a string template as a single protected token.
+        protected override void VisitTemplateStringExpression(TemplateStringExpression node) { }
+
+        protected override void VisitTypedDocumentExpression(TypedDocumentExpression node)
+        {
+            if (node.Parent is MapKeyValueExpression || node.Kind == TypedDocumentValueKind.Literal)
+                _offsets.Add(node.Value.Range.Offset);
+            base.VisitTypedDocumentExpression(node);
         }
     }
 
@@ -444,7 +455,13 @@ internal static class AuroraDocumentFormatter
         out bool requiredSpace)
     {
         requiredSpace = false;
-        if (previous.IsDocumentNumberSign && current.Kind == SyntaxTokenKind.Number)
+        if (current.IsDocumentValueStart && IsWordLike(previous))
+        {
+            requiredSpace = true;
+            return true;
+        }
+        if (previous.IsDocumentValueStart && previous.SymbolId == Symbols.OP_SUBTRACT.Id &&
+            current.Kind == SyntaxTokenKind.Number)
         {
             return true;
         }
@@ -688,7 +705,7 @@ internal static class AuroraDocumentFormatter
         int Length,
         SyntaxTokenKind Kind,
         int SymbolId,
-        bool IsDocumentNumberSign)
+        bool IsDocumentValueStart)
     {
         public int EndOffset => Offset + Length;
     }

@@ -340,7 +340,12 @@ internal static class SemanticTokenScanner
         SemanticTokenBuilder builder)
     {
         using var lexer = new AuroraLexer(baseDirectory, new MemorySource(baseDirectory, fullPath, sourceText));
-        var parser = new AuroraParser(lexer, EngineOptions.Default);
+        var parser = new AuroraParser(lexer, EngineOptions.Default)
+        {
+            ReportTDocMemberError = static _ => { },
+            IsExternalTDocType = name => externalSymbols != null &&
+                externalSymbols.TryResolveGlobal(name, out var kind) && kind == AuroraSemanticTokenTypes.Type
+        };
         var module = AuroraParseService.IsTypedDocumentPath(fullPath)
             ? parser.ParseTDocDocument()
             : parser.Parse();
@@ -971,8 +976,13 @@ internal static class SemanticTokenScanner
                 if (entry is MapKeyValueExpression property)
                 {
                     _builder.AddToken(property.ReadOnlyToken, AuroraSemanticTokenTypes.Keyword, SemanticTokenPriority.Ast);
-                    _builder.AddToken(property.Key, AuroraSemanticTokenTypes.MapKey, SemanticTokenPriority.Ast);
                     property.Value.Accept(this);
+                    // A recovered expression serves quick fixes only. Color the
+                    // original tokens as a declaration, even for an unknown type.
+                    if (property.InvalidTDocMemberName != null)
+                        _builder.AddToken(property.Key, AuroraSemanticTokenTypes.Type, SemanticTokenPriority.Ast);
+                    _builder.AddToken(property.InvalidTDocMemberName ?? property.Key,
+                        AuroraSemanticTokenTypes.MapKey, SemanticTokenPriority.Ast);
                 }
                 else
                 {

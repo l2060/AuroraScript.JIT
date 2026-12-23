@@ -7,6 +7,8 @@ using AuroraScript.Compiler.GlobalDeclarations;
 using AuroraScript.Core;
 using AuroraScript.Runtime;
 using AuroraScript.Runtime.Types;
+using AuroraScript.Runtime.Serialization;
+using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
 
@@ -49,6 +51,7 @@ namespace AuroraScript.Compiler.Analyzer
 
         private void Apply()
         {
+            _module.AnonymousTypes = null;
             _module.Accept(this);
         }
 
@@ -93,11 +96,117 @@ namespace AuroraScript.Compiler.Analyzer
             base.VisitVarDeclaration(node);
         }
 
+        protected override void VisitTypedDocumentExpression(TypedDocumentExpression node)
+        {
+            // Resolve static names after linking, independent of local variables.
+            var type = node.Type;
+            if (type != null)
+            {
+                if (type.Name is "Int64" or "UInt64")
+                    type = new TypeReference(new IdentifierToken { Value = type.Name == "Int64" ? "int64" : "uint64", Range = type.Token.Range });
+                if (type.Declaration == null) ValidateReference(type);
+                node.Contract = type;
+            }
+
+            if (node.Kind != TypedDocumentValueKind.Expression)
+            {
+                if (type?.Declaration is TypeDeclaration script)
+                {
+                    if (node.Value is not MapExpression map || node.IsComputed)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
+                            $"TDoc script type '{type.DisplayName}' requires an object initializer.");
+                    map.ConstructedType = type;
+                    foreach (MapKeyValueExpression entry in map.Entries)
+                    {
+                        if (!script.TryGetField(entry.Key.Value, out var field)) continue;
+                        var child = (TypedDocumentExpression)entry.Value;
+                        if (child.Type != null || child.IsComputed) continue;
+                        ApplyDocumentContext(child, field);
+                    }
+                }
+                else if (node.Value is MapExpression obj && !node.IsComputed && node.TypeName is null or "Object")
+                {
+                    BindDocumentFields(obj);
+                    return;
+                }
+                else if (TypeReferenceFacts.TryGetNativeObject(_hostExports, type, out var nativeType) &&
+                    node.TypeName is not ("Array" or "Object" or "StringBuffer" or "Date" or "Path" or "Regex" or "HashMap") &&
+                    !IsBuiltin(type) && (nativeType.ClrType.IsAbstract || !typeof(INativeTypedDocument).IsAssignableFrom(nativeType.ClrType)))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
+                        $"NativeType '{type.DisplayName}' does not support TDoc construction. Supply an expression that returns an instance.");
+            }
+            base.VisitTypedDocumentExpression(node);
+        }
+
+        private void ApplyDocumentContext(TypedDocumentExpression value, TypeFieldDeclaration field)
+        {
+            var target = field.Type;
+            var name = target.Name;
+            if (name is "int64" or "uint64")
+            {
+                // Preserve exact integer tokens until the target is known, even
+                // when it comes from a named field in a different source file.
+                var signed = name == "int64";
+                if (!(signed ? TypedDocumentLiteralConstants.TryGetInt64(value.Value, out _)
+                             : TypedDocumentLiteralConstants.TryGetUInt64(value.Value, out _)))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Binding, value,
+                        $"$.{field.Name.Value} requires an exact {name} integer.");
+                value.Type = new TypeReference(new IdentifierToken
+                    { Value = signed ? "Int64" : "UInt64", Range = target.Token.Range });
+                return;
+            }
+
+            if (value.Value is ArrayLiteralExpression array && FlowValueTypeFacts.TryGetPackedArrayType(name, out _))
+            {
+                for (var i = 0; i < array.Elements.Count; i++)
+                {
+                    var item = array.Elements[i];
+                    if (item is not TypedDocumentExpression { IsComputed: true } &&
+                        TypedDocumentLiteralConstants.PackedElementError(name, item) is { } error)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, item,
+                            $"$.{field.Name.Value}[{i}]: {error}");
+                }
+                value.Type = target;
+                return;
+            }
+
+            // Nested references are relative to the declaration's own module.
+            // Its fields may not yet have been visited in this link pass.
+            if (value.Value is MapExpression && field.Parent?.Parent is ModuleDeclaration scope &&
+                scope.TryResolveType(target, out var nested))
+            {
+                value.Type = new TypeReference(target.Qualifier, target.Token) { Declaration = nested };
+                return;
+            }
+            if (name is "StringBuffer" or "Date" or "Path" or "Regex" or "HashMap" ||
+                TypeReferenceFacts.TryGetNativeObject(_hostExports, target, out var descriptor) &&
+                typeof(INativeTypedDocument).IsAssignableFrom(descriptor.ClrType))
+                value.Type = target;
+        }
+
+        private void BindDocumentFields(MapExpression map)
+        {
+            // Visit once before planning the anonymous layout. Re-linking a module
+            // must not reuse its previous compilation's private descriptor.
+            map.ConstructedType = null;
+            base.VisitMapExpression(map);
+            bool hasContract = false;
+            foreach (MapKeyValueExpression entry in map.Entries)
+                hasContract |= ((TypedDocumentExpression)entry.Value).Contract != null;
+            if (!hasContract) return;
+
+            var types = _module.AnonymousTypes ??= new List<TypeDeclaration>();
+            var shape = TypeDeclaration.Anonymous(_module, map, $"<tdoc{types.Count}>", static field => field.Contract);
+            types.Add(shape);
+            map.ConstructedType = new TypeReference(shape.Name) { Declaration = shape };
+        }
+
         protected override void VisitMapExpression(MapExpression node)
         {
             if (node.ConstructedType is { } type)
             {
-                ValidateReference(type);
+                if (node.Parent is not TypedDocumentExpression { Kind: TypedDocumentValueKind.Literal })
+                    ValidateReference(type);
                 if (!TypeReferenceFacts.TryGetCustomType(_module, type, out var declaration))
                     throw new AuroraCompilationException(AuroraCompilationStage.Binding, node,
                         $"Only script object types support initializers. Found '{type.DisplayName}'.", "AS2105");
