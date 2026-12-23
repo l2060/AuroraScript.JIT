@@ -708,7 +708,8 @@ fields. Instance fields and getters describe access and type only.
 | `uint` | `uint32` | `0xFFFF0000` |
 | `long` | `int64` | `-9223372036854775808L` |
 | `ulong` | `uint64` | `18446744073709551615UL` |
-| `float`, `double` | `float64` | `3.141592653589793` |
+| `float` | `float32` | `0.10000000149011612` |
+| `double` | `float64` | `3.141592653589793` |
 | `bool` | `Boolean` | `false` |
 | `string` | `String` | `"RGBA"`, `""`, `null` |
 
@@ -1228,6 +1229,9 @@ Supported Core parameter and return types:
   wraps like the CLR integer. A script `Number` accepts all four numeric tags.
   Use `ScriptDatum.IsNumeric` to test a dynamic argument. Read `Int64` or
   `UInt64` for the corresponding tag and `Number` for `int32` or `float64`.
+- CLR `float` maps to `float32`. The generated adapter accepts numeric values,
+  rounds to single precision and rejects finite overflow. Both direct and
+  dynamic calls widen the returned single to the script `float64` tag.
 - CLR `double` maps to `float64`. The exact adapter accepts only values that
   round-trip without precision loss. A script can explicitly cast with
   `(float64)value` to allow rounding. Use a `ScriptDatum` parameter to

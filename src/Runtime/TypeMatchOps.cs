@@ -22,6 +22,9 @@ internal static class TypeMatchOps
         return true;
     }
 
+    public static bool Float32(ScriptDatum value) => TypeCheckOps.TryGetFloat64(value, out var n) &&
+        ((double)(float)n == n || double.IsNaN(n));
+
     public static bool Int32(ScriptDatum value) => TypeCheckOps.TryGetInt32(value, out _);
     public static bool UInt32(ScriptDatum value) => TypeCheckOps.TryGetUInt32(value, out _);
     public static bool Narrow(ScriptDatum value, int min, int max) =>

@@ -345,6 +345,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                             $"Native function '{declaration.Name.Value}' default type '{GetDefaultTypeName(value.Kind)}' does not match declared type '{parameter.DeclaredType.Name}'.");
                     }
 
+                    if (parameter.DeclaredType?.Name == "float32") value = TypeCheckOps.CheckFloat32(value);
                     parameter.Initializer =
                         ModuleConstInliningAnalyzer.CreateLiteralExpression(
                             value,
@@ -356,6 +357,8 @@ namespace AuroraScript.Compiler.Backend.Binding
             private bool MatchesDeclaredDefaultType(TypeReference declared, ScriptDatum value)
             {
                 if (declared == null) return true;
+                if (declared.Name == "float32")
+                    return value.IsNumeric && (!value.IsNumberStorage || !double.IsFinite(value.Number) || float.IsFinite((float)value.Number));
                 if (NarrowIntegerInfo.For(declared.Name) is { } narrow)
                     return TypeCheckOps.TryGetInt32(value, out var integer) && narrow.Accepts(integer);
                 var type = TypeReferenceFacts.GetFlowType(_modulePlan.Declaration, declared, _session.HostExports);

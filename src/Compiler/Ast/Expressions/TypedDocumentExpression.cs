@@ -1,3 +1,5 @@
+using AuroraScript.Runtime.Serialization;
+
 namespace AuroraScript.Compiler.Ast.Expressions
 {
     internal enum TypedDocumentValueKind { Literal, Expression, Construction }
@@ -18,6 +20,22 @@ namespace AuroraScript.Compiler.Ast.Expressions
         public TypeReference Type { get; internal set; }
         // Source spelling (e.g. Int64) and script boundary (int64) can differ.
         public TypeReference Contract { get; internal set; }
+
+        // Editor queries also run on parsed documents before the link pass sets Contract.
+        internal TypeReference GetScriptType()
+        {
+            if (Contract != null) return Contract;
+            if (Type == null || Type.Qualifier != null || TypedDocumentNumbers.Resolve(TypeName) is not { } number)
+                return Type;
+            var scriptName = TypedDocumentNumbers.Names(number).Script;
+            if (scriptName == TypeName) return Type;
+            return new TypeReference(new Tokens.IdentifierToken
+            {
+                Value = scriptName,
+                Range = TypeToken.Range
+            });
+        }
+
         public string TypeName => Type?.Name;
         public Token TypeToken => Type?.Token;
         public bool IsComputed => Kind != TypedDocumentValueKind.Literal;

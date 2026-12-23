@@ -33,6 +33,10 @@ on the concrete type. For example, call `aurora_get_runtime_api` with
 
 | Path | Value | Meaning |
 |---|---:|---|
+| `float32.MIN_VALUE` | `-3.4028234663852886E+38` | Most negative finite single |
+| `float32.MAX_VALUE` | `3.4028234663852886E+38` | Largest finite single |
+| `float32.MIN_SAFE_INTEGER` | `-16777215` | Lower safe integer bound for singles |
+| `float32.MAX_SAFE_INTEGER` | `16777215` | Upper safe integer bound for singles |
 | `float64.MIN_VALUE` | `-1.7976931348623157E+308` | Most negative finite double |
 | `float64.MAX_VALUE` | `1.7976931348623157E+308` | Largest finite double |
 | `float64.MIN_SAFE_INTEGER` | `-9007199254740991` | Lower safe integer bound for doubles |

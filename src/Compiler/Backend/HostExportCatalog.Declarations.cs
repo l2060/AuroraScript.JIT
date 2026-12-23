@@ -118,6 +118,7 @@ namespace AuroraScript.Compiler.Backend
         internal string DeclarationType(Type type)
         {
             if (NarrowIntegerInfo.For(type) is { } narrow) return narrow.Name;
+            if (type == typeof(float)) return "float32";
             if (type == typeof(void)) return "void";
             if (type == typeof(ScriptObject)) return "Object";
             if (type == typeof(ScriptArray)) return "Array";

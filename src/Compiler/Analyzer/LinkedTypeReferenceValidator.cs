@@ -99,11 +99,9 @@ namespace AuroraScript.Compiler.Analyzer
         protected override void VisitTypedDocumentExpression(TypedDocumentExpression node)
         {
             // Resolve static names after linking, independent of local variables.
-            var type = node.Type;
+            var type = node.GetScriptType();
             if (type != null)
             {
-                if (type.Name is "Int64" or "UInt64")
-                    type = new TypeReference(new IdentifierToken { Value = type.Name == "Int64" ? "int64" : "uint64", Range = type.Token.Range });
                 if (type.Declaration == null) ValidateReference(type);
                 node.Contract = type;
             }
@@ -356,6 +354,8 @@ namespace AuroraScript.Compiler.Analyzer
         private bool MatchesNativeType(TypeReference reference, Type actual)
         {
             if (reference == null) return true;
+            if (reference.Name == "float32") return actual == typeof(float);
+            if (reference.Name == "float64") return actual == typeof(double);
             if (NarrowIntegerInfo.For(reference.Name) is { } narrow) return narrow.ClrType == actual;
             if (NarrowIntegerInfo.For(actual) != null) return false;
             return TypeReferenceFacts.TryGetNativeObject(_hostExports, reference, out var native)

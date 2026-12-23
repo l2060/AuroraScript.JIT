@@ -430,6 +430,7 @@ namespace AuroraScript.Compiler.Backend
             return kind switch
             {
                 AuroraExportValueKind.Void => typeof(void),
+                AuroraExportValueKind.Float32 => typeof(float),
                 AuroraExportValueKind.Number => typeof(double),
                 AuroraExportValueKind.Int8 => typeof(sbyte),
                 AuroraExportValueKind.UInt8 => typeof(byte),

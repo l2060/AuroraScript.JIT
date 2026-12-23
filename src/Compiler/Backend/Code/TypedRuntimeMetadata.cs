@@ -351,6 +351,8 @@ namespace AuroraScript.Compiler.Backend.Code
 
         public static readonly MethodInfo GetStringValue = TypeCheck(nameof(TypeCheckOps.GetStringValue));
 
+        internal static readonly MethodInfo CheckFloat32Value = TypeCheck(nameof(TypeCheckOps.CheckFloat32Value));
+        internal static readonly MethodInfo RoundFloat32 = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.RoundFloat32), typeof(double));
         private static readonly MethodInfo CheckFloat64Value = TypeCheck(nameof(TypeCheckOps.CheckFloat64Value));
         private static readonly MethodInfo CheckBooleanValue = TypeCheck(nameof(TypeCheckOps.CheckBooleanValue));
         private static readonly MethodInfo CheckStringValue = TypeCheck(nameof(TypeCheckOps.CheckStringValue));
@@ -374,6 +376,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 CheckedType.Null => CheckNull,
                 CheckedType.Boolean => CheckBoolean,
                 CheckedType.Number => CheckNumber,
+                CheckedType.Float32 => TypeCheck(nameof(TypeCheckOps.CheckFloat32)),
                 CheckedType.Float64 => TypeCheck(nameof(TypeCheckOps.CheckFloat64)),
                 CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 => NarrowIntegerInfo.For(type).Check,
                 CheckedType.Int32 => CheckInt32,

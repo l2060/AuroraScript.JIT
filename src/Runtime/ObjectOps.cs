@@ -93,8 +93,7 @@ namespace AuroraScript.Runtime
                 NativeMembers.Resolve(receiver, context).Set(receiver.Reference, context, name, value);
                 return value;
             }
-            ScriptDatum.ToObject(receiver).SetPropertyDatum(context, name, value);
-            return value;
+            return SetProperty(ScriptDatum.ToObject(receiver), context, name, value);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -104,7 +103,13 @@ namespace AuroraScript.Runtime
             string name,
             ScriptDatum value)
         {
-            (receiver ?? ScriptObject.Null).SetPropertyDatum(context, name, value);
+            receiver ??= ScriptObject.Null;
+            receiver.SetPropertyDatum(context, name, value);
+            // A declared field may have rounded or converted its input. Read the
+            // checked slot directly so an assignment never invokes a getter.
+            if (receiver.hiddenClass.DeclaredType is { } type &&
+                receiver.hiddenClass.TryGet(name, out var meta) && type.HasContract(meta.Slot))
+                return receiver.propertyValues[meta.Slot];
             return value;
         }
 
@@ -221,7 +226,7 @@ namespace AuroraScript.Runtime
             }
             else
             {
-                ScriptDatum.ToObject(receiver).SetPropertyDatum(context, ScriptDatum.ToString(index), value);
+                return SetProperty(ScriptDatum.ToObject(receiver), context, ScriptDatum.ToString(index), value);
             }
             return value;
         }
@@ -317,8 +322,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum SetNumericProperty(ScriptDatum receiver, double index, in ScriptContext context, ScriptDatum value)
         {
-            ScriptDatum.ToObject(receiver).SetPropertyDatum(context, index.ToString(), value);
-            return value;
+            return SetProperty(ScriptDatum.ToObject(receiver), context, index.ToString(), value);
         }
 
         // Int32 and its exact Number value have the same General format; integer formatting avoids widening.
@@ -331,8 +335,7 @@ namespace AuroraScript.Runtime
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static ScriptDatum SetNumericProperty(ScriptDatum receiver, int index, in ScriptContext context, ScriptDatum value)
         {
-            ScriptDatum.ToObject(receiver).SetPropertyDatum(context, index.ToString(), value);
-            return value;
+            return SetProperty(ScriptDatum.ToObject(receiver), context, index.ToString(), value);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -342,8 +345,7 @@ namespace AuroraScript.Runtime
             ScriptDatum value)
         {
             var result = ValueOps.Add(GetElement(receiver, index), value);
-            SetElement(receiver, index, result);
-            return result;
+            return SetElement(receiver, index, result);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -353,8 +355,7 @@ namespace AuroraScript.Runtime
             ScriptDatum value)
         {
             var result = ValueOps.Add(GetElementNumber(receiver, index), value);
-            SetElementNumber(receiver, index, result);
-            return result;
+            return SetElementNumber(receiver, index, result);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -364,8 +365,7 @@ namespace AuroraScript.Runtime
             ScriptDatum value)
         {
             var result = ValueOps.Add(GetElementIndex(receiver, index), value);
-            SetElementIndex(receiver, index, result);
-            return result;
+            return SetElementIndex(receiver, index, result);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -377,7 +377,7 @@ namespace AuroraScript.Runtime
         {
             var previous = GetElement(receiver, index);
             var current = ValueOps.ChangeByOne(previous, delta);
-            SetElement(receiver, index, current);
+            current = SetElement(receiver, index, current);
             return postfix ? previous : current;
         }
 
@@ -390,7 +390,7 @@ namespace AuroraScript.Runtime
         {
             var previous = GetElementNumber(receiver, index);
             var current = ValueOps.ChangeByOne(previous, delta);
-            SetElementNumber(receiver, index, current);
+            current = SetElementNumber(receiver, index, current);
             return postfix ? previous : current;
         }
 
@@ -403,7 +403,7 @@ namespace AuroraScript.Runtime
         {
             var previous = GetElementIndex(receiver, index);
             var current = ValueOps.ChangeByOne(previous, delta);
-            SetElementIndex(receiver, index, current);
+            current = SetElementIndex(receiver, index, current);
             return postfix ? previous : current;
         }
 
@@ -436,7 +436,7 @@ namespace AuroraScript.Runtime
         {
             var previous = receiver.GetPropertyDatum(context, name);
             var current = ValueOps.ChangeByOne(previous, delta);
-            receiver.SetPropertyDatum(context, name, current);
+            current = SetProperty(receiver, context, name, current);
             return postfix ? previous : current;
         }
 

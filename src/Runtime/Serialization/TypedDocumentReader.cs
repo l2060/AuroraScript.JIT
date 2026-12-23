@@ -151,7 +151,7 @@ namespace AuroraScript.Runtime.Serialization
                 }
 
                 Advance();
-                return ReadExplicitValue(token);
+                return ReadExplicitValue(token, out _);
             }
             finally
             {
@@ -159,8 +159,10 @@ namespace AuroraScript.Runtime.Serialization
             }
         }
 
-        private ScriptDatum ReadExplicitValue(TypedDocumentToken typeToken)
+        private ScriptDatum ReadExplicitValue(TypedDocumentToken typeToken, out CheckedType? numericType)
         {
+            numericType = TypedDocumentNumbers.Resolve(_scanner.Text(typeToken));
+            if (numericType is { } number) return ReadNumericValue(number);
             if (TypeEquals(typeToken, "Null"))
             {
                 if (!Match(TypedDocumentTokenKind.Null))
@@ -173,8 +175,6 @@ namespace AuroraScript.Runtime.Serialization
             if (TypeEquals(typeToken, "Array")) return ReadArray();
             if (TypeEquals(typeToken, "String")) return ReadStringValue("String");
             if (TypeEquals(typeToken, "Number")) return ReadNumberValue("Number");
-            if (TypeEquals(typeToken, "Int64")) return ReadInt64Value();
-            if (TypeEquals(typeToken, "UInt64")) return ReadUInt64Value();
             if (TypeEquals(typeToken, "Boolean")) return ReadBooleanValue("Boolean");
             if (TypeEquals(typeToken, "StringBuffer"))
             {
@@ -245,6 +245,7 @@ namespace AuroraScript.Runtime.Serialization
         {
             Expect(TypedDocumentTokenKind.LeftBrace, "Type 'Object' requires an object value.");
             var result = new ScriptObject();
+            List<(int Slot, CheckedType Type)> numericFields = null;
             if (Match(TypedDocumentTokenKind.RightBrace))
             {
                 return ScriptDatum.FromObject(result);
@@ -260,7 +261,9 @@ namespace AuroraScript.Runtime.Serialization
                     {
                         throw Error(header.NameToken, $"Duplicate property '{header.Name}'.");
                     }
-                    var value = ReadMemberValue(header);
+                    var value = ReadMemberValue(header, out var numericType);
+                    if (numericType is { } type)
+                        (numericFields ??= new()).Add((result.OwnProperties.Length, type));
                     result.Define(header.Name, value, writeable: !header.ReadOnly, enumerable: true);
                 }
                 finally
@@ -269,6 +272,16 @@ namespace AuroraScript.Runtime.Serialization
                 }
 
                 if (ReadObjectSeparator()) break;
+            }
+            if (numericFields != null)
+            {
+                // Reuse the same checked stores as a script TDoc initializer. Never
+                // attach a declaration to the shared layout of untyped objects.
+                var fields = result.OwnProperties;
+                var descriptor = new ScriptTypeDescriptor("<tdoc>", fields.Length, anonymous: true);
+                foreach (var (slot, type) in numericFields)
+                    descriptor.Define(slot, fields[slot].Name, TypedDocumentNumbers.Names(type).Script, type, -1, null);
+                result.hiddenClass = new Property.HiddenClass(descriptor, fields.ToArray());
             }
             return ScriptDatum.FromObject(result);
         }
@@ -319,6 +332,32 @@ namespace AuroraScript.Runtime.Serialization
                 if (_scanner.TryGetUInt64Exact(token, out var unsigned)) return ScriptDatum.FromUInt64(unsigned);
             }
             return ScriptDatum.FromNumber(token.Number);
+        }
+
+        private ScriptDatum ReadNumericValue(CheckedType type)
+        {
+            if (type == CheckedType.Int64) return ReadInt64Value();
+            if (type == CheckedType.UInt64) return ReadUInt64Value();
+            var token = Current();
+            if (token.Kind == TypedDocumentTokenKind.Number)
+            {
+                if (type is CheckedType.Float32 or CheckedType.Float64)
+                {
+                    var value = type == CheckedType.Float32 ? (float)token.Number : token.Number;
+                    if (!double.IsFinite(value)) throw Error(token, $"Type '{type}' requires a finite value.");
+                    Advance();
+                    return ScriptDatum.FromNumber(value);
+                }
+                if (_scanner.TryGetInt64Exact(token, out var integer) &&
+                    TypedDocumentNumbers.FitsInteger(type, integer) && TypeCheckOps.IsInt64(token.Number))
+                {
+                    Advance();
+                    return type == CheckedType.UInt32
+                        ? ScriptDatum.FromNumber(integer)
+                        : ScriptDatum.FromInt32((int)integer);
+                }
+            }
+            throw Error(token, $"Type '{type}' requires a value in its numeric range.");
         }
 
         private ScriptDatum ReadInt64Value()
@@ -1716,13 +1755,16 @@ namespace AuroraScript.Runtime.Serialization
             }
         }
 
-        private ScriptDatum ReadMemberValue(TypedDocumentMemberHeader header)
+        private ScriptDatum ReadMemberValue(TypedDocumentMemberHeader header) => ReadMemberValue(header, out _);
+
+        private ScriptDatum ReadMemberValue(TypedDocumentMemberHeader header, out CheckedType? numericType)
         {
+            numericType = null;
             var token = header.HasType ? header.TypeToken : Current();
             EnterValue(token);
             try
             {
-                return header.HasType ? ReadExplicitValue(header.TypeToken) : ReadInferredValue();
+                return header.HasType ? ReadExplicitValue(header.TypeToken, out numericType) : ReadInferredValue();
             }
             finally
             {

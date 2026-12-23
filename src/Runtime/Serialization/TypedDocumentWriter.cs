@@ -125,7 +125,8 @@ namespace AuroraScript.Runtime.Serialization
             return true;
         }
 
-        private bool TryWriteMember(string name, ScriptDatum value, bool writable, bool writeLeadingLine = false)
+        private bool TryWriteMember(string name, ScriptDatum value, bool writable, bool writeLeadingLine = false,
+            CheckedType declaredType = default)
         {
             _path.PushProperty(name);
             try
@@ -142,10 +143,15 @@ namespace AuroraScript.Runtime.Serialization
                     if (writeLeadingLine) WriteNewLine();
                     WriteIndent();
                     if (!writable) _builder.Append("readonly ");
-                    if (typeName != null && ShouldWriteTypeName(typeName)) _builder.Append(typeName).Append(' ');
+                    // Width is a field contract, not a property of the widened numeric storage.
+                    if (value.IsNumeric && TypedDocumentNumbers.Names(declaredType).Tag is { } tag)
+                        _builder.Append(tag).Append(' ');
+                    else if (typeName != null && ShouldWriteTypeName(typeName)) _builder.Append(typeName).Append(' ');
                     WritePropertyName(name);
                     _builder.Append(' ');
-                    WriteRawValue(value, clrRegistration);
+                    if (declaredType == CheckedType.Float32)
+                        _builder.Append(CultureInfo.InvariantCulture, $"{(float)value.Number:R}");
+                    else WriteRawValue(value, clrRegistration);
                     WriteItemEnd();
                     return true;
                 }
@@ -275,7 +281,8 @@ namespace AuroraScript.Runtime.Serialization
                 if (!metadata.Meta.Enumerable) continue;
                 var property = value.GetOwnProperty(metadata.Meta.Slot);
                 if (property.IsAccessor) continue;
-                if (TryWriteMember(metadata.Name, property.Datum, metadata.Meta.Writable, writtenCount == 0))
+                if (TryWriteMember(metadata.Name, property.Datum, metadata.Meta.Writable, writtenCount == 0,
+                    value.hiddenClass.DeclaredType?.BuiltinAt(metadata.Meta.Slot) ?? default))
                 {
                     writtenCount++;
                 }
@@ -311,7 +318,8 @@ namespace AuroraScript.Runtime.Serialization
 
                     var property = current.GetOwnProperty(metadata.Meta.Slot);
                     if (property.IsAccessor) continue;
-                    if (TryWriteMember(metadata.Name, property.Datum, metadata.Meta.Writable, writtenCount == 0))
+                    if (TryWriteMember(metadata.Name, property.Datum, metadata.Meta.Writable, writtenCount == 0,
+                        current.hiddenClass.DeclaredType?.BuiltinAt(metadata.Meta.Slot) ?? default))
                     {
                         writtenCount++;
                     }
@@ -1270,7 +1278,8 @@ namespace AuroraScript.Runtime.Serialization
 
         private static bool IsBuiltInTypeName(string value)
         {
-            return value is "Object" or "Array" or "String" or "Number" or "Boolean" or
+            return TypedDocumentNumbers.Resolve(value) != null ||
+                value is "Object" or "Array" or "String" or "Number" or "Boolean" or
                 "StringBuffer" or "Date" or "Regex" or "Path" or "HashMap" or
                 "Int32Array" or "Int8Array" or "Float32Array" or "Float64Array" or "BooleanArray" or
                 "UInt8Array" or "Int16Array" or "UInt16Array" or "UInt32Array" or

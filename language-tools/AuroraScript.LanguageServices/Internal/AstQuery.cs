@@ -87,7 +87,7 @@ internal static class AstQuery
                 Visit(expressionStatement.Expression, state);
                 return;
             case TypedDocumentExpression typedDocument:
-                VisitTypeReference(typedDocument.Type, state);
+                VisitTypeReference(typedDocument.GetScriptType(), state);
                 Visit(typedDocument.Value, state);
                 return;
             case IsExpression test:

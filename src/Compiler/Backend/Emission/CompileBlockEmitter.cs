@@ -1,5 +1,7 @@
 using AuroraScript.Compiler.Backend.Plans;
+using AuroraScript.Runtime;
 using System;
+using System.Linq;
 using System.Reflection;
 
 namespace AuroraScript.Compiler.Backend.Emission
@@ -15,7 +17,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             _plan = plan ?? throw new ArgumentNullException(nameof(plan));
         }
 
-        public MethodInfo Emit()
+        public ScriptFunctionDelegate Emit()
         {
             var module = _plan.Module ?? throw new InvalidOperationException("CompileBlock module plan is missing.");
             var function = _plan.Function ?? throw new InvalidOperationException("CompileBlock function plan is missing.");
@@ -38,8 +40,28 @@ namespace AuroraScript.Compiler.Backend.Emission
                 throw new AuroraException("The compiler did not produce a compiled block entry point.");
             }
 
+            var structures = _session.CompileSession.Structures;
+            var initializer = structures == null ? null : typed.EmitScriptTypes();
             _session.CompleteDynamicDelegates();
-            return entryMethod;
+            var target = entryMethod.CreateDelegate<ScriptFunctionDelegate>();
+            return initializer == null ? target : WithDocumentTypes(target,
+                initializer.CreateDelegate<Action<ScriptContext>>(), structures.Values.Select(plan => plan.Identity).ToArray());
+        }
+
+        // A block can run in more than one domain and has no module initializer.
+        private static ScriptFunctionDelegate WithDocumentTypes(ScriptFunctionDelegate target,
+            Action<ScriptContext> install, string[] keys)
+        {
+            return (context, arguments) =>
+            {
+                foreach (var key in keys)
+                {
+                    if (context.Global.AnonymousTypes?.ContainsKey(key) == true) continue;
+                    install(context);
+                    break;
+                }
+                return target(context, arguments);
+            };
         }
     }
 }

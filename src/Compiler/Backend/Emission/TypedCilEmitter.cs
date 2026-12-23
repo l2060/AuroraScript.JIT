@@ -205,6 +205,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             EmitDirectMethods();
         }
 
+        private static Type GetDeclaredNumericType(string name) =>
+            name == "float32" ? typeof(float) : NarrowIntegerInfo.For(name)?.ClrType;
+
         private void PrepareDirectMethods()
         {
             for (var i = 0; i < _module.Functions.Count; i++)
@@ -242,7 +245,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     // Keep the declared width in the exported signature. A separately
                     // compiled caller reconstructs its checks from this CLR method.
                     var contract = (function.CallableType?.Parameters ?? function.Declaration.Parameters)[parameterIndex].DeclaredType;
-                    nativeParameters[parameterIndex + 1] = NarrowIntegerInfo.For(contract?.Name)?.ClrType
+                    nativeParameters[parameterIndex + 1] = GetDeclaredNumericType(contract?.Name)
                         ?? GetNativeParameterType(parameterTypes[parameterIndex]);
                 }
 
@@ -259,7 +262,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     : FlowValueTypeFacts.IsPackedArray(resultType) ? TypedRuntimeMetadata.PackedArray(resultType).BufferKind
                     : GetCallableReturnKind(new DirectParameterType(resultType, nativeObject: nativeReturn));
                 var resultContract = function.CallableType?.ReturnType ?? function.Declaration.ReturnType;
-                var returnType = nativeReturn?.ClrType ?? NarrowIntegerInfo.For(resultContract?.Name)?.ClrType
+                var returnType = nativeReturn?.ClrType ?? GetDeclaredNumericType(resultContract?.Name)
                     ?? GetStackClrType(returnKind);
                 var native = _session.Builder.DefineMethod(
                     _module.Source.FullPath,
@@ -337,6 +340,11 @@ namespace AuroraScript.Compiler.Backend.Emission
         private StackValueKind EmitCheckedNativeValue(ILGenerator il, TypeReference declared,
             DirectParameterType parameter, ModuleDeclaration scope = null, bool keepPackedDatum = false)
         {
+            if (declared?.Name == "float32")
+            {
+                il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckFloat32Value);
+                return StackValueKind.Number;
+            }
             if (NarrowIntegerInfo.For(declared?.Name) is { } narrow)
             {
                 il.Emit(OpCodes.Call, narrow.Read);
@@ -2056,7 +2064,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private StackValueKind EmitCheck(CheckExpression expression, StackValueKind preferred)
         {
-            if (expression is NumericCastExpression)
+            if (expression is NumericCastExpression && expression.AssertedType.Name != "float32")
             {
                 var actual = _code.GetExpressionType(expression.Value);
                 if (expression.AssertedType.Name == "float64")
@@ -2825,8 +2833,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                 return EmitExpression(expression.Value);
             }
 
+            // Wide integer literals must reach the exact token readers below.
+            if (expression.Kind == TypedDocumentValueKind.Literal)
+                typeName = typeName switch { "int64" => "Int64", "uint64" => "UInt64", _ => typeName };
             if (expression.Kind == TypedDocumentValueKind.Expression ||
-                !IsBuiltInTDocTypeName(typeName) && FlowValueTypeFacts.IsCheckedTypeName(typeName))
+                !IsBuiltInTDocTypeName(typeName) && FlowValueTypeFacts.IsCheckedTypeName(expression.Contract?.Name ?? typeName))
                 return EmitBoundary(expression.Value, expression.Contract, StackValueKind.Datum);
             if (expression.Kind == TypedDocumentValueKind.Construction)
             {
@@ -3583,6 +3594,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
         }
 
+        private (Type Source, MethodInfo Check) Float32ArgumentCheck(Expression argument) =>
+            FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(argument))
+                ? (typeof(double), TypedRuntimeMetadata.RoundFloat32)
+                : (typeof(ScriptDatum), TypedRuntimeMetadata.CheckFloat32Value);
+
         private (Type Source, MethodInfo Check) NarrowArgumentCheck(Expression argument, NarrowIntegerInfo narrow) =>
             _code.GetExpressionType(argument) switch
             {
@@ -3624,7 +3640,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                 Type source = null;
                 MethodInfo check = null;
                 var contract = (function.CallableType?.Parameters ?? function.Declaration.Parameters)[i].DeclaredType;
-                if (NarrowIntegerInfo.For(contract?.Name) is { } narrow &&
+                if (contract?.Name == "float32" && !HasCheckedContract(argument, contract))
+                    (source, check) = Float32ArgumentCheck(argument);
+                else if (NarrowIntegerInfo.For(contract?.Name) is { } narrow &&
                     !FitsNarrowInteger(argument, narrow))
                 {
                     (source, check) = NarrowArgumentCheck(argument, narrow);
@@ -3668,6 +3686,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             }
 
             _il.Emit(OpCodes.Call, prepared.Method);
+            if (prepared.Method.ReturnType == typeof(float)) _il.Emit(OpCodes.Conv_R8);
             if (prepared.ReturnKind == StackValueKind.Void &&
                 materializeVoid)
             {
@@ -4410,6 +4429,10 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             switch (parameterKind)
             {
+                case AuroraExportValueKind.Float32:
+                    (parameterType, var singleCheck) = Float32ArgumentCheck(argument);
+                    EmitUncheckedArgument(argument, parameterType);
+                    return singleCheck;
                 case AuroraExportValueKind.Number:
                     if (!FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(argument)))
                     {
@@ -4503,6 +4526,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (parameter.ParameterType == typeof(int) || NarrowIntegerInfo.For(parameter.ParameterType) != null)
             {
                 EmitInt32(Convert.ToInt32(value));
+                return;
+            }
+            if (parameter.ParameterType == typeof(float))
+            {
+                _il.Emit(OpCodes.Ldc_R4, Convert.ToSingle(value));
                 return;
             }
             if (parameter.ParameterType == typeof(double))
@@ -6018,6 +6046,8 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 ConvertStackToNumber(left);
                 EmitNumericBinaryRight(op, expression.Right);
+                if (contract?.Name == "float32")
+                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.RoundFloat32);
                 if (NarrowIntegerInfo.For(contract?.Name) is { } narrow)
                 {
                     _il.Emit(OpCodes.Call, narrow.FromNumber);
@@ -6501,6 +6531,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (resultUsed && postfix) _il.Emit(OpCodes.Dup);
             _il.Emit(OpCodes.Ldc_R8, 1d);
             _il.Emit(increment ? OpCodes.Add : OpCodes.Sub);
+            if (integerContract == "float32") _il.Emit(OpCodes.Call, TypedRuntimeMetadata.RoundFloat32);
             if (resultUsed && !postfix) _il.Emit(OpCodes.Dup);
             EmitStoreLocalFromStack(binding.Local);
             return resultUsed ? StackValueKind.Number : StackValueKind.Void;
@@ -6638,7 +6669,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _session.Builder.LoadStringConstant(_il, propertyName);
                     _il.Emit(OpCodes.Ldloc, newValue);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetObjectProperty);
-                    _il.Emit(OpCodes.Pop);
+                    _il.Emit(OpCodes.Stloc, newValue);
                 }
                 else
                 {
@@ -6656,7 +6687,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     _session.Builder.LoadStringConstant(_il, propertyName);
                     _il.Emit(OpCodes.Ldloc, newValue);
                     _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetProperty);
-                    _il.Emit(OpCodes.Pop);
+                    _il.Emit(OpCodes.Stloc, newValue);
                 }
             }
             else if (unary.Expression is GetElementExpression nativeElement &&
@@ -6698,7 +6729,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 EmitIndexContext(nativeIndex || numberIndex);
                 _il.Emit(OpCodes.Ldloc, newValue);
                 _il.Emit(OpCodes.Call, ElementSetter(nativeIndex, numberIndex));
-                _il.Emit(OpCodes.Pop);
+                _il.Emit(OpCodes.Stloc, newValue);
             }
             else
             {

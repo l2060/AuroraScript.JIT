@@ -80,7 +80,9 @@ namespace AuroraScript.Runtime
 
         internal int Count => _fields.Length;
 
-        internal bool HasContract(int slot) => slot < Count && _fields[slot].Contract.Length != 0;
+        internal bool HasContract(int slot) => slot < Count && !string.IsNullOrEmpty(_fields[slot].Contract);
+
+        internal CheckedType BuiltinAt(int slot) => slot < Count ? _fields[slot].Builtin : default;
 
         public static void MarkReadOnly(ScriptObject owner, string key)
         {

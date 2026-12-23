@@ -78,6 +78,9 @@ public class KnowledgeTests(McpHost host)
     }
 
     [Theory]
+    [InlineData("float32.MIN_VALUE", "-3.4028234663852886E+38")]
+    [InlineData("float32.MAX_VALUE", "3.4028234663852886E+38")]
+    [InlineData("float32.MAX_SAFE_INTEGER", "16777215")]
     [InlineData("float64.MIN_VALUE", "-1.7976931348623157E+308")]
     [InlineData("uint64.MAX_VALUE", "18446744073709551615")]
     [InlineData("float64.MIN_SAFE_INTEGER", "-9007199254740991")]
@@ -96,7 +99,7 @@ public class KnowledgeTests(McpHost host)
     [Fact]
     public async Task ExactApiSearchAndLookupShareSignaturesAcrossRequests()
     {
-        foreach (var path in new[] { "Array.push", "Math", "String.trim", "Array.push" })
+        foreach (var path in new[] { "Array.push", "Math", "String.trim", "int64.toString", "uint64.toString", "Array.push" })
         {
             var query = await host.Tool("search_runtime_api", new { query = path, limit = 1 });
             var match = Assert.Single(query["results"]!.AsArray())!;

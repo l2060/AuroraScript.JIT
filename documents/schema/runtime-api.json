@@ -1412,6 +1412,93 @@
       },
       "notes": { "en": ["Compile-time numeric constants."], "zh-CN": ["编译期数值常量。"] }
     },
+    "float32": {
+      "kind": "type",
+      "members": {
+        "MIN_VALUE": {
+          "kind": "constant",
+          "returns": "float32",
+          "value": "-3.4028234663852886E+38",
+          "notes": {
+            "en": [
+              "Most negative finite float32 value."
+            ],
+            "zh-CN": [
+              "最小有限 float32 值，即绝对值最大的有限负数。"
+            ]
+          }
+        },
+        "MAX_VALUE": {
+          "kind": "constant",
+          "returns": "float32",
+          "value": "3.4028234663852886E+38",
+          "notes": {
+            "en": [
+              "Largest finite float32 value."
+            ],
+            "zh-CN": [
+              "最大有限 float32 值。"
+            ]
+          }
+        },
+        "MIN_POSITIVE_VALUE": {
+          "kind": "constant",
+          "returns": "float32",
+          "value": "1.401298464324817E-45",
+          "notes": {
+            "en": [
+              "Smallest positive subnormal float32 value."
+            ],
+            "zh-CN": [
+              "最小的正 float32 次正规数。"
+            ]
+          }
+        },
+        "EPSILON": {
+          "kind": "constant",
+          "returns": "float32",
+          "value": "1.1920928955078125E-07",
+          "notes": {
+            "en": [
+              "Gap between 1 and the next larger float32 value."
+            ],
+            "zh-CN": [
+              "1 与下一个更大 float32 值的间距。"
+            ]
+          }
+        },
+        "MIN_SAFE_INTEGER": {
+          "kind": "constant",
+          "returns": "float32",
+          "value": "-16777215",
+          "notes": {
+            "en": [
+              "Lower bound of the consecutive safe integer range for float32."
+            ],
+            "zh-CN": [
+              "float32 连续安全整数范围的下限。"
+            ]
+          }
+        },
+        "MAX_SAFE_INTEGER": {
+          "kind": "constant",
+          "returns": "float32",
+          "value": "16777215",
+          "notes": {
+            "en": [
+              "Upper bound of the consecutive safe integer range for float32."
+            ],
+            "zh-CN": [
+              "float32 连续安全整数范围的上限。"
+            ]
+          }
+        },
+        "NaN": { "kind": "constant", "returns": "float32", "value": "NaN" },
+        "POSITIVE_INFINITY": { "kind": "constant", "returns": "float32", "value": "Infinity" },
+        "NEGATIVE_INFINITY": { "kind": "constant", "returns": "float32", "value": "-Infinity" }
+      },
+      "notes": { "en": ["Single-precision numeric constraint. Stores, arguments and returns round to IEEE 754 binary32. Arithmetic and typeof use float64. Finite overflow raises an error."], "zh-CN": ["单精度数值约束。赋值、传参和返回时按 IEEE 754 单精度舍入，运算和 typeof 使用 float64。有限数值溢出时报错。"] }
+    },
     "float64": {
       "kind": "type",
       "members": {
@@ -2198,10 +2285,10 @@
           "returns": "any",
           "notes": {
             "en": [
-              "Parses a TDoc document into an AuroraScript value."
+              "Parses a TDoc document and restores numeric field constraints from explicit width tags."
             ],
             "zh-CN": [
-              "将 TDoc 类型文档解析为 AuroraScript 值。"
+              "解析 TDoc 类型文档，按显式数值位宽标记恢复字段的类型约束。"
             ]
           }
         },
@@ -2228,10 +2315,10 @@
           "returns": "string",
           "notes": {
             "en": [
-              "Serializes a value to a TDoc document. By default, inferable types are omitted; set emitTypes to true to force every available type name. Packed arrays and registered CLR types always retain their type names. Runtime-only values are skipped from object members and become null in array or root positions."
+              "Serializes a value to a TDoc document. By default, inferable types are omitted; set emitTypes to true to force every available type name. Fields with a declared numeric width, packed arrays and registered CLR types always retain their type names. Runtime-only values are skipped from object members and become null in array or root positions."
             ],
             "zh-CN": [
-              "将值序列化为 TDoc 类型文档。默认省略可推断类型；emitTypes 为 true 时强制输出所有可用类型名。Packed Array 与已注册 CLR 类型始终保留类型名。运行时专用值会从对象成员中跳过，并在数组或根值位置写为 null。"
+              "将值序列化为 TDoc 类型文档。默认省略可推断类型；emitTypes 为 true 时强制输出所有可用类型名。显式指定位宽的数值字段、Packed Array 与已注册 CLR 类型始终保留类型名。运行时专用值会从对象成员中跳过，并在数组或根值位置写为 null。"
             ]
           }
         }
@@ -2240,13 +2327,13 @@
         "en": [
           "TDoc parsing and serialization API.",
           "The native script literal uses the separate `tdoc [TypeName] value` expression syntax; standalone .tdoc documents omit that prefix.",
-          "`tdoc Int64` and `tdoc UInt64` store exact 64-bit integers. A bare numeric token is Number, so these type names are required to preserve values past the safe-integer range.",
+          "TDoc accepts Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Float32 and Float64 or their lowercase script spellings. For example, `int32 x 127` serializes as `Int32 x 127`. Use Int64 or UInt64 to store exact 64-bit integers.",
           "parse/stringify are generated native host exports; optional stringify arguments default to indented=false and emitTypes=false."
         ],
         "zh-CN": [
           "TDoc 类型文档解析与序列化 API。",
           "脚本原生字面量使用独立的 `tdoc [TypeName] value` 表达式语法；独立 .tdoc 文档省略此前缀。",
-          "`tdoc Int64` 与 `tdoc UInt64` 保存精确 64 位整数。无类型数值 token 是 Number，因此要保留超过安全整数范围的值必须写这些类型名。",
+          "TDoc 支持 Int8、UInt8、Int16、UInt16、Int32、UInt32、Int64、UInt64、Float32、Float64 及对应的小写脚本类型名。例如 `int32 x 127` 序列化为 `Int32 x 127`。精确 64 位整数使用 Int64 或 UInt64。",
           "parse/stringify 由生成的脚本原生类型实现；stringify 可选参数默认 indented=false、emitTypes=false。"
         ]
       }
@@ -2257,7 +2344,7 @@
         "ticks": {
           "kind": "method",
           "parameters": [],
-          "returns": "Int64",
+          "returns": "int64",
           "notes": {
             "en": [
               "Returns monotonic 100-nanosecond ticks since the engine clock started.",
@@ -5234,7 +5321,7 @@
         }
       }
     },
-    "Int64": {
+    "int64": {
       "toString": {
         "kind": "method",
         "parameters": [
@@ -5247,15 +5334,15 @@
         "returns": "string",
         "notes": {
           "en": [
-            "Formats the exact int64 without a Number conversion. No argument is invariant decimal; radix 16 is full-width uppercase hex; other radices stay decimal."
+            "Formats the exact int64 without converting to float64. Radix 16 uses uppercase hexadecimal. Other radices and omitted arguments use invariant decimal."
           ],
           "zh-CN": [
-            "格式化精确 int64，不经 Number。无参为不变区域性十进制；radix 为 16 时为全部 64 位大写十六进制；其它进制仍为十进制。"
+            "直接格式化 int64，保留完整精度。radix 为 16 时使用大写十六进制，省略参数或传入其他值时使用不受区域设置影响的十进制。"
           ]
         }
       }
     },
-    "UInt64": {
+    "uint64": {
       "toString": {
         "kind": "method",
         "parameters": [
@@ -5268,10 +5355,10 @@
         "returns": "string",
         "notes": {
           "en": [
-            "Formats the exact uint64 without a Number conversion. No argument is invariant decimal; radix 16 is full-width uppercase hex; other radices stay decimal."
+            "Formats the exact uint64 without converting to float64. Radix 16 uses uppercase hexadecimal. Other radices and omitted arguments use invariant decimal."
           ],
           "zh-CN": [
-            "格式化精确 uint64，不经 Number。无参为不变区域性十进制；radix 为 16 时为全部 64 位大写十六进制；其它进制仍为十进制。"
+            "直接格式化 uint64，保留完整精度。radix 为 16 时使用大写十六进制，省略参数或传入其他值时使用不受区域设置影响的十进制。"
           ]
         }
       }

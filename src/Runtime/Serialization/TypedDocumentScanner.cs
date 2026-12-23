@@ -159,10 +159,9 @@ namespace AuroraScript.Runtime.Serialization
             return Bad(TypedDocumentScanError.UnexpectedCharacter, start, 1, line, column, current);
         }
 
-        internal bool TextEquals(in TypedDocumentToken token, string value)
-        {
-            return _source.AsSpan(token.Start, token.Length).SequenceEqual(value);
-        }
+        internal ReadOnlySpan<char> Text(in TypedDocumentToken token) => _source.AsSpan(token.Start, token.Length);
+
+        internal bool TextEquals(in TypedDocumentToken token, string value) => Text(token).SequenceEqual(value);
 
         internal string GetIdentifier(in TypedDocumentToken token)
         {

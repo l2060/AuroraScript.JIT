@@ -1162,6 +1162,7 @@ namespace AuroraScript.Compiler.Backend.Code
                                 !(expected == FlowValueType.Number && type == FlowValueType.Int32 &&
                                   destination.IsLocal && _locals[destination.Local.Value] == FlowValueType.Int32))
                                 type = expected;
+                            if (contract.Name == "float32") assignmentRange = false;
                             assignmentContract = contract;
                         }
                         var assignedShape = ExpressionShape(assignment.Right, type, assignmentContract);
@@ -1915,7 +1916,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 return kind switch
                 {
                     AuroraExportValueKind.Void => FlowValueType.Null,
-                    AuroraExportValueKind.Number => FlowValueType.Number,
+                    AuroraExportValueKind.Float32 or AuroraExportValueKind.Number => FlowValueType.Number,
                     AuroraExportValueKind.UInt32 => FlowValueType.UInt32,
                     AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
                     AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or AuroraExportValueKind.Int32 => FlowValueType.Int32,

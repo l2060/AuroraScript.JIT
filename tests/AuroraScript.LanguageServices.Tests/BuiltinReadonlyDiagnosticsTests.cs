@@ -29,6 +29,7 @@ public sealed class BuiltinReadonlyDiagnosticsTests
     [Theory]
     [InlineData("int8.MAX_VALUE")]
     [InlineData("uint64.MIN_VALUE")]
+    [InlineData("float32.MAX_VALUE")]
     [InlineData("float64.MAX_SAFE_INTEGER")]
     public void NumericLimitsAreReadonly(string member)
     {

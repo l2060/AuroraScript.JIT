@@ -472,6 +472,76 @@ public sealed class BuiltinLanguageFeatureTests
         Assert.DoesNotContain(completions.Items, item => item.Label is "fs" or "http");
     }
 
+    [Theory]
+    [InlineData("int64", "Int64", "-9223372036854775808", "9223372036854775807")]
+    [InlineData("uint64", "UInt64", "0", "18446744073709551615")]
+    public void WideIntegerDefinitionsShareLimitsAndFormatting(string type, string tdoc, string min, string max)
+    {
+        var service = CreateService("zh-CN");
+        var source = $$"""
+            @module(TEST);
+            export func format({{type}} x) => x.toString();
+            export func limit() => {{type}}.MAX_VALUE;
+            export func read() => tdoc {{tdoc}} 1;
+            """;
+        var uri = $"aurora-builtin:/{type}.as";
+        foreach (var token in new[] { type, "MAX_VALUE", "toString", tdoc })
+        {
+            var definition = service.GetDefinition("test.as", source, PositionOf(source, token));
+            Assert.True(definition?.Path == uri, $"{token} resolved to {definition?.Path}");
+        }
+        var doc = service.GetBuiltinDocument(uri);
+        Assert.NotNull(doc);
+        Assert.Contains($"static const {type} MIN_VALUE = {min};", doc.Text);
+        Assert.Contains($"static const {type} MAX_VALUE = {max};", doc.Text);
+        Assert.Contains("func toString(Number radix = null) String;", doc.Text);
+        Assert.Single(service.GetBuiltinDocuments(), d => string.Equals(d.Uri, uri, StringComparison.OrdinalIgnoreCase));
+
+        var instance = service.GetCompletions("test.as", source, PositionAfter(source, "x.")).Items;
+        Assert.Contains(instance, item => item.Label == "toString");
+        Assert.DoesNotContain(instance, item => item.Label is "MIN_VALUE" or "MAX_VALUE");
+        var members = service.GetCompletions("test.as", source, PositionAfter(source, type + ".")).Items;
+        Assert.Contains(members, item => item.Label == "MAX_VALUE" && item.Detail.Contains(max));
+        Assert.DoesNotContain(members, item => item.Label == "toString");
+    }
+
+    [Theory]
+    [InlineData("1L", "int64")]
+    [InlineData("1UL", "uint64")]
+    [InlineData("Env.ticks()", "int64")]
+    [InlineData("(tdoc Int64 1)", "int64")]
+    [InlineData("(tdoc UInt64 1)", "uint64")]
+    public void WideIntegerMethodUsesTheScriptType(string receiver, string type)
+    {
+        var service = CreateService();
+        var source = $"@module(TEST); export func run() => {receiver}.toString(16);";
+        var position = PositionOf(source, "toString");
+        var definition = service.GetDefinition("test.as", source, position);
+        Assert.Equal($"aurora-builtin:/{type}.as", definition?.Path);
+        var hover = service.GetHover("test.as", source, position);
+        Assert.NotNull(hover);
+        Assert.Contains($"declare type {type}", hover.Contents);
+        Assert.Contains("func toString(", hover.Contents);
+    }
+
+    [Theory]
+    [InlineData("Int8", "int8")]
+    [InlineData("UInt8", "uint8")]
+    [InlineData("Int16", "int16")]
+    [InlineData("UInt16", "uint16")]
+    [InlineData("Int32", "int32")]
+    [InlineData("UInt32", "uint32")]
+    [InlineData("Float32", "float32")]
+    [InlineData("Float64", "float64")]
+    public void DocumentNumericTagsResolveToTheScriptType(string tag, string type)
+    {
+        var service = CreateService();
+        var source = $"@module(TEST); export func run() => tdoc {{ {tag} max {type}.MAX_VALUE }};";
+        Assert.Empty(service.GetDiagnostics("test.as", source));
+        var definition = service.GetDefinition("test.as", source, PositionOf(source, tag));
+        Assert.Equal($"aurora-builtin:/{type}.as", definition?.Path);
+    }
+
     [Fact]
     public void CompletionShowsExactFloatingPointLimits()
     {

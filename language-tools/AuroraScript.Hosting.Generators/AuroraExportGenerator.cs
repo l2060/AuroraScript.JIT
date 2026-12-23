@@ -281,8 +281,9 @@ namespace AuroraScript.Hosting.Generators
         private static string GetCatalogKind(ParameterKind kind) => kind.ToString();
         private static string GetCatalogKind(ReturnKind kind) => kind.ToString();
 
-        private static string ExactIntegerReader(ParameterKind kind) => kind switch
+        private static string CheckedNumericReader(ParameterKind kind) => kind switch
         {
+            ParameterKind.Float32 => "TypeCheckOps.CheckSingle",
             ParameterKind.Int8 => "NarrowInteger<sbyte>.Read",
             ParameterKind.UInt8 => "NarrowInteger<byte>.Read",
             ParameterKind.Int16 => "NarrowInteger<short>.Read",
@@ -316,6 +317,7 @@ namespace AuroraScript.Hosting.Generators
                     case ParameterKind.DatumParams:
                         AppendDatumParamsCoercion(builder, parameter);
                         break;
+                    case ParameterKind.Float32:
                     case ParameterKind.Int8:
                     case ParameterKind.UInt8:
                     case ParameterKind.Int16:
@@ -326,7 +328,7 @@ namespace AuroraScript.Hosting.Generators
                         AppendFailureReturn(builder, export, indent: "                ");
                         builder.AppendLine("            }");
                         builder.AppendLine("            var " + parameter.VariableName + " = " +
-                            ExactIntegerReader(parameter.Kind) + "(args[" + parameter.Index + "]);");
+                            CheckedNumericReader(parameter.Kind) + "(args[" + parameter.Index + "]);");
                         break;
                     case ParameterKind.Int32:
                         AppendInt32Coercion(builder, export, parameter);
@@ -366,13 +368,14 @@ namespace AuroraScript.Hosting.Generators
                     builder.AppendLine("                    " + parameter.VariableName + " = " + parameter.VariableName + "Specified;");
                     builder.AppendLine("                }");
                     break;
+                case ParameterKind.Float32:
                 case ParameterKind.Int8:
                 case ParameterKind.UInt8:
                 case ParameterKind.Int16:
                 case ParameterKind.UInt16:
                 case ParameterKind.UInt32:
                     builder.AppendLine("                " + parameter.VariableName + " = " +
-                        ExactIntegerReader(parameter.Kind) + "(args[" + parameter.Index + "]);");
+                        CheckedNumericReader(parameter.Kind) + "(args[" + parameter.Index + "]);");
                     break;
                 case ParameterKind.Int32:
                     builder.AppendLine("                if (args.TryGetInt32(" + parameter.Index + ", out var " + parameter.VariableName + "Specified))");
@@ -658,6 +661,7 @@ namespace AuroraScript.Hosting.Generators
             builder.AppendLine();
             switch (export.ReturnKind)
             {
+                case ReturnKind.Float32:
                 case ReturnKind.Number:
                 case ReturnKind.Int8:
                 case ReturnKind.UInt8:
@@ -711,7 +715,7 @@ namespace AuroraScript.Hosting.Generators
 
             return ResolveReturnKind(returnType) switch
             {
-                ReturnKind.Number => HostExportFailure.ReturnNaN,
+                ReturnKind.Float32 or ReturnKind.Number => HostExportFailure.ReturnNaN,
                 ReturnKind.Int8 or ReturnKind.UInt8 or ReturnKind.Int16 or ReturnKind.UInt16 or
                 ReturnKind.UInt32 or ReturnKind.Int32 => HostExportFailure.ReturnNaN,
                 ReturnKind.Void => HostExportFailure.ReturnNull,
@@ -761,6 +765,7 @@ namespace AuroraScript.Hosting.Generators
             {
                 case SpecialType.System_Double:
                     return ParameterKind.Number;
+                case SpecialType.System_Single: return ParameterKind.Float32;
                 case SpecialType.System_SByte: return ParameterKind.Int8;
                 case SpecialType.System_Byte: return ParameterKind.UInt8;
                 case SpecialType.System_Int16: return ParameterKind.Int16;
@@ -799,6 +804,7 @@ namespace AuroraScript.Hosting.Generators
             {
                 case SpecialType.System_Double:
                     return ReturnKind.Number;
+                case SpecialType.System_Single: return ReturnKind.Float32;
                 case SpecialType.System_SByte: return ReturnKind.Int8;
                 case SpecialType.System_Byte: return ReturnKind.UInt8;
                 case SpecialType.System_Int16: return ReturnKind.Int16;
@@ -1046,6 +1052,12 @@ namespace AuroraScript.Hosting.Generators
                 case SpecialType.System_Int32:
                     return Convert.ToInt64(value).ToString(
                         System.Globalization.CultureInfo.InvariantCulture);
+                case SpecialType.System_Single:
+                    var single = Convert.ToSingle(value);
+                    if (float.IsNaN(single)) return "float.NaN";
+                    if (float.IsPositiveInfinity(single)) return "float.PositiveInfinity";
+                    if (float.IsNegativeInfinity(single)) return "float.NegativeInfinity";
+                    return single.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "F";
                 case SpecialType.System_Double:
                     var number = Convert.ToDouble(value);
                     if (double.IsNaN(number))
@@ -1158,7 +1170,7 @@ namespace AuroraScript.Hosting.Generators
             {
                 return returnKind switch
                 {
-                    ReturnKind.Number => HostExportFailure.ReturnNaN,
+                    ReturnKind.Float32 or ReturnKind.Number => HostExportFailure.ReturnNaN,
                     ReturnKind.Void => HostExportFailure.ReturnNull,
                     _ => HostExportFailure.ReturnNull
                 };
@@ -1202,6 +1214,7 @@ namespace AuroraScript.Hosting.Generators
             NumberParams,
             DatumParams,
             DatumSpan,
+            Float32,
             Int8,
             UInt8,
             Int16,
@@ -1222,6 +1235,7 @@ namespace AuroraScript.Hosting.Generators
             Unsupported,
             Void,
             Number,
+            Float32,
             Int8,
             UInt8,
             Int16,

@@ -430,16 +430,18 @@ namespace AuroraScript.Compiler.Backend.Analysis
         internal static bool TryNumericConstant(string type, string name, out InlineConstant constant)
         {
             constant = default;
-            if (type == "float64")
+            if (type is "float32" or "float64")
             {
+                var single = type == "float32";
+                var safe = single ? (1 << 24) - 1 : TypeCheckOps.MaxSafeInteger;
                 double? value = name switch
                 {
-                    "MAX_VALUE" => double.MaxValue,
-                    "MIN_VALUE" => double.MinValue,
-                    "MIN_POSITIVE_VALUE" => double.Epsilon,
-                    "EPSILON" => 2.2204460492503131e-16,
-                    "MAX_SAFE_INTEGER" => TypeCheckOps.MaxSafeInteger,
-                    "MIN_SAFE_INTEGER" => -TypeCheckOps.MaxSafeInteger,
+                    "MAX_VALUE" => single ? float.MaxValue : double.MaxValue,
+                    "MIN_VALUE" => single ? float.MinValue : double.MinValue,
+                    "MIN_POSITIVE_VALUE" => single ? float.Epsilon : double.Epsilon,
+                    "EPSILON" => single ? 1.1920928955078125e-7 : 2.2204460492503131e-16,
+                    "MAX_SAFE_INTEGER" => safe,
+                    "MIN_SAFE_INTEGER" => -safe,
                     "NaN" => double.NaN,
                     "POSITIVE_INFINITY" => double.PositiveInfinity,
                     "NEGATIVE_INFINITY" => double.NegativeInfinity,

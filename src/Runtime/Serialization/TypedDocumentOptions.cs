@@ -24,7 +24,8 @@ namespace AuroraScript.Runtime.Serialization
         /// <summary>
         /// Gets whether serialization writes explicit type names whenever a value has one.
         /// The default writes only type names that cannot be inferred from a raw TDoc
-        /// literal. Set this to true to force every available type name. Typed arrays,
+        /// literal. Fields with a declared numeric width always keep their tags.
+        /// Set this to true to force every available type name. Typed arrays,
         /// built-in object-like values, and registered CLR types always retain their type
         /// name because their raw shapes are not uniquely inferable.
         /// </summary>

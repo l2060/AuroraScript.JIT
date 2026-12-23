@@ -266,7 +266,7 @@ public sealed class AuroraSemanticAnalyzer
 
         private void ValidateDocumentAssignment(TypedDocumentExpression document)
         {
-            var target = document.Type;
+            var target = document.GetScriptType();
             if (target == null && document.Parent is MapKeyValueExpression
                 { Parent: MapExpression { Parent: TypedDocumentExpression owner } } entry &&
                 _module.TryResolveType(owner.Type, out var shape) && shape.TryGetField(entry.Key.Value, out var field))

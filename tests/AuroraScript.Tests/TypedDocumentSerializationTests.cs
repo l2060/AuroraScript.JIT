@@ -80,6 +80,23 @@ public sealed class TypedDocumentSerializationTests
     }
 
     [Fact]
+    public void NumericFieldContractsAreLocalToTheObjectAndSurvivePrototypeEnumeration()
+    {
+        var engine = new AuroraEngine(EngineOptions.Default);
+        var typed = TypedDocumentSerializer.Deserialize(engine, "{int8 x 127}").Object;
+        var loose = TypedDocumentSerializer.Deserialize(engine, "{x 127}").Object;
+        loose.Define("x", ScriptDatum.FromString("ok"));
+        Assert.Throws<AuroraRuntimeException>(() => typed.Define("x", ScriptDatum.FromNumber(128)));
+        var wrapper = new ScriptObject(typed);
+        wrapper.Define("y", ScriptDatum.FromNumber(127));
+        Assert.Equal("{y 127,Int8 x 127}", TypedDocumentSerializer.Serialize(engine,
+            ScriptDatum.FromObject(wrapper), new() { Indented = false }));
+        var invalid = Assert.Throws<TypedDocumentException>(() =>
+            TypedDocumentSerializer.Deserialize(engine, "{nested {UInt8 count 256}}"));
+        Assert.Equal("$.nested.count", invalid.DataPath);
+    }
+
+    [Fact]
     public void DefaultsToOnlyInferableTypeNames()
     {
         var engine = new AuroraEngine(EngineOptions.Default);

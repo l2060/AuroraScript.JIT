@@ -195,7 +195,7 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private static bool IsDirectFieldKind(AuroraExportValueKind kind)
         {
-            return kind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject or AuroraExportValueKind.Number or
+            return kind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject or AuroraExportValueKind.Number or AuroraExportValueKind.Float32 or
                 AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
                 AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or
                 AuroraExportValueKind.UInt32 or AuroraExportValueKind.Int32 or
@@ -312,6 +312,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _il.Emit(OpCodes.Ldarg_0);
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckVisible);
             }
+            if (kind == AuroraExportValueKind.Float32) _il.Emit(OpCodes.Conv_R8);
             return GetNativeStackKind(kind);
         }
 
@@ -503,6 +504,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (field.Kind == AuroraExportValueKind.Number) return;
             _il.Emit(OpCodes.Call, field.Kind switch
             {
+                AuroraExportValueKind.Float32 => TypedRuntimeMetadata.RoundFloat32,
                 AuroraExportValueKind.Int32 => TypedRuntimeMetadata.CheckInt32Number,
                 AuroraExportValueKind.UInt32 => TypedRuntimeMetadata.CheckUInt32Number,
                 _ => NarrowIntegerInfo.For(field.Field.FieldType).FromNumber
@@ -674,7 +676,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         {
             return kind switch
             {
-                AuroraExportValueKind.Number => StackValueKind.Number,
+                AuroraExportValueKind.Float32 or AuroraExportValueKind.Number => StackValueKind.Number,
                 AuroraExportValueKind.UInt32 => StackValueKind.UInt32,
                 AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
                 AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or AuroraExportValueKind.Int32 => StackValueKind.Int32,

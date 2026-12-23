@@ -134,7 +134,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 Runtime.CheckedType.Null => FlowValueType.Null,
                 Runtime.CheckedType.Boolean => FlowValueType.Boolean,
                 Runtime.CheckedType.Number => FlowValueType.Numeric,
-                Runtime.CheckedType.Float64 => FlowValueType.Number,
+                Runtime.CheckedType.Float32 or Runtime.CheckedType.Float64 => FlowValueType.Number,
                 Runtime.CheckedType.Int8 or Runtime.CheckedType.UInt8 or
                 Runtime.CheckedType.Int16 or Runtime.CheckedType.UInt16 or Runtime.CheckedType.Int32 => FlowValueType.Int32,
                 Runtime.CheckedType.UInt32 => FlowValueType.UInt32,
@@ -173,6 +173,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 nameof(Runtime.CheckedType.Null) => Runtime.CheckedType.Null,
                 nameof(Runtime.CheckedType.Boolean) => Runtime.CheckedType.Boolean,
                 nameof(Runtime.CheckedType.Number) => Runtime.CheckedType.Number,
+                "float32" => Runtime.CheckedType.Float32,
                 "float64" => Runtime.CheckedType.Float64,
                 "int8" => Runtime.CheckedType.Int8,
                 "uint8" => Runtime.CheckedType.UInt8,

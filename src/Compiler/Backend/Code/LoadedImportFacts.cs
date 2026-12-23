@@ -77,6 +77,7 @@ namespace AuroraScript.Compiler.Backend.Code
         private static bool TryGetKind(Type type, out AuroraExportValueKind kind)
         {
             kind = type == typeof(void) ? AuroraExportValueKind.Void :
+                type == typeof(float) ? AuroraExportValueKind.Float32 :
                 type == typeof(double) ? AuroraExportValueKind.Number :
                 type == typeof(sbyte) ? AuroraExportValueKind.Int8 :
                 type == typeof(byte) ? AuroraExportValueKind.UInt8 :

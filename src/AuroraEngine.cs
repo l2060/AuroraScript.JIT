@@ -418,15 +418,10 @@ namespace AuroraScript
                 var backend = new BackendCompiler(builder, builderOptions);
                 var blockPlan = backend.CreateCompileBlockPlan(block, options.Parameters, sourceName, imports: parser.Root);
                 var emissionSession = new EmissionSession(blockPlan.Session, builder, emitExecutableCode: true);
-                var method = new CompileBlockEmitter(
+                var target = new CompileBlockEmitter(
                     emissionSession,
                     blockPlan).Emit();
                 PublishCompilationWarnings(blockPlan.Session.GetWarnings());
-                if (method == null)
-                {
-                    throw new AuroraException("The compiler did not produce a compiled block entry point.");
-                }
-                var target = method.CreateDelegate<ScriptFunctionDelegate>();
                 var compiled = new CompiledBlock(this, target, emissionSession.RegisteredDynamicDelegateIds, blockPlan.Parameters.Count);
                 if (imports.Count > 0)
                     compiled.BindImports(options.Domain, imports.Select(import =>

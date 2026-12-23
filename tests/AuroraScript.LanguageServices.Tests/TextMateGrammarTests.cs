@@ -160,11 +160,12 @@ public sealed class TextMateGrammarTests
     }
 
     [Fact]
-    public void TDocIntegerTypesAndNestedMembersHaveFallbackColors()
+    public void TDocNumericTypesAndNestedMembersHaveFallbackColors()
     {
         using var document = JsonDocument.Parse(File.ReadAllText(GetGrammarPath()));
         var repository = document.RootElement.GetProperty("repository");
-        foreach (var type in new[] { "Int64", "UInt64", "int64", "uint64" })
+        foreach (var type in new[] { "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32",
+            "Int64", "UInt64", "Float32", "Float64", "int64", "uint64", "float32" })
         {
             AssertPattern(repository, "builtins", "support.type.aurora", type);
             AssertPatternDoesNotMatch(repository, "tdoc", "meta.tdoc.member.aurora", type + " 42");

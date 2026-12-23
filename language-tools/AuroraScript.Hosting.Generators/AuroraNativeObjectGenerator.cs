@@ -1648,7 +1648,7 @@ namespace AuroraScript.Hosting.Generators
             return field.Kind switch
             {
                 ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
-                ParameterKind.UInt32 or ParameterKind.Number or ParameterKind.Int32 => "ScriptDatum.FromNumber(" + receiver + "." + field.FieldName + ")",
+                ParameterKind.UInt32 or ParameterKind.Float32 or ParameterKind.Number or ParameterKind.Int32 => "ScriptDatum.FromNumber(" + receiver + "." + field.FieldName + ")",
                 ParameterKind.NativeObject => "TypeCheckOps.FromNativeExport(" + receiver + "." + field.FieldName + ", ctx)",
                 ParameterKind.Object => "ScriptDatum.FromObject(" + receiver + "." + field.FieldName + ")",
                 ParameterKind.Boolean => "ScriptDatum.FromBoolean(" + receiver + "." + field.FieldName + ")",
@@ -1663,7 +1663,7 @@ namespace AuroraScript.Hosting.Generators
             {
                 ParameterKind.Number => "TypeCheckOps.CheckFloat64Value(value)",
                 ParameterKind.Int8 or ParameterKind.UInt8 or ParameterKind.Int16 or ParameterKind.UInt16 or
-                ParameterKind.UInt32 => ExactIntegerReader(field.Kind) + "(value)",
+                ParameterKind.UInt32 or ParameterKind.Float32 => CheckedNumericReader(field.Kind) + "(value)",
                 ParameterKind.Int32 => "TypeCheckOps.CheckInt32Value(value)",
                 ParameterKind.NativeObject => "TypeCheckOps.GetNativeReference<" + field.ClrType + ">(value, ctx)",
                 ParameterKind.Object => "TypeCheckOps.GetNullableNativeObject<" + field.ClrType + ">(value)",

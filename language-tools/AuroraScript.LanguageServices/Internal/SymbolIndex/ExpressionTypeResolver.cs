@@ -149,9 +149,9 @@ internal sealed class ExpressionTypeResolver
                     reference = new TypeReference(shape.Name) { Declaration = shape };
                     return true;
                 }
-                if (document.Type != null)
+                if (document.GetScriptType() is { } documentType)
                 {
-                    reference = document.Type;
+                    reference = documentType;
                     return true;
                 }
                 return TryResolve(document.Value, visited, out reference, out declaringModule, out declaringPath);
@@ -375,6 +375,7 @@ internal sealed class ExpressionTypeResolver
             var kind = parameter switch
             {
                 null => AuroraExportValueKind.Datum,
+                "float32" => AuroraExportValueKind.Float32,
                 "Number" or "float64" => AuroraExportValueKind.Number,
                 "Object" => AuroraExportValueKind.Object,
                 _ => (AuroraExportValueKind?)null

@@ -31,7 +31,7 @@ export func testEmpty() {
 
 
 export func testTypedDocument() {
-	var array = [0, 1, 2, 3];
+	var array = [int8.MAX_VALUE, 1, 2, 3];
 
 	var doc = tdoc Object {
 		Int8Array points [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
@@ -41,8 +41,16 @@ export func testTypedDocument() {
 		StringBuffer buff 'Hello ',
 		Vec2 vec {x 1000, y 2000, ext ['this', 'extend', 'members', 3000], o { k 1.1, p 2.2, i 3.3 } },
 		numbers {
-			INT_64 { Int64 min -9223372036854775808, Int64 max 9223372036854775807 },
-			UINT_64 { UInt64 min 0, UInt64 max 18446744073709551615 }
+			INT_8 { Int8 min int8.MIN_VALUE, Int8 max int8.MAX_VALUE },
+			UINT_8 { UInt8 min uint8.MIN_VALUE, UInt8 max uint8.MAX_VALUE },
+			INT_16 { Int16 min int16.MIN_VALUE, Int16 max int16.MAX_VALUE },
+			UINT_16 { UInt16 min uint16.MIN_VALUE, UInt16 max uint16.MAX_VALUE },
+			INT_32 { Int32 min int32.MIN_VALUE, Int32 max int32.MAX_VALUE },
+			UINT_32 { UInt32 min uint32.MIN_VALUE, UInt32 max uint32.MAX_VALUE },
+			INT_64 { Int64 min int64.MIN_VALUE, Int64 max int64.MAX_VALUE },
+			UINT_64 { UInt64 min uint64.MIN_VALUE, UInt64 max uint64.MAX_VALUE },
+			FLOAT_32 { Float32 min float32.MIN_VALUE, Float32 max float32.MAX_VALUE },
+			FLOAT_64 { Float64 min float64.MIN_VALUE, Float64 max float64.MAX_VALUE },
 		},
 		int32 Player array[0]
 

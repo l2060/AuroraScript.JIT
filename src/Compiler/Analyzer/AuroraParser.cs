@@ -782,7 +782,7 @@ namespace AuroraScript.Compiler.Analyzer
         private bool TryParseNumericCast(SourceSpan start, out Expression expression)
         {
             expression = null;
-            if (Lexer.LookAtHead() is not IdentifierToken { Value: "int32" or "float64" } type)
+            if (Lexer.LookAtHead() is not IdentifierToken { Value: "int32" or "float32" or "float64" } type)
                 return false;
             var snapshot = Lexer.CreateSnapshot();
             Lexer.Next();
@@ -2690,8 +2690,14 @@ namespace AuroraScript.Compiler.Analyzer
                     "Int64Array" or "UInt64Array" => ValidateTDocPackedArray(typeName, raw, token),
                 "String" => IsTDocScalar(raw, typeof(StringToken)),
                 "Number" => TypedDocumentLiteralConstants.TryGetNumber(raw, out var number) && double.IsFinite(number),
-                "Int64" => TypedDocumentLiteralConstants.TryGetInt64(raw, out _),
-                "UInt64" => TypedDocumentLiteralConstants.TryGetUInt64(raw, out _),
+                "Int64" or "int64" => TypedDocumentLiteralConstants.TryGetInt64(raw, out _),
+                "UInt64" or "uint64" => TypedDocumentLiteralConstants.TryGetUInt64(raw, out _),
+                "Float32" or "float32" => TypedDocumentLiteralConstants.TryGetNumber(raw, out var single) && float.IsFinite((float)single),
+                "Float64" or "float64" => TypedDocumentLiteralConstants.TryGetNumber(raw, out var scalar) && double.IsFinite(scalar),
+                _ when TypedDocumentNumbers.Resolve(typeName) is { } integerType =>
+                    TypedDocumentLiteralConstants.TryGetInt64(raw, out var integer) &&
+                    TypedDocumentNumbers.FitsInteger(integerType, integer) &&
+                    TypedDocumentLiteralConstants.TryGetNumber(raw, out var numeric) && TypeCheckOps.IsInt64(numeric),
                 "Boolean" => IsTDocScalar(raw, typeof(BooleanToken)),
                 "StringBuffer" or "Path" => IsTDocScalar(raw, typeof(StringToken)),
                 "Date" => ValidateTDocDate(raw),
@@ -2952,7 +2958,7 @@ namespace AuroraScript.Compiler.Analyzer
 
         private bool IsKnownTDocType(string name)
         {
-            if (IsCheckTypeName(name) || name is "Int64" or "UInt64" or "StringBuffer" or "Path" or "Date" or "Regex" or "HashMap" ||
+            if (IsCheckTypeName(name) || TypedDocumentNumbers.Resolve(name) != null || name is "StringBuffer" or "Path" or "Date" or "Regex" or "HashMap" ||
                 HostExportCatalog.Metadata(_options).TryGetNativeObject(name, out _) ||
                 IsExternalTDocType?.Invoke(name) == true)
                 return true;

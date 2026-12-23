@@ -30,7 +30,10 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 var argument = call.Arguments[i];
                 GetArgumentParameter(kinds, parameters, prefix, i, out var kind, out var type);
-                if (!CanPass(kind, type, getType(argument), getClrType(argument))) return false;
+                var flow = getType(argument);
+                // A single-precision parameter always checks its input before the call.
+                if (kind == AuroraExportValueKind.Float32 && flow == FlowValueType.Dynamic) continue;
+                if (!CanPass(kind, type, flow, getClrType(argument))) return false;
             }
             return true;
         }
@@ -152,7 +155,7 @@ namespace AuroraScript.Compiler.Backend.Code
             if (!target.UsesGeneratedAdapter) return false;
             return target.ParameterKinds[index] switch
             {
-                AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
+                AuroraExportValueKind.Float32 or AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
                 AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 => true,
                 AuroraExportValueKind.Number or AuroraExportValueKind.Int32 =>
                     target.GetScriptParameter(index).GetCustomAttribute<AuroraParamAttribute>()?.Coercion == MatchLevel.Exact,
@@ -178,6 +181,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 AuroraExportValueKind.Number =>
                     argumentType is FlowValueType.Number or FlowValueType.Int32 or
                         FlowValueType.UInt32,
+                AuroraExportValueKind.Float32 => FlowValueTypeFacts.IsNumeric(argumentType),
                 AuroraExportValueKind.Int8 or AuroraExportValueKind.UInt8 or
                 AuroraExportValueKind.Int16 or AuroraExportValueKind.UInt16 or AuroraExportValueKind.UInt32 =>
                     FlowValueTypeFacts.IsNumberCompatible(argumentType),
@@ -202,6 +206,7 @@ namespace AuroraScript.Compiler.Backend.Code
 
         public static int ConversionCost(AuroraExportValueKind kind, FlowValueType argumentType) =>
             kind == AuroraExportValueKind.Datum ? 2 :
+            kind == AuroraExportValueKind.Float32 ||
             kind == AuroraExportValueKind.Number && argumentType != FlowValueType.Number ? 1 : 0;
 
         public static bool HasParams(AuroraExportValueKind[] kinds) => kinds.Length > 0 &&

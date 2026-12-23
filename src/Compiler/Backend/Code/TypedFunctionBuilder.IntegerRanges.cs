@@ -309,16 +309,21 @@ namespace AuroraScript.Compiler.Backend.Code
                 return true;
             }
 
+            // Stores can round an integer, so neither its source range nor an
+            // integer storage specialization is valid across a float32 boundary.
+            private bool RoundsToSingle(int slot) => _function.LocalSlots[slot].Declaration is
+                VariableDeclaration { DeclaredType.Name: "float32" } or ParameterDeclaration { DeclaredType.Name: "float32" };
+
             private void RecordIntegerRange(LocalSlotId slot, bool valid, long min, long max)
             {
                 if (!IsCaptured(slot) && FlowValueTypeFacts.IsNumberCompatible(_locals[slot.Value]) &&
-                    valid && min <= max && min >= -(1L << 62) && max <= (1L << 62))
+                    valid && !RoundsToSingle(slot.Value) && min <= max && min >= -(1L << 62) && max <= (1L << 62))
                     WritableRanges[slot.Value] = (min, max);
                 else _guardedIntegerRanges?.Remove(slot.Value);
             }
 
             private bool NeedsRange(int slot) =>
-                _definitionCandidates[slot] && FlowValueTypeFacts.IsNumberCompatible(_locals[slot]) &&
+                _definitionCandidates[slot] && FlowValueTypeFacts.IsNumberCompatible(_locals[slot]) && !RoundsToSingle(slot) &&
                 (_slotStates[slot].Dependency == ReadDependency.Range || _locals[slot] == FlowValueType.Number);
 
             private bool ApplyProvenIntegerRanges()

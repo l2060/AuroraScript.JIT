@@ -270,6 +270,7 @@ The source-level primitive and collection forms are:
 | Type | Script spelling and construction | Notes |
 | --- | --- | --- |
 | `Number` | `func step(Number x) Number { return x + 1; }` | Accepts `int32`, `float64`, `int64` and `uint64`. Preserves the value and its numeric tag. |
+| `float32` | `var float32 x = 0.1;` | Rounds to IEEE 754 single precision at the declared boundary. Arithmetic uses double precision. |
 | `float64` | `3.14`, `6e2`, `10000D` | IEEE 754 double. Use `D` to force floating-point arithmetic. |
 | `int8`, `uint8` | `var uint8 alpha = 255;` | Integers in -128..127 or 0..255. Both use `int32` values. |
 | `int16`, `uint16` | `func read(uint16 index) int16` | Integers in -32768..32767 or 0..65535. Both use `int32` values. |
@@ -372,6 +373,22 @@ The cast has unary precedence: `(int32)123.5 + 1` is `124`.
 Use `value is Number` or `Number.isNumeric(value)` to check the tag without
 parsing a string or converting a Boolean. Both include NaN and infinities.
 `Number.isInteger` accepts both 64-bit integer kinds and integral finite doubles.
+A `float32` variable, field, parameter or return value rounds numeric input to
+IEEE 754 binary32. Both `(float32)x` and `x as float32` perform the same conversion.
+Finite overflow raises an error. Signed zero, NaN and infinities are preserved.
+Use `x is float32` to test exact representability without rounding. The rounded
+value uses the `float64` runtime tag, and arithmetic continues in double precision.
+
+```aurorascript
+var float32 sample = 16777216;
+var wide = sample + 1;    // 16777217
+sample = wide;            // 16777216
+```
+
+`float32.MIN_SAFE_INTEGER` and `float32.MAX_SAFE_INTEGER` are −16777215 and
+16777215. `float32.MIN_VALUE` and `float32.MAX_VALUE` are the finite limits.
+`MIN_POSITIVE_VALUE` is the smallest positive subnormal and `EPSILON` is the gap above 1.
+
 A `float64` parameter or `value as float64` accepts a 64-bit integer only if the
 conversion is exact. Use `(float64)value` to explicitly allow rounding.
 
@@ -402,7 +419,7 @@ bits and `>>>` shifts unsigned bits. For example, `4294967295 >> 1` is -1 and
 is required, including algorithms using `uint32` parameters and `U` literals.
 Numeric constraints have no constructors.
 
-Number, Boolean, float64 and all integer types are nonnullable value contracts.
+Number, Boolean, float32, float64 and all integer types are nonnullable value contracts.
 String, Object, Array, packed arrays, structural, callable and NativeType
 references accept null. Missing arguments still follow argument/default rules;
 missing and nullable are not new type annotations. There is no `T?` syntax.
@@ -905,6 +922,28 @@ Standalone `.tdoc` files and `TDoc.parse(text)` accept data only. They start
 with the root value and do not evaluate scripts, accept `=`, or use the
 `tdoc` prefix. `TDoc.stringify` writes the supported data values and omits
 function members and unsupported host references.
+
+TDoc accepts `Int8`, `UInt8`, `Int16`, `UInt16`, `Int32`, `UInt32`,
+`Int64`, `UInt64`, `Float32` and `Float64` as well as the corresponding lowercase
+script names. Use lowercase for ordinary script declarations and constants.
+`TDoc.stringify` writes the capitalized tag for a field declared with one
+of these types, even when `emitTypes` is false. `TDoc.parse` restores the
+field's numeric constraint and checks later assignments.
+
+```aurorascript
+var data = tdoc { Int8 a 127, int32 b 127, Float64 c 127, other 127 };
+var text = TDoc.stringify(data);
+// {Int8 a 127,Int32 b 127,Float64 c 127,other 127}
+var copy = TDoc.parse(text);
+copy.b = 128;  // valid
+// copy.a = 128 would fail the int8 check
+```
+
+A bare number carries no field declaration. Its digits alone cannot identify
+an integer width or distinguish an integral floating-point value. Standalone
+64-bit integer values retain their exact `Int64` or `UInt64` tag. When either
+tag precedes a field name, the reader enforces that type on later writes.
+`Float32Array` retains its array tag. A field such as `Float32 x 0.1` retains its single-precision constraint.
 
 Concrete NativeTypes participate when the CLR class implements `INativeTypedDocument` and is selected with `WithNativeTypes`, `AddNativeType`, or `AddNativeTypes`. Then `tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, and `tdoc Flag false` construct the native instance directly. `WriteTypedDocument` chooses the canonical stored shape (object members, array elements, or a scalar null/boolean/number/string); deserialize and literals accept the shapes that type implements.
 

@@ -161,6 +161,16 @@
       ]
     },
     {
+      "id": "constraint.float32",
+      "syntax": "var float32 x = 0.1; | func sample(float32 x) float32 { return x + 1; } | (float32)x | x as float32 | x is float32",
+      "scope": "type-contract",
+      "notes": [
+        "Stores, arguments, returns and casts round to single precision. Finite overflow fails. Arithmetic and typeof use float64.",
+        "The is float32 test checks exact representability without rounding. The safe integer range is -16777215 through 16777215.",
+        "TDoc preserves explicit Float32 field tags. Native host signatures use System.Single."
+      ]
+    },
+    {
       "id": "constraint.narrow-integers",
       "syntax": "var uint8 alpha = 255; | func scale(int8 x, uint16 limit) int16 { ... } | value as uint8",
       "scope": "type-contract",

@@ -8,7 +8,7 @@
 		<PackAsTool>true</PackAsTool>
 		<ToolCommandName>aurora-mcp</ToolCommandName>
 		<PackageId>AuroraScript.Mcp</PackageId>
-		<Version>5.0.6</Version>
+		<Version>5.0.9</Version>
 		<Title>AuroraScript MCP Server</Title>
 		<Description>MCP server for AuroraScript language docs, schema, examples, and script validation.</Description>
 		<PackageReadmeFile>README.md</PackageReadmeFile>

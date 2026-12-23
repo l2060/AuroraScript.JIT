@@ -150,5 +150,7 @@ namespace AuroraScript.Hosting
         UInt32,
         /// <summary>An original CLR reference to a host NativeType.</summary>
         NativeObject,
+        /// <summary>A CLR single-precision number, widened for script arithmetic.</summary>
+        Float32,
     }
 }

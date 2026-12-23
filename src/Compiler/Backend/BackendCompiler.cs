@@ -1,3 +1,4 @@
+using AuroraScript.Compiler.Analyzer;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
@@ -72,6 +73,7 @@ namespace AuroraScript.Compiler.Backend
             var blockPlan = new CompileBlockPlan(body, parameters, sourceName);
             var session = CreateCompileBlockSession(cancellationToken);
             var modulePlan = new ModulePlan(session, new ModuleId(0), CreateCompileBlockModule(body, blockPlan.Parameters, blockPlan.SourceName, imports));
+            LinkedTypeReferenceValidator.Validate([modulePlan.Declaration], _options);
             PredefineCompileBlockModule(session, modulePlan);
             session.SetModules([modulePlan]);
 

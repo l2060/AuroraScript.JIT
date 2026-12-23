@@ -97,7 +97,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                     (_typedDocumentPath == null ? "Type mismatch" : $"TDoc type mismatch at {_typedDocumentPath}") +
                     $": expected {target.DisplayName}, actual {(_typedDocumentPath == null ? _code.GetExpressionType(value) : actual)}.", "AS2108");
             if (TypedDocumentLiteralConstants.TryGetNumber(value, out var number) &&
-                (NarrowIntegerInfo.For(target.Name) is { } narrow && !narrow.Accepts(number) ||
+                (target.Name == "float32" && double.IsFinite(number) && !float.IsFinite((float)number) ||
+                 NarrowIntegerInfo.For(target.Name) is { } narrow && !narrow.Accepts(number) ||
                  expected == FlowValueType.Int32 && !TypeCheckOps.IsInt32(number) ||
                  expected == FlowValueType.UInt32 && !TypeCheckOps.IsUInt32(number)))
                 throw new AuroraCompilationException(AuroraCompilationStage.Emission, value,
@@ -165,6 +166,16 @@ namespace AuroraScript.Compiler.Backend.Emission
                 if (builtin == CheckedType.Number && value != null &&
                     (FlowValueTypeFacts.IsNumeric(_code.GetExpressionType(value)) || HasCheckedContract(value, target)))
                     return EmitExpression(value, preferred);
+                if (value != null && builtin == CheckedType.Float32)
+                {
+                    if (HasCheckedContract(value, target)) return EmitExpression(value, preferred);
+                    var (source, check) = Float32ArgumentCheck(value);
+                    EmitUncheckedArgument(value, source);
+                    if (source == typeof(ScriptDatum) && preferred == StackValueKind.Datum)
+                        return EmitBuiltinBoundary(builtin, type, preferred);
+                    _il.Emit(OpCodes.Call, check);
+                    return StackValueKind.Number;
+                }
                 if (value != null && NarrowIntegerInfo.For(builtin) is { } narrow)
                 {
                     if (preferred != StackValueKind.Datum || FlowValueTypeFacts.IsNumberCompatible(_code.GetExpressionType(value)))
@@ -311,6 +322,11 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetTypeCheck(builtin));
                 return StackValueKind.Datum;
+            }
+            if (builtin == CheckedType.Float32)
+            {
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckFloat32Value);
+                return StackValueKind.Number;
             }
             if (NarrowIntegerInfo.For(builtin) is { } narrow)
             {
@@ -490,6 +506,8 @@ namespace AuroraScript.Compiler.Backend.Emission
                         kind = StackValueKind.UInt32;
                     }
                 }
+                if (contract.Name == "float32")
+                    _il.Emit(OpCodes.Call, TypedRuntimeMetadata.RoundFloat32);
                 if (NarrowIntegerInfo.For(contract.Name) is { } narrow)
                     _il.Emit(OpCodes.Call, narrow.FromInt32);
                 if (direct)

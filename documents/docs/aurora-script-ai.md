@@ -183,7 +183,8 @@ Literals:
   `typeof` reports the concrete tag. Use `Number.isNumeric(value)` or `value is Number`
   to test membership and `(float64)value` to allow rounding explicitly.
   Read `MIN_VALUE` and `MAX_VALUE` on the concrete type, such as `int8`,
-  `int64` or `float64`. Only `float64` has `MIN_SAFE_INTEGER` and `MAX_SAFE_INTEGER`.
+  `int64` or `float64`. Both `float32` and `float64` have `MIN_SAFE_INTEGER` and `MAX_SAFE_INTEGER`.
+- `float32` rounds on stores, arguments, returns, `(float32)x` and `x as float32`. Finite overflow fails. `x is float32` checks exact representability. Arithmetic and `typeof` use `float64`.
 - `(int32)value` truncates numeric values toward zero and rejects non-finite
   or out-of-range results. Strings and booleans are not numeric casts.
 - Use `(a + b) | 0` or `(a + b) >>> 0` for explicit 32-bit wrapping.
@@ -280,6 +281,7 @@ Common APIs:
 - `JSON.parse(text)`, `JSON.stringify(value, indented = false)`
 - `JSON.stringify` enumerates NativeType instances normally: exported enumerable Native fields and enumerable dynamic properties are included; Native methods are not.
 - `TDoc.parse(text)`, `TDoc.stringify(value, indented = false, emitTypes = false)`；`emitTypes = true` 强制输出所有可用类型名
+- TDoc numeric field tags are `Int8`, `UInt8`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`, `UInt64`, `Float32` and `Float64`. TDoc also accepts their lowercase script names. For example, `tdoc { Int8 a 127, int32 b 127, float64 c 127 }` serializes as `{Int8 a 127,Int32 b 127,Float64 c 127}`. `TDoc.parse` restores these field checks. A bare number carries no width information.
 - Native TDoc literals use `tdoc [TypeName] value`, for example `const value = tdoc Object { readonly String id user.id, enabled true, };`. Concrete registered NativeTypes that implement `INativeTypedDocument` can be named directly (`tdoc Vec2 { x 3, y 4 }`, `tdoc Vec2 [3, 4]`, `tdoc Flag false`, `tdoc User "a,b"`). `WriteTypedDocument` chooses the canonical object, array, or scalar body. Use `[readonly] [Type] name expression`, `tdoc (expression)` or `tdoc Type(expression)`. Two bare identifiers before brackets, subtraction or a single argument require a valid type in the first position. Parentheses around a value cannot disambiguate a bare name. Write `Number first arr[0]`, `Number result value - 1` or quote a key such as `"Number"` or `"user name"`. Property names and type names are static. Script types support `tdoc Point { x a, y b }`. Explicit fields check initialization and later writes. Standalone `.tdoc` documents and `TDoc.parse` accept literal data only, without the `tdoc` prefix.
 - `Math.PI`, `Math.E`, `Math.Tau`, `Math.abs`, `Math.max`, `Math.min`, `Math.random`, `Math.log`, `Math.pow`, `Math.exp`, `Math.cos`, `Math.sin`, `Math.tan`, `Math.acos`, `Math.asin`, `Math.atan`, `Math.floor`, `Math.round`
 - `Env.ticks()` returns monotonic 100-nanosecond ticks as `int64`; `Env.elapsedMs()` returns elapsed milliseconds as `Number`.

@@ -65,6 +65,8 @@ namespace AuroraScript.Runtime
         UInt16,
         /// <summary>IEEE double, allowing exact conversion of integer inputs.</summary>
         Float64,
+        /// <summary>IEEE single precision, widened to double after rounding.</summary>
+        Float32,
     }
 
     /// <summary>
@@ -133,6 +135,7 @@ namespace AuroraScript.Runtime
                 CheckedType.Boolean => CheckBoolean(value),
                 CheckedType.Number => CheckNumber(value),
                 CheckedType.Float64 => CheckFloat64(value),
+                CheckedType.Float32 => CheckFloat32(value),
                 CheckedType.Int8 => NarrowInteger<sbyte>.Check(value),
                 CheckedType.UInt8 => NarrowInteger<byte>.Check(value),
                 CheckedType.Int16 => NarrowInteger<short>.Check(value),
@@ -190,6 +193,34 @@ namespace AuroraScript.Runtime
             Mismatch(CheckedType.Number, value);
             return 0;
         }
+
+        /// <summary>Rounds a number to single precision, rejecting finite overflow.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double RoundFloat32(double number)
+        {
+            float rounded = (float)number;
+            if (float.IsInfinity(rounded) && double.IsFinite(number))
+                throw new AuroraRuntimeException("Value is outside the float32 range.");
+            return rounded;
+        }
+
+        /// <summary>Converts a numeric datum to single precision without an intermediate double for wide integers.</summary>
+        public static double CheckFloat32Value(ScriptDatum value)
+        {
+            if (value.IsNumberStorage) return RoundFloat32(value.Number);
+            if (value.Kind == ValueKind.Int64) return (float)value.Int64;
+            if (value.Kind == ValueKind.UInt64) return (float)value.UInt64;
+            Mismatch(CheckedType.Float32, value);
+            return 0;
+        }
+
+        /// <summary>Reads a single-precision argument for a native host method.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float CheckSingle(ScriptDatum value) => (float)CheckFloat32Value(value);
+
+        /// <summary>Stores the rounded value using the ordinary floating-point representation.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ScriptDatum CheckFloat32(ScriptDatum value) => ScriptDatum.FromNumber(CheckFloat32Value(value));
 
         /// <summary>Checks a lossless floating-point boundary.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -838,7 +869,7 @@ namespace AuroraScript.Runtime
         {
             throw new AuroraRuntimeException(
                 "Type check failed: expected " +
-                (expected is CheckedType.Float64 or CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 or
+                (expected is CheckedType.Float32 or CheckedType.Float64 or CheckedType.Int8 or CheckedType.UInt8 or CheckedType.Int16 or CheckedType.UInt16 or
                     CheckedType.Int32 or CheckedType.UInt32 or CheckedType.Int64 or CheckedType.UInt64
                     ? expected.ToString().ToLowerInvariant() : expected.ToString()) +
                 ", actual " + ScriptDatum.GetTypeName(actual) + ".");

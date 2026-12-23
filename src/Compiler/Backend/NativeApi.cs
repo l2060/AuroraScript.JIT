@@ -157,7 +157,7 @@ internal static class NativeLiteral
         LiteralExpression { Token: NumberToken n } when double.IsFinite(n.NumberValue) => n.NumberValue,
         UnaryExpression { Expression: LiteralExpression { Token: NumberToken n } } u when
             u.Operator == Operator.Negate && double.IsFinite(n.NumberValue) => -n.NumberValue,
-        GetPropertyExpression { Object: NameExpression { Identifier.Value: "Number" or "float64" },
+        GetPropertyExpression { Object: NameExpression { Identifier.Value: "Number" or "float32" or "float64" },
             Property: NameExpression member } => member.Identifier.Value switch
             {
                 "NaN" => double.NaN,
@@ -178,6 +178,7 @@ internal static class NativeLiteral
             "Boolean" => value is bool,
             "String" => value is null or string,
             "Number" or "float64" => value is double,
+            "float32" => value is double f && (!double.IsFinite(f) || float.IsFinite((float)f)),
             "int32" => value is double n && n == (int)n,
             "uint32" => value is double u && u == (uint)u,
             "int64" or "uint64" => value is double i && Math.Truncate(i) == i && double.IsFinite(i),
@@ -198,6 +199,7 @@ internal static class NativeLiteral
         uint u => "0x" + u.ToString("X8", CultureInfo.InvariantCulture),
         long l => l.ToString(CultureInfo.InvariantCulture) + "L",
         ulong ul => ul.ToString(CultureInfo.InvariantCulture) + "UL",
+        float f => Format((double)f),
         double.NaN => "Number.NaN",
         double.PositiveInfinity => "Number.POSITIVE_INFINITY",
         double.NegativeInfinity => "Number.NEGATIVE_INFINITY",

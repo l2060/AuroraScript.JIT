@@ -2942,7 +2942,7 @@
     "AuroraExportValueKind": {
       "kind": "enum",
       "namespace": "AuroraScript.Hosting",
-      "values": ["Void", "Number", "Int32", "Boolean", "String", "Object", "Datum", "Int64", "UInt64", "DatumParams", "NumberParams", "DatumSpan", "Int8", "UInt8", "Int16", "UInt16", "UInt32", "NativeObject"],
+      "values": ["Void", "Number", "Int32", "Boolean", "String", "Object", "Datum", "Int64", "UInt64", "DatumParams", "NumberParams", "DatumSpan", "Int8", "UInt8", "Int16", "UInt16", "UInt32", "NativeObject", "Float32"],
       "summary": "Native representations recorded on generated assembly catalog attributes.",
       "notes": [
         "Void is a CLR void procedure. Direct native calls used as statements do not materialize a result; dynamic or exported calls observe script null.",

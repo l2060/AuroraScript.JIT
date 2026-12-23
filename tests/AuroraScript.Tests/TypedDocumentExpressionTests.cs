@@ -220,6 +220,85 @@ public sealed class TypedDocumentExpressionTests
         Assert.Contains("require a comma", error.FirstDiagnostic.Message);
     }
 
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
+    public async Task NumericFieldDeclarationsSurviveDocumentRoundTrips(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            export func run() {
+                var values = [int8.MAX_VALUE];
+                var doc = tdoc {
+                    nested { int8 a int8.MIN_VALUE, uint8 b uint8.MAX_VALUE,
+                        int16 c int16.MIN_VALUE, uint16 d uint16.MAX_VALUE,
+                        int32 e int32.MIN_VALUE, uint32 f uint32.MAX_VALUE,
+                        int64 g int64.MIN_VALUE, uint64 h uint64.MAX_VALUE },
+                    int32 Player values[0], float64 ratio 127, readonly int8 "a b" 127, loose 127
+                };
+                var text = TDoc.stringify(doc);
+                var copy = TDoc.parse(text);
+                var again = TDoc.stringify(copy);
+                var failed = 0;
+                try { copy.nested.a = 128; } catch { failed++; }
+                try { copy.nested["b"] = -1; } catch { failed++; }
+                try { copy.Player = 1.5; } catch { failed++; }
+                try { copy.ratio = 9007199254740993L; } catch { failed++; }
+                try { copy["a b"] = 1; } catch { failed++; }
+                copy.loose = "ok";
+                copy.Player = 128;
+                copy.ratio = 0.5;
+                return [text, again, failed, copy.loose, copy.Player, copy.ratio];
+            }
+            """, mode);
+        const string expected = "{nested {Int8 a -128,UInt8 b 255,Int16 c -32768,UInt16 d 65535," +
+            "Int32 e -2147483648,UInt32 f 4294967295,Int64 g -9223372036854775808,UInt64 h 18446744073709551615}," +
+            "Int32 Player 127,Float64 ratio 127,readonly Int8 \"a b\" 127,loose 127}";
+        ScriptAssert.Equal(new object[] { expected, expected, 5, "ok", 128, 0.5 }, TestWorkspace.Execute(domain, "run"));
+    }
+
+    [Fact]
+    public void BlocksRecognizeNumericTagsAndInitializeEachDomain()
+    {
+        var engine = new AuroraEngine(EngineOptions.Default);
+        using var block = engine.CompileBlock("""
+            var doc = tdoc { Int8 x int8.MAX_VALUE, UInt16 y 65535, float64 z 127 };
+            doc.x = 3;
+            return TDoc.stringify(doc);
+            """);
+        using var domain = engine.CreateEmptyDomain(null);
+        const string expected = "{Int8 x 3,UInt16 y 65535,Float64 z 127}";
+        Assert.Equal(expected, block.Invoke(domain).StringText);
+        Assert.Equal(expected, block.Invoke(domain).StringText);
+        Assert.Equal(expected, block.Invoke(System.ReadOnlySpan<ScriptDatum>.Empty).StringText);
+        using var scalar = engine.CompileBlock("return tdoc Int8(127);");
+        ScriptAssert.Equal(127, scalar.Invoke(domain));
+    }
+
+    [Fact]
+    public async Task DocumentNumericTagsWorkInScriptAndStandaloneData()
+    {
+        using var workspace = new TestWorkspace();
+        const string text = "{Int8 a -128,UInt8 b 255,Int16 c -32768,UInt16 d 65535,Int32 e -2147483648," +
+            "UInt32 f 4294967295,Int64 g -9223372036854775808,UInt64 h 18446744073709551615," +
+            "Float64 min -1.7976931348623157E+308,Float64 max 1.7976931348623157E+308,Float64 z -0}";
+        var (engine, domain) = await workspace.CompileModuleAsync(
+            "@module(TEST); export func run() { return tdoc " + text + "; }");
+        var literal = TestWorkspace.Execute(domain, "run");
+        var parsed = TypedDocumentSerializer.Deserialize(engine, text);
+        foreach (var value in new[] { literal, parsed })
+        {
+            Assert.Equal(text, TypedDocumentSerializer.Serialize(engine, value, new() { Indented = false }));
+            var verbose = TypedDocumentSerializer.Serialize(engine, value, new() { EmitTypeNames = true });
+            Assert.Equal(text, TypedDocumentSerializer.Serialize(engine,
+                TypedDocumentSerializer.Deserialize(engine, verbose), new() { Indented = false }));
+        }
+    }
+
     [Fact]
     public async Task CheckedAndDynamicPropertiesRemainDistinctAcrossAliases()
     {

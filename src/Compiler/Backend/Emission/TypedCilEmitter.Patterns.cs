@@ -68,6 +68,13 @@ internal sealed partial class TypedCilEmitter
                 _il.Emit(OpCodes.Brfalse, failed);
                 return;
             }
+            if (builtin == CheckedType.Float32)
+            {
+                _il.Emit(OpCodes.Ldloc, value);
+                _il.Emit(OpCodes.Call, typeof(TypeMatchOps).GetMethod(nameof(TypeMatchOps.Float32)));
+                _il.Emit(OpCodes.Brfalse, failed);
+                return;
+            }
             if (type is FlowValueType.Null or FlowValueType.Number or FlowValueType.Boolean or FlowValueType.String)
             {
                 EmitTypeGuard(value, type, failed);
