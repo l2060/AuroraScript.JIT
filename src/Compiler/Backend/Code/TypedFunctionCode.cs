@@ -224,6 +224,7 @@ namespace AuroraScript.Compiler.Backend.Code
         }
 
         public static bool IsCondition(AstNode node) =>
+            node.Parent is ConditionalExpression conditional && ReferenceEquals(conditional.Condition, node) ||
             node.Parent is IfStatement branch && ReferenceEquals(branch.Condition, node) ||
             node.Parent is WhileStatement loop && ReferenceEquals(loop.Condition, node) ||
             node.Parent is ForStatement forLoop && ReferenceEquals(forLoop.Condition, node);
@@ -233,7 +234,8 @@ namespace AuroraScript.Compiler.Backend.Code
             op == Operator.GreaterThan || op == Operator.GreaterThanOrEqual;
 
         public static bool IsComparison(Operator op) =>
-            op == Operator.Equal || op == Operator.NotEqual || IsRelationalComparison(op);
+            op == Operator.Equal || op == Operator.NotEqual || op == Operator.StrictEqual ||
+            op == Operator.StrictNotEqual || IsRelationalComparison(op);
 
         // Language result before any range-based choice of integer storage.
         public static FlowValueType BinaryResult(Operator op, FlowValueType left, FlowValueType right,

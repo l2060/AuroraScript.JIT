@@ -15,7 +15,7 @@ using System.Text;
 namespace AuroraScript.Compiler.Analyzer
 {
 
-    internal enum ScopeType { MODULE, FOR, BLOCK, GROUP, FUNCTION }
+    internal enum ScopeType { MODULE, FOR, BLOCK, GROUP, FUNCTION, CATCH, SWITCH }
 
     internal class ScopeStack : IDisposable
     {
@@ -41,7 +41,7 @@ namespace AuroraScript.Compiler.Analyzer
         }
     }
 
-    internal class AuroraParser
+    internal partial class AuroraParser
     {
         private sealed class SourceFileVisitor : IAstVisitor
         {
@@ -110,6 +110,7 @@ namespace AuroraScript.Compiler.Analyzer
         private List<TDocPathSegment> _tdocPath;
         private bool _scriptTDoc = true;
         private bool _templateOperand;
+        private bool _catchHasRethrow;
         private HashSet<string> _tdocDeclaredTypes;
         private ClrTypeCatalog _tdocClrTypes;
         internal Func<string, bool> IsExternalTDocType { get; init; }
@@ -394,7 +395,7 @@ namespace AuroraScript.Compiler.Analyzer
             }
 
             if (symbol == Symbols.PT_METAINFO) return ParseMetaInfo();
-            if (symbol == Symbols.PT_LEFTBRACE) return ParseBlock();
+            if (symbol == Symbols.PT_LEFTBRACE && !StartsDestructuringAssignment(Symbols.PT_RIGHTBRACE)) return ParseBlock();
             if (symbol == Symbols.KW_IMPORT) return ParseImport();
             if (symbol == Symbols.KW_INCLUDE) return ParseInclude();
             if (symbol == Symbols.KW_CONTEXT) return ParseContextDeclaration();
@@ -405,7 +406,9 @@ namespace AuroraScript.Compiler.Analyzer
             if (symbol == Symbols.KW_ENUM) return ParseEnumDeclaration(MemberAccess.Internal);
             if (symbol == Symbols.KW_FOR) return ParseForBlock();
             if (symbol == Symbols.KW_WHILE) return ParseWhileBlock();
+            if (symbol == Symbols.KW_DO) return ParseDoWhileBlock();
             if (symbol == Symbols.KW_IF) return ParseIfBlock();
+            if (symbol == null && IsSwitchStart()) return ParseSwitch();
             if (symbol == Symbols.KW_CONTINUE) return ParseContinueStatement();
             if (symbol == Symbols.KW_BREAK) return ParseBreakStatement();
             if (symbol == Symbols.KW_RETURN) return ParseReturnStatement();
@@ -475,7 +478,13 @@ namespace AuroraScript.Compiler.Analyzer
             }
 
             Expression expression;
-            if (CanParsePrefixWithoutToken(symbol))
+            if (symbol == Symbols.PT_LEFTBRACKET && precedence < Operator.Assignment.Precedence &&
+                StartsDestructuringAssignment(Symbols.PT_RIGHTBRACKET))
+                expression = ParseArrayDestructuringPattern();
+            else if (symbol == Symbols.PT_LEFTBRACE && precedence < Operator.Assignment.Precedence &&
+                StartsDestructuringAssignment(Symbols.PT_RIGHTBRACE))
+                expression = ParseObjectDestructuringPattern();
+            else if (CanParsePrefixWithoutToken(symbol))
             {
                 var prefixSymbol = this.Lexer.NextSymbol(out var prefixRange);
                 expression = ParsePrefix(prefixSymbol, prefixRange);
@@ -489,7 +498,10 @@ namespace AuroraScript.Compiler.Analyzer
 
             while (true)
             {
-                if (precedence < TypeAssertionPrecedence && PeekToken(0) is IdentifierToken contextual)
+                // Only contextual operators need a token. Ordinary infix operators and
+                // delimiters already have all their information in the symbol table.
+                var next = Lexer.PeekSymbol();
+                if (next == null && precedence < TypeAssertionPrecedence && PeekToken(0) is IdentifierToken contextual)
                 {
                     if (contextual.Value == "as")
                     {
@@ -503,13 +515,10 @@ namespace AuroraScript.Compiler.Analyzer
                     }
                 }
 
-                if (precedence >= GetPrecedence(this.Lexer.PeekSymbol()))
-                {
-                    break;
-                }
+                var op = Operator.FromSymbols(next, true);
+                if (op == null || precedence >= op.Precedence) break;
 
                 var opSymbol = this.Lexer.NextSymbol(out var opRange);
-                var op = Operator.FromSymbols(opSymbol, true); // Infix/Postfix
                 expression = ParseInfix(expression, opSymbol, opRange, op);
                 if (expression == null) break;
             }
@@ -761,6 +770,12 @@ namespace AuroraScript.Compiler.Analyzer
                         throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
                             Lexer.PeekRange(), "Expected an expression between parentheses.");
                     group.AddExpression(item);
+                    if (Lexer.TestSymbol(Symbols.PT_COMMA) && PeekSymbol(1) == Symbols.PT_RIGHTPARENTHESIS &&
+                        PeekSymbol(2) == Symbols.PT_LAMBDA)
+                    {
+                        Lexer.Expect(Symbols.PT_COMMA);
+                        break;
+                    }
                 } while (Lexer.TestNext(Symbols.PT_COMMA));
             }
             return SetRange(group, start, Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS));
@@ -832,22 +847,7 @@ namespace AuroraScript.Compiler.Analyzer
             // Function Call (
             if (opSymbol == Symbols.PT_LEFTPARENTHESIS)
             {
-                var callExp = new FunctionCallExpression(Operator.FunctionCall, left);
-                if (!this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
-                {
-                    while (true)
-                    {
-                        var arg = ParseExpression(0);
-                        if (arg == null)
-                        {
-                            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, Lexer.LookAtHead(), "Function argument requires an expression.");
-                        }
-                        callExp.AddArgument(arg);
-
-                        if (this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS)) break;
-                        this.Lexer.Expect(Symbols.PT_COMMA);
-                    }
-                }
+                var callExp = ParseCallArguments(left);
                 var rightParen = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
                 return SetRange(callExp, left.Range, rightParen);
             }
@@ -871,19 +871,26 @@ namespace AuroraScript.Compiler.Analyzer
                 return CreateLambda(left);
             }
 
+            if (op == Operator.Conditional)
+            {
+                var whenTrue = ParseExpression(0);
+                EnsureRightOperand(opSymbol, whenTrue);
+                Lexer.Expect(Symbols.PT_COLON);
+                var whenFalse = ParseExpression(0);
+                EnsureRightOperand(Symbols.PT_COLON, whenFalse);
+                return SetRange(new ConditionalExpression(left, whenTrue, whenFalse), left.Range, whenFalse.Range);
+            }
+
             // Binary/Assignment
             if (op != null && op.Placement == OperatorPlacement.Binary)
             {
-                bool isCompound = (op == Operator.CompoundAdd || op == Operator.CompoundSubtract || op == Operator.CompoundMultiply ||
-                                    op == Operator.CompoundDivide || op == Operator.CompoundModulo);
-
                 Expression binary;
                 Expression right;
                 if (op == Operator.Assignment)
                 {
                     right = ParseExpression(op.Precedence - 1); // Right-associative
                     EnsureRightOperand(opSymbol, right);
-                    EnsureAssignableTarget(left, op);
+                    if (left is not DestructuringPattern) EnsureAssignableTarget(left, op);
                     binary = left switch
                     {
                         GetPropertyExpression member => new SetPropertyExpression(member.Object, member.Property, right),
@@ -891,7 +898,7 @@ namespace AuroraScript.Compiler.Analyzer
                         _ => new AssignmentExpression(op, left, right)
                     };
                 }
-                else if (isCompound)
+                else if (op.SimplerOperator != null)
                 {
                     right = ParseExpression(op.Precedence - 1);
                     EnsureRightOperand(opSymbol, right);
@@ -1073,22 +1080,6 @@ namespace AuroraScript.Compiler.Analyzer
         // Helpers
         // ===================================
 
-        private static int GetPrecedence(Symbols symbol)
-        {
-            if (symbol != null)
-            {
-                // Is this token operating as Infix?
-                // The boolean literal 'true' in FromSymbols(..., true) means "Has Left Operand"
-                // In GetPrecedence, we are looking ahead, so we assume we are inside ParseExpression loop where we already have a Left.
-                var op = Operator.FromSymbols(symbol, true);
-                if (op != null)
-                {
-                    return op.Precedence;
-                }
-            }
-            return 0;
-        }
-
         private bool IsPrefixOperator(Symbols symbol)
         {
             var op = Operator.FromSymbols(symbol, false);
@@ -1104,10 +1095,11 @@ namespace AuroraScript.Compiler.Analyzer
                    IsPrefixOperator(symbol);
         }
 
-        private bool IsInsideLoop()
+        private bool IsInsideLoop(bool allowSwitch = false)
         {
             for (int i = scopeStack.Count - 1; i >= 0; i--)
             {
+                if (allowSwitch && scopeStack[i] == ScopeType.SWITCH) return true;
                 if (scopeStack[i] == ScopeType.FOR || scopeStack[i] == ScopeType.FUNCTION)
                 {
                     return scopeStack[i] == ScopeType.FOR;
@@ -1883,6 +1875,20 @@ namespace AuroraScript.Compiler.Analyzer
                         PeekToken(3) is IdentifierToken));
         }
 
+        // Patterns are flat. Stop at the first expression-only token, without
+        // materializing tokens or speculatively parsing a block or literal.
+        private bool StartsDestructuringAssignment(Symbols closing)
+        {
+            for (var i = Lexer.Position + 1; i + 1 < Lexer.TokenCount; i++)
+            {
+                var symbol = Lexer.GetSymbolAt(i);
+                if (symbol == closing) return Lexer.GetSymbolAt(i + 1) == Symbols.OP_ASSIGNMENT;
+                if (symbol != null && symbol != Symbols.PT_COMMA && symbol != Symbols.PT_COLON &&
+                    symbol != Symbols.OP_SPREAD) return false;
+            }
+            return false;
+        }
+
         private Expression ParseObjectDestructuringPattern()
         {
             var token = this.Lexer.NextRangeOfKind(Symbols.PT_LEFTBRACE);
@@ -1892,11 +1898,16 @@ namespace AuroraScript.Compiler.Analyzer
             {
                 if (this.Lexer.TestSymbol(Symbols.PT_RIGHTBRACE)) break;
 
-                var propName = this.Lexer.NextOfKind<IdentifierToken>();
-                pattern.Properties.Add(propName);
+                var rest = Lexer.TestNext(Symbols.OP_SPREAD);
+                var key = rest ? null : Lexer.NextOfKind<IdentifierToken>();
+                var target = rest || Lexer.TestNext(Symbols.PT_COLON) ? Lexer.NextOfKind<IdentifierToken>() : key;
+                pattern.Properties.Add(new(key, new NameExpression(target) { Range = target.Range, Parent = pattern }));
 
                 if (this.Lexer.TestSymbol(Symbols.PT_RIGHTBRACE)) break;
                 this.Lexer.Expect(Symbols.PT_COMMA);
+                if (rest && !Lexer.TestSymbol(Symbols.PT_RIGHTBRACE))
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                        target, "Object rest must be the final binding.");
             }
             var rightBrace = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTBRACE);
 
@@ -1907,23 +1918,32 @@ namespace AuroraScript.Compiler.Analyzer
         {
             var token = this.Lexer.NextRangeOfKind(Symbols.PT_LEFTBRACKET);
             var pattern = new ArrayDestructuringPattern();
+            var hasRest = false;
 
             while (true)
             {
                 if (this.Lexer.TestSymbol(Symbols.PT_RIGHTBRACKET)) break;
 
-                // Check for spread operator
-                if (this.Lexer.TestNext(Symbols.OP_SPREAD))
+                if (Lexer.TestNext(Symbols.PT_COMMA))
                 {
-                    var restName = this.Lexer.NextOfKind<IdentifierToken>();
-                    var spread = new SpreadExpression(new NameExpression(restName));
-                    pattern.Elements.Add(SetRange(spread, spread.Range, restName.Range));
-                    if (this.Lexer.TestSymbol(Symbols.PT_RIGHTBRACKET)) break;
-                    if (this.Lexer.TestNext(Symbols.PT_COMMA)) continue;
+                    pattern.Elements.Add(null);
+                    continue;
                 }
 
+                var start = Lexer.PeekRange();
+                var rest = Lexer.TestNext(Symbols.OP_SPREAD);
                 var elemName = this.Lexer.NextOfKind<IdentifierToken>();
-                pattern.Elements.Add(new NameExpression(elemName));
+                Expression target = new NameExpression(elemName) { Range = elemName.Range };
+                if (rest)
+                {
+                    if (hasRest)
+                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
+                            elemName, "Array destructuring allows only one rest binding.");
+                    hasRest = true;
+                    target = SetRange(new SpreadExpression(target), start, elemName.Range);
+                }
+                target.Parent = pattern;
+                pattern.Elements.Add(target);
 
                 if (this.Lexer.TestSymbol(Symbols.PT_RIGHTBRACKET)) break;
                 this.Lexer.Expect(Symbols.PT_COMMA);
@@ -1945,42 +1965,36 @@ namespace AuroraScript.Compiler.Analyzer
             else if (this.Lexer.TestSymbol(Symbols.KW_VAR)) start = this.Lexer.NextRangeOfKind(Symbols.KW_VAR);
             else throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, this.Lexer.LookAtHead(), "Variable declaration should be placed after var/const");
 
-            // Check if this is a destructuring pattern
-            var nextSymbol = this.Lexer.PeekSymbol();
-            if (nextSymbol == Symbols.PT_LEFTBRACE)
+            VariableDeclarationGroup group = null;
+            var itemStart = start;
+            while (true)
             {
-                // Object destructuring: var { a, b } = expr;
-                var pattern = ParseObjectDestructuringPattern();
-                this.Lexer.Expect(Symbols.OP_ASSIGNMENT);
-                var init = ParseRequiredExpression("Object destructuring initializer");
-                var semi = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
-                var varDecl = new VariableDeclaration(access, isConst, pattern, init);
-                return SetRange(varDecl, start, semi);
+                VariableDeclaration variable;
+                var symbol = Lexer.PeekSymbol();
+                if (symbol == Symbols.PT_LEFTBRACE || symbol == Symbols.PT_LEFTBRACKET)
+                {
+                    var isObject = symbol == Symbols.PT_LEFTBRACE;
+                    Expression pattern = isObject ? ParseObjectDestructuringPattern() : ParseArrayDestructuringPattern();
+                    Lexer.Expect(Symbols.OP_ASSIGNMENT);
+                    var init = ParseRequiredExpression(isObject ? "Object destructuring initializer" : "Array destructuring initializer");
+                    variable = new VariableDeclaration(access, isConst, pattern, init);
+                }
+                else
+                {
+                    var type = IsTypeReferenceFollowedByIdentifier() ? ParseTypeReference() : null;
+                    var name = Lexer.NextOfKind<IdentifierToken>();
+                    var init = Lexer.TestNext(Symbols.OP_ASSIGNMENT) ? ParseRequiredExpression("Variable initializer") : null;
+                    variable = new VariableDeclaration(access, isConst, name, init) { DeclaredType = type };
+                }
+
+                var more = Lexer.TestSymbol(Symbols.PT_COMMA);
+                var end = Lexer.NextRangeOfKind(more ? Symbols.PT_COMMA : Symbols.PT_SEMICOLON);
+                SetRange(variable, itemStart, end);
+                if (!more && group == null) return variable;
+                (group ??= new VariableDeclarationGroup()).AddStatement(variable);
+                if (!more) return SetRange(group, start, end);
+                itemStart = Lexer.PeekRange();
             }
-            else if (nextSymbol == Symbols.PT_LEFTBRACKET)
-            {
-                // Array destructuring: var [ a, b, ..c ] = expr;
-                var pattern = ParseArrayDestructuringPattern();
-                this.Lexer.Expect(Symbols.OP_ASSIGNMENT);
-                var init = ParseRequiredExpression("Array destructuring initializer");
-                var semi = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
-                var varDecl = new VariableDeclaration(access, isConst, pattern, init);
-                return SetRange(varDecl, start, semi);
-            }
-
-            var declaredType = IsTypeReferenceFollowedByIdentifier() ? ParseTypeReference() : null;
-            Token varName = this.Lexer.NextOfKind<IdentifierToken>();
-            Expression initializer = null;
-
-            if (this.Lexer.TestNext(Symbols.OP_ASSIGNMENT))
-            {
-                initializer = ParseRequiredExpression("Variable initializer");
-            }
-
-            var semiRange = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
-
-            var variable = new VariableDeclaration(access, isConst, varName, initializer) { DeclaredType = declaredType };
-            return SetRange(variable, start, semiRange);
         }
 
         private Expression ParseRequiredExpression(string context)
@@ -2036,107 +2050,95 @@ namespace AuroraScript.Compiler.Analyzer
 
         private Statement ParseForBlock()
         {
-            using (scopeStack.Scope(ScopeType.FOR))
+            using var scope = scopeStack.Scope(ScopeType.FOR);
+            var start = Lexer.NextRangeOfKind(Symbols.KW_FOR);
+            Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
+
+            AstNode initializer;
+            var keyword = Lexer.PeekSymbol();
+            if (keyword == Symbols.KW_VAR || keyword == Symbols.KW_CONST)
             {
-                var forRange = this.Lexer.NextRangeOfKind(Symbols.KW_FOR);
-                this.Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
-                Statement body = null;
-                // Branch 1: `for (var x ...)`
-                if (this.Lexer.TestSymbol(Symbols.KW_VAR))
+                var snapshot = Lexer.CreateSnapshot();
+                var declaration = Lexer.NextRangeOfKind(keyword);
+                var declaredType = IsTypeReferenceFollowedByIdentifier() ? ParseTypeReference() : null;
+                if (PeekToken(0) is IdentifierToken name && PeekSymbol(1) == Symbols.OP_IN)
                 {
-
-                    var snapshot = this.Lexer.CreateSnapshot();
-                    var start = this.Lexer.NextRangeOfKind(Symbols.KW_VAR);
-                    var declaredType = IsTypeReferenceFollowedByIdentifier() ? ParseTypeReference() : null;
-                    var varName = this.Lexer.NextOfKind<IdentifierToken>();
-                    if (this.Lexer.TestNext(Symbols.OP_IN))
+                    Lexer.Next();
+                    Lexer.Expect(Symbols.OP_IN);
+                    var right = ParseExpression(0) ?? throw new AuroraCompilationException(
+                        AuroraCompilationStage.Parsing, Lexer.FullPath, Lexer.LookAtHead(), "for-in expression requires a collection.");
+                    var variable = new VariableDeclaration(MemberAccess.Internal, keyword == Symbols.KW_CONST, name, null)
                     {
-                        var right = ParseExpression(0);
-                        if (right == null)
-                        {
-                            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, this.Lexer.LookAtHead(), "for-in expression requires a collection.");
-                        }
-                        this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
-
-                        var variable = new VariableDeclaration(MemberAccess.Internal, false, varName, null) { DeclaredType = declaredType };
-                        var inExp = new InExpression(Operator.In, new NameExpression(varName), right);
-
-                        inExp = SetRange(inExp, varName.Range, right.Range);
-
-
-                        body = ParseStatement();
-                        if (body == null)
-                        {
-                            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, forRange, "for body statement should not be empty");
-                        }
-                        var forStmt = new ForInStatement(SetRange(variable, start, varName.Range), inExp, body);
-                        return SetRange(forStmt, forRange, (body?.Range ?? right.Range));
-                    }
-                    else
-                    {
-                        // Case: `for (var x = 0; ...)`
-                        this.Lexer.RestoreSnapshot(snapshot);
-                        var initializer = ParseStatement(); // Parses `var x = 0;`
-
-                        var condition = ParseExpression(0);
-                        if (condition == null)
-                        {
-                            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, this.Lexer.LookAtHead(), "for condition requires an expression.");
-                        }
-                        this.Lexer.Expect(Symbols.PT_SEMICOLON);
-
-                        var increment = ParseExpression(0);
-                        this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
-
-                        body = ParseStatement();
-                        if (body == null)
-                        {
-                            throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, forRange, "for body statement should not be empty");
-                        }
-                        var forStmt = new ForStatement(condition, initializer, increment, body);
-                        return SetRange(forStmt, forRange, (body?.Range ?? increment.Range));
-                    }
+                        DeclaredType = declaredType
+                    };
+                    return ParseForInBody(start, SetRange(variable, declaration, name.Range), SetDebug(new NameExpression(name), name), right);
                 }
-
-                var startRange = forRange;
-                // Branch 2: `for (x ...)`
-                var exp = ParseExpression(0);
-                if (exp is IncludedExpression membership && Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
+                Lexer.RestoreSnapshot(snapshot);
+                initializer = ParseStatement();
+            }
+            else
+            {
+                initializer = ParseExpression(0);
+                if (initializer is IncludedExpression membership && Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
                 {
                     if (membership.Left is not NameExpression target)
                         throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
                             membership.Left.Range, "A for-in target must be a binding name.");
-                    var inExpr = SetRange(new InExpression(Operator.In, target, membership.Right),
-                        membership.Range, membership.Range);
-                    this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
-                    body = ParseStatement();
-                    if (body == null)
-                    {
-                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, startRange, "for body statement should not be empty");
-                    }
-                    var forStmt = new ForInStatement(null, inExpr, body);
-                    return SetRange(forStmt, startRange, (body?.Range ?? inExpr.Range));
+                    return ParseForInBody(start, null, target, membership.Right);
                 }
-
-                // Case: `for (x = 0; ...)`
-                this.Lexer.Expect(Symbols.PT_SEMICOLON);
-                var condExpr = ParseExpression(0);
-                if (condExpr == null)
-                {
-                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, this.Lexer.LookAtHead(), "for condition requires an expression.");
-                }
-                this.Lexer.Expect(Symbols.PT_SEMICOLON);
-                var incExpr = ParseExpression(0);
-                this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
-
-                body = ParseStatement();
-                if (body == null)
-                {
-                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, startRange, "for body statement should not be empty");
-                }
-                var forStmtLoop = new ForStatement(condExpr, exp, incExpr, body);
-                return SetRange(forStmtLoop, startRange, (body?.Range ?? incExpr.Range));
+                Lexer.Expect(Symbols.PT_SEMICOLON);
             }
+
+            var condition = ParseExpression(0);
+            Lexer.Expect(Symbols.PT_SEMICOLON);
+            var increment = ParseExpression(0);
+            if (increment != null && Lexer.TestSymbol(Symbols.PT_COMMA))
+            {
+                var group = new GroupExpression(Operator.Grouping);
+                group.AddExpression(increment);
+                while (Lexer.TestNext(Symbols.PT_COMMA))
+                {
+                    increment = ParseExpression(0) ?? throw new AuroraCompilationException(
+                        AuroraCompilationStage.Parsing, Lexer.FullPath, Lexer.LookAtHead(), "Expected an expression after ',' in for increment.");
+                    group.AddExpression(increment);
+                }
+                increment = SetRange(group, group.Expression.Range, increment.Range);
+            }
+            Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
+            var body = ParseStatement() ?? throw new AuroraCompilationException(
+                AuroraCompilationStage.Parsing, Lexer.FullPath, start, "for body statement should not be empty");
+            return SetRange(new ForStatement(condition, initializer, increment, body), start, body.Range);
+        }
+
+        private Statement ParseForInBody(SourceSpan start, VariableDeclaration declaration, NameExpression target, Expression collection)
+        {
+            Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
+            var iterator = SetRange(new InExpression(Operator.In, target, collection), target.Range, collection.Range);
+            var body = ParseStatement() ?? throw new AuroraCompilationException(
+                AuroraCompilationStage.Parsing, Lexer.FullPath, start, "for body statement should not be empty");
+            // The iteration constant belongs to the body, including an unbraced single statement.
+            if (declaration?.IsConst == true && (body is not BlockStatement || body is VariableDeclarationGroup))
+            {
+                var block = new BlockStatement { Range = body.Range };
+                block.AddStatement(body);
+                body = block;
+            }
+            return SetRange(new ForInStatement(declaration, iterator, body), start, body.Range);
+        }
+
+        private Statement ParseDoWhileBlock()
+        {
+            using var scope = scopeStack.Scope(ScopeType.FOR);
+            var start = Lexer.NextRangeOfKind(Symbols.KW_DO);
+            var body = ParseStatement() ?? throw new AuroraCompilationException(
+                AuroraCompilationStage.Parsing, Lexer.FullPath, start, "do body statement should not be empty");
+            Lexer.Expect(Symbols.KW_WHILE);
+            Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
+            var condition = ParseExpression(0) ?? throw new AuroraCompilationException(
+                AuroraCompilationStage.Parsing, Lexer.FullPath, start, "do-while condition requires an expression.");
+            Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
+            var end = Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
+            return SetRange(new WhileStatement(condition, body, isDoWhile: true), start, end);
         }
 
         private Statement ParseWhileBlock()
@@ -2201,6 +2203,7 @@ namespace AuroraScript.Compiler.Analyzer
             string catchVar = null;
             Statement catchBody = null;
             Statement finallyBody = null;
+            var hasRethrow = false;
 
             if (this.Lexer.TestSymbol(Symbols.KW_CATCH))
             {
@@ -2212,7 +2215,15 @@ namespace AuroraScript.Compiler.Analyzer
                     catchVar = catchToken.Value;
                     this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
                 }
-                catchBody = this.ParseBlock();
+                var outerRethrow = _catchHasRethrow;
+                _catchHasRethrow = false;
+                try
+                {
+                    using (scopeStack.Scope(ScopeType.CATCH))
+                        catchBody = ParseBlock();
+                    hasRethrow = _catchHasRethrow;
+                }
+                finally { _catchHasRethrow = outerRethrow; }
             }
 
             if (this.Lexer.TestSymbol(Symbols.KW_FINALLY))
@@ -2221,18 +2232,26 @@ namespace AuroraScript.Compiler.Analyzer
                 finallyBody = this.ParseBlock();
             }
 
-            return SetRange(new TryStatement(body, catchVar, catchBody, finallyBody), range, (finallyBody ?? catchBody ?? body).Range);
+            return SetRange(new TryStatement(body, catchVar, catchBody, finallyBody, hasRethrow), range, (finallyBody ?? catchBody ?? body).Range);
         }
 
         private ThrowStatement ParseThrowStatement()
         {
             var range = this.Lexer.NextRangeOfKind(Symbols.KW_THROW);
 
-            var exp = this.ParseExpression(0);
-            if (exp == null)
+            if (Lexer.TestSymbol(Symbols.PT_SEMICOLON))
             {
-                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, range, "throw requires an expression.");
+                for (var i = scopeStack.Count - 1; i >= 0 && scopeStack[i] != ScopeType.FUNCTION; i--)
+                {
+                    if (scopeStack[i] == ScopeType.CATCH)
+                    {
+                        _catchHasRethrow = true;
+                        return SetRange(new ThrowStatement(null), range, Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON));
+                    }
+                }
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, range, "A bare throw is only valid inside a catch block.");
             }
+            var exp = ParseExpression(0) ?? throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, range, "throw requires an expression.");
             var semi = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
 
             return SetRange(new ThrowStatement(exp), range, semi);
@@ -2253,9 +2272,9 @@ namespace AuroraScript.Compiler.Analyzer
         private Statement ParseBreakStatement()
         {
             var range = this.Lexer.NextRangeOfKind(Symbols.KW_BREAK);
-            if (!IsInsideLoop())
+            if (!IsInsideLoop(allowSwitch: true))
             {
-                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, range, "break statement must be inside a loop.");
+                throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, range, "break statement must be inside a loop or switch.");
             }
             var semi = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
             return SetRange(new BreakStatement(), range, semi);
@@ -3068,8 +3087,9 @@ namespace AuroraScript.Compiler.Analyzer
                 param.DeclaredType = declaredType;
                 arguments.Add(param);
 
-                if (this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS)) break;
-                this.Lexer.Expect(Symbols.PT_COMMA);
+                if (Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS)) break;
+                Lexer.Expect(Symbols.PT_COMMA);
+                if (Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS)) break;
             }
             this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
             return arguments;
@@ -3186,6 +3206,17 @@ namespace AuroraScript.Compiler.Analyzer
             new(AuroraCompilationStage.Parsing, Lexer.FullPath, expression.Range,
                 "Expected a lambda parameter name or a parameter with a default value.");
 
+        private FunctionCallExpression ParseCallArguments(Expression target)
+        {
+            var call = new FunctionCallExpression(Operator.FunctionCall, target);
+            while (!Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
+            {
+                call.AddArgument(ParseRequiredExpression("Function argument"));
+                if (!Lexer.TestNext(Symbols.PT_COMMA)) break;
+            }
+            return call;
+        }
+
         private Expression ParseNewExpression(Operator op, SourceSpan newRange, Token token)
         {
             if (IsTypeReferenceFollowedBy(Symbols.PT_LEFTBRACE))
@@ -3203,22 +3234,7 @@ namespace AuroraScript.Compiler.Analyzer
             }
 
             Lexer.NextRangeOfKind(Symbols.PT_LEFTPARENTHESIS);
-            var callExp = new FunctionCallExpression(Operator.FunctionCall, target);
-            if (!this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS))
-            {
-                while (true)
-                {
-                    var arg = ParseExpression(0);
-                    if (arg == null)
-                    {
-                        throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, Lexer.LookAtHead(), "Function argument requires an expression.");
-                    }
-                    callExp.AddArgument(arg);
-
-                    if (this.Lexer.TestSymbol(Symbols.PT_RIGHTPARENTHESIS)) break;
-                    this.Lexer.Expect(Symbols.PT_COMMA);
-                }
-            }
+            var callExp = ParseCallArguments(target);
             var rightParen = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTPARENTHESIS);
             SetRange(callExp, target.Range, rightParen);
             var newExp = new NewExpression(op, callExp);
@@ -3303,7 +3319,13 @@ namespace AuroraScript.Compiler.Analyzer
         {
             if (node == null) return;
             node.Range = range;
-            if (node is BinaryExpression binary)
+            if (node is ConditionalExpression conditional)
+            {
+                FixRange(conditional.Condition, range);
+                FixRange(conditional.WhenTrue, range);
+                FixRange(conditional.WhenFalse, range);
+            }
+            else if (node is BinaryExpression binary)
             {
                 FixRange(binary.Left, range);
                 FixRange(binary.Right, range);

@@ -35,7 +35,9 @@ statement          = ";"
                    | type-declaration
                    | context-declaration
                    | if-statement
+                   | switch-statement
                    | while-statement
+                   | do-while-statement
                    | for-statement
                    | try-statement
                    | throw-statement
@@ -62,7 +64,7 @@ ambient-member       = "constructor" ambient-parameters ";"
                      | [ "static" ] ( "const" | "var" ) [ type-reference ] identifier ";"
                      | [ "static" ] "func" identifier ambient-parameters [ type-reference ] ";"
                      | type-reference identifier ";" ;
-ambient-parameters   = "(" [ ambient-parameter { "," ambient-parameter } [ "," ambient-rest ] | ambient-rest ] ")" ;
+ambient-parameters   = "(" [ ( ambient-parameter { "," ambient-parameter } [ "," ambient-rest ] | ambient-rest ) [ "," ] ] ")" ;
 ambient-parameter    = named-parameter [ "=" ambient-default ] ;  (* optional parameters follow required ones *)
 ambient-default      = [ "-" ] number-literal | string-literal | boolean-literal | "null"
                      | "Number" "." ( "NaN" | "POSITIVE_INFINITY" | "NEGATIVE_INFINITY" ) ;
@@ -71,34 +73,39 @@ type-declaration     = "type" identifier "{" type-field* "}" ;
 type-field           = type-reference identifier ";"
                      | "func" identifier signature-parameters [ type-reference ] ";" ;
 type-reference       = identifier [ "." identifier ] ;
-signature-parameters = "(" [ named-parameter { "," named-parameter } ] ")" ;
+signature-parameters = "(" [ named-parameter { "," named-parameter } [ "," ] ] ")" ;
 named-parameter      = [ type-reference ] identifier ;
-parameter-list       = "(" [ parameter { "," parameter } [ "," rest-parameter ] | rest-parameter ] ")" ;
+parameter-list       = "(" [ ( parameter { "," parameter } [ "," rest-parameter ] | rest-parameter ) [ "," ] ] ")" ;
 parameter            = named-parameter [ "=" parameter-default ] ;
 rest-parameter       = [ "Array" ] "..." identifier ;  (* ordinary functions only *)
 parameter-default    = expression ;  (* excludes function and constructor calls throughout the expression *)
 
-variable-declaration = ( "var" | "const" ) binding ";" ;
+variable-declaration = ( "var" | "const" ) binding { "," binding } ";" ;
 binding              = identifier [ "=" expression ]
                      | type-reference identifier "=" expression
                      | ( object-pattern | array-pattern ) "=" expression ;
-object-pattern       = "{" identifier { "," identifier } "}" ;
-array-pattern        = "[" pattern-element { "," pattern-element } "]" ;
+object-pattern       = "{" [ ( object-binding { "," object-binding } [ "," object-rest ] | object-rest ) [ "," ] ] "}" ;
+object-binding       = identifier [ ":" identifier ] ;
+object-rest          = "..." identifier ;
+array-pattern        = "[" [ pattern-element ] { "," [ pattern-element ] } "]" ; (* at most one rest *)
 pattern-element      = identifier | "..." identifier ;
 
 enum-declaration    = "enum" identifier "{" [ enum-member { "," enum-member } [ "," ] ] "}" ;
 enum-member         = identifier [ "=" number-literal ] ;
 
 if-statement        = "if" "(" expression ")" statement [ "else" statement ] ;
+switch-statement    = "switch" "(" expression ")" "{" case-arm { case-arm } [ "default" ":" statement+ ] "}" ;
+case-arm            = "case" case-label { "," case-label } ":" statement+ ;
+case-label          = [ "-" ] number-literal | string-literal | boolean-literal | "null"
+                    | identifier { "." identifier } ; (* foldable constant or enum member *)
 while-statement     = "while" "(" expression ")" statement ;
+do-while-statement  = "do" statement "while" "(" expression ")" ";" ;
 for-statement       = "for" "(" for-header ")" statement ;
-for-header          = variable-declaration expression ";" [ expression ]
-                    | expression ";" expression ";" [ expression ]
-                    | "var" [ type-reference ] identifier "in" expression
-                    | expression "in" expression ;
+for-header          = ( variable-declaration | [ expression ] ";" ) [ expression ] ";" [ expression { "," expression } ]
+                    | [ ( "var" | "const" ) [ type-reference ] ] identifier "in" expression ;
 
 try-statement       = "try" block [ "catch" [ "(" identifier ")" ] block ] [ "finally" block ] ;
-throw-statement     = "throw" expression ";" ;
+throw-statement     = "throw" [ expression ] ";" ; (* bare throw requires an enclosing catch *)
 return-statement    = "return" [ expression ] ";" ;
 break-statement     = "break" ";" ;
 continue-statement  = "continue" ";" ;
@@ -108,6 +115,8 @@ expression-statement = expression ";" ;
 
 expression          = assignment ;
 assignment          = lambda-expression
+                    | ( object-pattern | array-pattern ) "=" assignment
+                    | expression "?" assignment ":" assignment
                     | binary-expression
                     | unary-expression
                     | numeric-cast
@@ -116,7 +125,7 @@ assignment          = lambda-expression
                     | postfix-expression
                     | primary-expression ;
 
-lambda-expression   = ( identifier | "(" [ lambda-parameter { "," lambda-parameter } ] ")" )
+lambda-expression   = ( identifier | "(" [ lambda-parameter { "," lambda-parameter } [ "," ] ] ")" )
                        "=>" ( expression | block ) ;
 lambda-parameter    = identifier [ "=" parameter-default ] ;
 
@@ -137,7 +146,7 @@ field-entry         = object-key ":" expression | identifier ;
 object-key          = identifier | string-literal | number-literal | boolean-literal | "null" ;
 
 postfix-expression  = primary-expression { call | index | member | "++" | "--" } ;
-call                = "(" [ argument { "," argument } ] ")" ;
+call                = "(" [ argument { "," argument } [ "," ] ] ")" ;
 argument            = expression | "..." expression ;
 index               = "[" expression "]" ;
 member              = "." identifier ;
@@ -151,9 +160,10 @@ type-match          = expression "is" [ "not" ] type-reference [ identifier ] ;
 
 binary-expression   = expression binary-operator expression ;
 binary-operator     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | ">>>"
-                    | "<" | "<=" | ">" | ">=" | "in" | "==" | "!="
-                    | "&" | "^" | "|" | "&&" | "||"
-                    | "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
+                    | "<" | "<=" | ">" | ">=" | "in" | "==" | "!=" | "===" | "!=="
+                    | "&" | "^" | "|" | "&&" | "||" | "??"
+                    | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "??="
+                    | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" ;
 
 literal             = number-literal | string-literal | regex-literal | boolean-literal | "null" ;
 boolean-literal     = "true" | "false" ;

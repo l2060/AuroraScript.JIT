@@ -43,7 +43,7 @@ namespace AuroraScript.Compiler.Backend.Code
             public bool IsStableCapture(LocalSlotId slot) =>
                 _captured?[slot.Value] == Capture.Initialized && WrittenLocals[slot.Value] == LocalWriteKind.None;
             public bool WritesUpvalue(int slot) => _writtenUpvalues?[slot] == true;
-            public bool HasWrites(AstNode node) => node != null && _subtreeWrites?.ContainsKey(node) == true;
+            public bool HasWrites(Expression expression) => expression != null && _subtreeWrites?.ContainsKey(expression) == true;
             public bool HasCopies { get; private set; }
             private bool _hasBackwardCopy;
             private int[] _copyOrder;
@@ -261,6 +261,7 @@ namespace AuroraScript.Compiler.Backend.Code
             // Consumers can invalidate just these slots without scanning every local.
             public ReadOnlySpan<int> Writes(AstNode node)
             {
+                if (node is ExpressionStatement statement) node = statement.Expression;
                 if (node == null || _subtreeWrites == null || !_subtreeWrites.TryGetValue(node, out var range))
                     return default;
                 return CollectionsMarshal.AsSpan(_writes)[range.Start..range.End];
@@ -335,6 +336,37 @@ namespace AuroraScript.Compiler.Backend.Code
                     Visit(set.Value);
                     if (!members.TryAdd(key.Identifier.Value, set.Value)) _fields.Remove(destination.Local.Value);
                 }
+                else if (node is AssignmentExpression destructuring && target is DestructuringPattern pattern)
+                {
+                    Visit(destructuring.Right);
+                    for (var i = 0; i < pattern.Count; i++)
+                    {
+                        if (pattern.TargetAt(i) is not { } item) continue;
+                        var destinationBinding = _binding.Names[item];
+                        if (destinationBinding.Upvalue.IsValid)
+                            (_writtenUpvalues ??= new bool[_binding.Function.UpvalueSlots.Length])[destinationBinding.Upvalue.Value] = true;
+                        else if (destinationBinding.Local.IsValid)
+                        {
+                            var local = destinationBinding.Local.Value;
+                            // A checked scalar keeps its storage contract, but an unknown
+                            // write rules out any inference from the previous definitions.
+                            if (Candidates[local] && Definitions[local].Count != 0 &&
+                                _binding.Function.LocalSlots[local].Declaration is VariableDeclaration { DeclaredType: { } type } &&
+                                FlowValueTypeFacts.FromCheckedTypeName(type.Name) is FlowValueType.Int32 or FlowValueType.UInt32
+                                    or FlowValueType.Int64 or FlowValueType.UInt64 or FlowValueType.Number
+                                    or FlowValueType.Boolean or FlowValueType.String)
+                            {
+                                Definitions[local].Clear();
+                                Definitions[local].Add(new LocalDefinition(pattern));
+                            }
+                            else
+                                Candidates[local] = false;
+                            _fields?.Remove(local);
+                            RecordWriteSlot(local);
+                            if (_assigned != null) _assigned[local] = true;
+                        }
+                    }
+                }
                 else if (node is AssignmentExpression store && target is NameExpression)
                 {
                     // A simple assignment reads only its RHS. Commit the write afterwards.
@@ -365,9 +397,9 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (_assigned != null) _assigned[slot.Value] = declaration.Initializer != null;
                     // An unbraced declaration can be skipped while its local is
                     // still in scope afterwards. Its initial null remains observable.
-                    AstNode owner = declaration;
+                    AstNode owner = declaration.Parent is VariableDeclarationGroup group ? group : declaration;
                     if (owner.Parent is ForStatement loop && ReferenceEquals(loop.Initializer, owner)) owner = loop;
-                    if (owner.Parent is IfStatement or WhileStatement or ForStatement or ForInStatement)
+                    if (owner.Parent is SwitchStatement or IfStatement or WhileStatement or ForStatement or ForInStatement)
                     {
                         Candidates[slot.Value] = false;
                         _fields?.Remove(slot.Value);
@@ -376,7 +408,8 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (_captured?[slot.Value] == Capture.Pending)
                         _captured[slot.Value] = Capture.Initialized;
                 }
-                if (_writes != null && start != _writes.Count)
+                // An expression statement writes exactly the slots of its expression.
+                if (_writes != null && start != _writes.Count && node is not ExpressionStatement)
                     (_subtreeWrites ??= new(ReferenceEqualityComparer.Instance))[node] = (start, _writes.Count);
             }
 
@@ -470,22 +503,38 @@ namespace AuroraScript.Compiler.Backend.Code
                 _assigned = entry;
             }
 
+            private void VisitAlternatives(AstNode condition, AstNode whenTrue, AstNode whenFalse)
+            {
+                Visit(condition);
+                var before = SaveAssignments();
+                Visit(whenTrue);
+                var thenState = _assigned;
+                _assigned = before;
+                Visit(whenFalse);
+                for (var i = 0; i < _assigned.Length; i++) _assigned[i] &= thenState[i];
+                _spare = thenState;
+            }
+
             private bool VisitConditional(AstNode node)
             {
                 switch (node)
                 {
+                    case SwitchStatement selection:
+                        Visit(selection.Selector);
+                        foreach (var arm in selection.Arms) VisitOptional(arm.Body);
+                        return true;
                     case IfStatement branch:
-                        Visit(branch.Condition);
-                        var before = SaveAssignments();
-                        Visit(branch.Body);
-                        var thenState = _assigned;
-                        _assigned = before;
-                        Visit(branch.Else);
-                        for (var i = 0; i < _assigned.Length; i++) _assigned[i] &= thenState[i];
-                        _spare = thenState;
+                        VisitAlternatives(branch.Condition, branch.Body, branch.Else);
+                        return true;
+                    case ConditionalExpression conditional:
+                        VisitAlternatives(conditional.Condition, conditional.WhenTrue, conditional.WhenFalse);
+                        return true;
+                    case CompoundExpression compound when compound.Operator == Operator.CompoundCoalesce:
+                        Visit(compound.Left);
+                        VisitOptional(compound.Right);
                         return true;
                     case BinaryExpression binary when
-                        binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr:
+                        binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr || binary.Operator == Operator.Coalesce:
                         Visit(binary.Left);
                         VisitOptional(binary.Right);
                         return true;
@@ -500,6 +549,11 @@ namespace AuroraScript.Compiler.Backend.Code
                         Visit(loop.Initializer);
                         Visit(loop.Iterator);
                         VisitOptional(loop.Body);
+                        return true;
+                    case WhileStatement { IsDoWhile: true } loop:
+                        // A continue may skip a body write, and a break can skip the test entirely.
+                        VisitOptional(loop.Body);
+                        VisitOptional(loop.Condition);
                         return true;
                     case WhileStatement loop:
                         Visit(loop.Condition);

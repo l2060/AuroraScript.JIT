@@ -50,13 +50,13 @@
     },
     {
       "id": "declaration.var",
-      "syntax": "var name; | var name = expression; | var Type name = expression;",
+      "syntax": "var name; | var name = expression; | var Type name = expression; | var a = 1, b = a + 1;",
       "scope": "module-or-function-or-block",
       "notes": ["May shadow an outer var in a child block.", "Duplicate declaration in the same scope is rejected."]
     },
     {
       "id": "declaration.const",
-      "syntax": "const name = expression; | const Type name = expression;",
+      "syntax": "const name = expression; | const Type name = expression; | const a = 1, b = 2;",
       "scope": "module-or-function-or-block",
       "notes": ["Cannot be assigned after declaration.", "A child block may not redeclare a visible outer const."]
     },
@@ -73,9 +73,9 @@
     },
     {
       "id": "declaration.destructuring",
-      "syntax": "var { a, b } = obj; var [ first, ...rest ] = array;",
-      "scope": "function-or-block",
-      "notes": ["Initializer is required."]
+      "syntax": "var { a: alias, ...others } = obj; var [ first, , third, ...rest ] = array; [a, b] = [b, a];",
+      "scope": "module-or-function-or-block",
+      "notes": ["Declarations require an initializer. Assignment targets must be existing writable names.", "An array hole skips one position. Object rest collects the remaining own enumerable properties."]
     },
     {
       "id": "declaration.external-variable",
@@ -137,7 +137,7 @@
       "id": "function.declaration",
       "syntax": "func name(parameters) [ReturnType] { statements } | func name(parameters) [ReturnType] => expression;",
       "scope": "module-or-block",
-      "notes": ["func defines a named function. An expression body returns its value, or discards it for void. The trailing semicolon is required."]
+      "notes": ["func defines a named function. An expression body returns its value, or discards it for void. The trailing semicolon is required.", "A nonempty parameter or argument list can have a trailing comma."]
     },
     {
       "id": "function.type",
@@ -315,22 +315,52 @@
       ]
     },
     {
-      "id": "control.for",
-      "syntax": "for (var i = 0; i < n; i++) statement",
+      "id": "expression.conditional",
+      "syntax": "test ? yes : no | value ?? fallback | target ??= fallback",
+      "scope": "expression",
+      "notes": ["Only the selected branch runs. Both null operators skip the fallback for any non-null value. The assignment reads its target once."]
+    },
+    {
+      "id": "expression.strict-equality",
+      "syntax": "a === b | a !== b",
+      "scope": "expression",
+      "notes": ["Compare numeric values exactly across representations, strings by ordinal text and objects by identity. No Boolean or string coercion."]
+    },
+    {
+      "id": "expression.bitwise-assignment",
+      "syntax": "a &= b | a |= b | a ^= b | a <<= b | a >>= b | a >>>= b",
+      "scope": "expression",
+      "notes": ["The receiver and index are evaluated once."]
+    },
+    {
+      "id": "control.switch",
+      "syntax": "switch (x) { case 1, 2: return true; default: return false; }",
       "scope": "statement",
-      "notes": ["Condition expression is required."]
+      "notes": ["Constant labels use strict equality. Branches have separate scopes and exit automatically. The optional default comes last."]
+    },
+    {
+      "id": "control.do-while",
+      "syntax": "do statement while (condition);",
+      "scope": "statement",
+      "notes": ["The first iteration precedes the test. Continue jumps to the condition."]
+    },
+    {
+      "id": "control.for",
+      "syntax": "for (var i = 0, j = n; i < j; i++, j--) statement | for (;;) statement",
+      "scope": "statement",
+      "notes": ["An omitted condition means true. Updates run from left to right."]
     },
     {
       "id": "control.for-in",
-      "syntax": "for (var item in values) statement | for (var Type item in values) statement",
+      "syntax": "for (var item in values) statement | for (var Type item in values) statement | for (const item in values) statement",
       "scope": "statement",
-      "notes": ["Iterates arrays, objects, and strings according to runtime iterator behavior.", "A typed binding checks each iterated value before the loop body runs."]
+      "notes": ["Iterates arrays, objects, and strings according to runtime iterator behavior.", "A typed binding checks each iterated value before the loop body runs.", "Each iteration has a separate read-only const binding."]
     },
     {
       "id": "error.try-catch-finally",
       "syntax": "try { } catch (error) { } finally { } | try { } finally { }",
       "scope": "statement",
-      "notes": ["Catch variable creates a catch scope.", "Without catch, exceptions from the try block are consumed and finally runs. Use catch (error) { throw error; } to propagate the error."]
+      "notes": ["Catch variable creates a catch scope.", "Without catch, exceptions from the try block are consumed and finally runs. Use catch { throw; } to rethrow the original exception."]
     },
     {
       "id": "runtime.xml",

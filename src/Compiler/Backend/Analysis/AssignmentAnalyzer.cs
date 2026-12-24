@@ -5,7 +5,6 @@ using AuroraScript.Compiler.Backend.Binding;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Compiler.Backend.Traversal;
 using System;
-using System.Collections.Generic;
 
 namespace AuroraScript.Compiler.Backend.Analysis
 {
@@ -24,8 +23,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
         {
             private readonly CompileSession _session;
             private readonly ModulePlan _modulePlan;
-            private readonly Stack<FunctionPlan> _functionStack = new();
-            private readonly Stack<int> _scopeStack = new();
+            private FunctionPlan _function;
+            private int _scope;
 
             public Analyzer(CompileSession session, ModulePlan modulePlan)
             {
@@ -36,10 +35,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
             public void VisitModule()
             {
                 var declaration = _modulePlan.Declaration;
-                for (var i = 0; i < declaration.Statements.Count; i++)
-                {
-                    Visit(declaration.Statements[i]);
-                }
+                _function = _modulePlan.InitializerFunction;
+                for (var i = 0; i < declaration.Statements.Count; i++) Visit(declaration.Statements[i]);
 
                 for (var i = 0; i < declaration.Functions.Count; i++)
                 {
@@ -56,6 +53,8 @@ namespace AuroraScript.Compiler.Backend.Analysis
 
                 switch (node)
                 {
+                    case NameExpression or LiteralExpression:
+                        return;
                     case FunctionDeclaration function:
                         VisitFunction(function);
                         return;
@@ -63,17 +62,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                         VisitFunction(lambda.Function);
                         return;
                     case BlockStatement block:
-                        WithNodeScope(block, () =>
-                        {
-                            for (var i = 0; i < block.Functions.Count; i++)
-                            {
-                                Visit(block.Functions[i]);
-                            }
-                            for (var i = 0; i < block.Statements.Count; i++)
-                            {
-                                Visit(block.Statements[i]);
-                            }
-                        });
+                        var previous = _scope;
+                        _scope = GetScopeId(_function, block, previous);
+                        for (var i = 0; i < block.Functions.Count; i++) Visit(block.Functions[i]);
+                        for (var i = 0; i < block.Statements.Count; i++) Visit(block.Statements[i]);
+                        _scope = previous;
                         return;
                     case VariableDeclaration variable:
                         Visit(variable.Initializer);
@@ -131,31 +124,11 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return;
                 }
 
-                if (string.IsNullOrEmpty(statement.CatchVariable))
-                {
-                    Visit(statement.CatchBody);
-                    return;
-                }
-
-                var owner = statement.CatchBody is BlockStatement block ? (AstNode)block : statement;
-                WithNodeScope(owner, () =>
-                {
-                    if (statement.CatchBody is BlockStatement catchBlock)
-                    {
-                        for (var i = 0; i < catchBlock.Functions.Count; i++)
-                        {
-                            Visit(catchBlock.Functions[i]);
-                        }
-                        for (var i = 0; i < catchBlock.Statements.Count; i++)
-                        {
-                            Visit(catchBlock.Statements[i]);
-                        }
-                    }
-                    else
-                    {
-                        Visit(statement.CatchBody);
-                    }
-                });
+                var previous = _scope;
+                if (statement.CatchBody is not BlockStatement)
+                    _scope = GetScopeId(_function, statement, previous);
+                Visit(statement.CatchBody);
+                _scope = previous;
             }
 
             private void VisitFunction(FunctionDeclaration declaration)
@@ -167,25 +140,24 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return;
                 }
 
-                _functionStack.Push(function);
-                _scopeStack.Push(GetScopeId(function, declaration.Body ?? declaration, 0));
-                try
-                {
-                    for (var i = 0; i < declaration.Parameters.Count; i++)
-                    {
-                        Visit(declaration.Parameters[i].Initializer);
-                    }
-                    Visit(declaration.Body);
-                }
-                finally
-                {
-                    _scopeStack.Pop();
-                    _functionStack.Pop();
-                }
+                var previous = (_function, _scope);
+                _function = function;
+                _scope = GetScopeId(function, declaration.Body ?? declaration, 0);
+                for (var i = 0; i < declaration.Parameters.Count; i++)
+                    Visit(declaration.Parameters[i].Initializer);
+                Visit(declaration.Body);
+                (_function, _scope) = previous;
             }
 
             private void ValidateAssignmentTarget(Expression target)
             {
+                if (target is DestructuringPattern pattern)
+                {
+                    for (var i = 0; i < pattern.Count; i++)
+                        ValidateNameAssignment(pattern.TargetAt(i), requireBinding: true);
+                    return;
+                }
+
                 if (target is GroupExpression group)
                 {
                     ValidateAssignmentTarget(group.Expression);
@@ -201,7 +173,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 Visit(target);
             }
 
-            private void ValidateNameAssignment(NameExpression name)
+            private void ValidateNameAssignment(NameExpression name, bool requireBinding = false)
             {
                 var value = name?.Identifier?.Value;
                 if (string.IsNullOrEmpty(value))
@@ -209,31 +181,33 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return;
                 }
 
-                if (_functionStack.Count != 0)
+                var id = _function.ResolveLocal(value, _scope, name);
+                if (id.IsValid)
                 {
-                    var function = _functionStack.Peek();
-                    var id = function.ResolveLocal(value, CurrentScopeId, name);
-                    if (id.IsValid)
+                    var local = _function.LocalSlots[id.Value];
+                    if ((local.Flags & BackendSymbolFlags.Const) != 0)
                     {
-                        var local = function.LocalSlots[id.Value];
-                        if ((local.Flags & BackendSymbolFlags.Const) != 0)
-                        {
-                            ThrowConstAssignment(value, name);
-                        }
-                        return;
+                        ThrowConstAssignment(value, name);
                     }
-
-                    if (TryGetUpvalue(function, value, out var upvalue))
-                    {
-                        if (IsConstUpvalue(upvalue))
-                        {
-                            ThrowConstAssignment(value, name);
-                        }
-                        return;
-                    }
+                    return;
                 }
 
-                if (!_modulePlan.TryGetSymbol(value, out var symbolId)) return;
+                if (TryGetUpvalue(_function, value, out var upvalue))
+                {
+                    if (IsConstUpvalue(upvalue))
+                    {
+                        ThrowConstAssignment(value, name);
+                    }
+                    return;
+                }
+
+                if (!_modulePlan.TryGetSymbol(value, out var symbolId))
+                {
+                    if (requireBinding && !_modulePlan.Declaration.TryGetContext(value, out _))
+                        throw new AuroraCompilationException(AuroraCompilationStage.Binding, name,
+                            $"Destructuring target '{value}' is not declared.");
+                    return;
+                }
                 var symbol = _session.Symbols[symbolId];
                 if (symbol.HasFlag(BackendSymbolFlags.Const)) ThrowConstAssignment(value, name);
                 if (symbol.Declaration is FunctionDeclaration declaration &&
@@ -246,8 +220,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                 }
             }
 
-            private int CurrentScopeId => _scopeStack.Count == 0 ? 0 : _scopeStack.Peek();
-
             private static int GetScopeId(FunctionPlan function, AstNode node, int fallback)
             {
                 return node != null &&
@@ -255,33 +227,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     function.LocalScopeByNode.TryGetValue(node, out var scopeId)
                     ? scopeId
                     : fallback;
-            }
-
-            private void WithNodeScope(AstNode node, Action action)
-            {
-                if (_functionStack.Count == 0)
-                {
-                    action();
-                    return;
-                }
-
-                var function = _functionStack.Peek();
-                var scopeId = GetScopeId(function, node, CurrentScopeId);
-                if (scopeId == CurrentScopeId)
-                {
-                    action();
-                    return;
-                }
-
-                _scopeStack.Push(scopeId);
-                try
-                {
-                    action();
-                }
-                finally
-                {
-                    _scopeStack.Pop();
-                }
             }
 
             private static bool TryGetUpvalue(FunctionPlan function, string name, out UpvalueSlot slot)
@@ -302,11 +247,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
 
             private bool IsConstUpvalue(UpvalueSlot upvalue)
             {
-                if (!TryGetFunction(upvalue.SourceFunction, out var sourceFunction))
-                {
-                    return false;
-                }
-
+                var sourceFunction = _modulePlan.CaptureOwner(upvalue.SourceFunction);
                 if (upvalue.SourceLocal.IsValid)
                 {
                     return IsConstLocal(sourceFunction, upvalue.SourceLocal);
@@ -318,22 +259,6 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     return IsConstUpvalue(sourceFunction.UpvalueSlots[upvalue.SourceUpvalue.Value]);
                 }
 
-                return false;
-            }
-
-            private bool TryGetFunction(FunctionId id, out FunctionPlan function)
-            {
-                var functions = _modulePlan.Functions;
-                for (var i = 0; i < functions.Count; i++)
-                {
-                    if (functions[i].Id.Equals(id))
-                    {
-                        function = functions[i];
-                        return true;
-                    }
-                }
-
-                function = null;
                 return false;
             }
 

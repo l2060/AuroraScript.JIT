@@ -146,6 +146,17 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Stloc, receiver);
             _il.Emit(OpCodes.Ldloc, receiver);
             EmitFieldAddress(plan, name);
+            if (operation is CompoundExpression coalesce && coalesce.Operator == Operator.CompoundCoalesce)
+            {
+                _il.Emit(OpCodes.Call, ReadField);
+                var end = BranchIfNotNull();
+                _il.Emit(OpCodes.Ldloc, receiver);
+                EmitFieldAddress(plan, name);
+                EmitDeclaredValue(coalesce.Right, type);
+                _il.Emit(OpCodes.Call, WriteField);
+                _il.MarkLabel(end);
+                return StackValueKind.Datum;
+            }
             _il.Emit(OpCodes.Ldloc, receiver);
             EmitFieldAddress(plan, name);
             _il.Emit(OpCodes.Call, ReadField);

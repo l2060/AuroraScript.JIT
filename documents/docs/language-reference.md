@@ -117,16 +117,20 @@ func total(values) {
 
 Initializers, assignments, compound assignments, increments and decrements must satisfy the contract. This also applies to writes through closures and module properties. A failed check leaves the destination unchanged. Reference contracts accept an explicit `null`. In `var rate = value as Number`, only the initializer is checked and later assignments remain dynamic. An annotation applies to a single binding. Destructuring uses a binding pattern and an initializer.
 
-Simple declarations bind one name. Destructuring requires an initializer:
+A declaration can bind several names in source order. Each annotation applies only to the following name. Destructuring requires an initializer.
 
 ```as
-var { name, age } = person;
-var [first, second, ...rest] = values;
+var Number start = 1, end = start + 9;
+const left = 0, right = 10;
+var { name: displayName, age, ...details } = person;
+var [first, , third, ...rest] = values;
 ```
 
-Duplicate declarations in one scope are rejected. A child block may shadow an outer `var`, but may not redeclare a visible outer `const`. `let` and JavaScript-style comma declarations are not supported.
+Duplicate declarations in one scope are rejected. A child block may shadow an outer `var`, but may not redeclare a visible outer `const`. Use `var` or `const` for declarations. The language has no `let` keyword.
 
 ### 5. Define functions and methods
+
+A single trailing comma is allowed in a nonempty parameter or argument list, including a lambda or constructor call. For example, `func add(a, b,) { return a + b; }` accepts `add(1, 2,)`. A trailing comma adds no argument. Empty positions within the list are invalid.
 
 `func` is the only keyword that defines a function body. Types remain
 optional. A function without a return contract keeps the normal weakly typed
@@ -708,7 +712,15 @@ var { name, age } = person;
 var [ first, ...rest ] = values;
 ```
 
-Only one simple name is declared by a simple `var` or `const` statement.
+An empty array position skips one element. An array rest binding collects the middle or remaining elements, so `[head, ...middle, last]` reserves the final element. An object alias uses `sourceName: localName`. The final `...rest` creates an object with the remaining own enumerable properties. Exclusion uses the original property names.
+
+Use a flat pattern of existing writable names for reassignment. The right side runs once. Assignment returns the source value.
+
+```as
+var a = 1, b = 2, details;
+[a, b] = [b, a];
+({ name: a, ...details } = person);
+```
 
 External declarations:
 
@@ -756,9 +768,12 @@ Rules:
 ```as
 if (condition) statement else statement
 while (condition) statement
-for (var i = 0; i < 10; i++) statement
+do statement while (condition);
+for (var i = 0, j = 9; i < j; i++, j--) statement
+for (;;) statement
 for (i = 0; i < 10; i++) statement
 for (var item in values) statement
+for (const item in values) statement
 for (item in values) statement
 try { ... } catch (error) { ... } finally { ... }
 throw value;
@@ -769,11 +784,38 @@ delete target;
 debugger;
 ```
 
-`break` and `continue` are only valid inside loops.
+A `do` loop executes its body before the condition. A missing `for` condition is always true. Updates run left to right after each iteration, including after `continue`. Each iteration of `for (const item in values)` gives closures a separate read-only binding.
+
+```as
+func category(value) {
+    switch (value) {
+        case null: return "missing";
+        case 1, 2: return "small";
+        case "1": return "text";
+        default: return "other";
+    }
+}
+```
+
+`switch` evaluates its selector once. Labels use strict equality and must be literals, foldable module constants or enum members. Use a comma to combine labels. Duplicate values, including `1` and `1L`, are rejected. Every branch has its own block scope and exits automatically. Write `{}` for an explicit no-op. A switch requires at least one case. An optional `default` goes last.
+
+`break` exits the nearest loop or switch. `continue` targets the nearest loop. Neither can cross a function boundary.
+
+Inside a catch body, `throw;` rethrows the original exception even if the catch variable has been reassigned.
 
 In AuroraScript, `try { ... } finally { ... }` consumes exceptions from the try block and runs the cleanup. An explicit `catch { ... }` also discards the error. Use `catch (error) { ... }` to inspect it. Control transfers from nested finally blocks still take effect.
 
 ## Expressions
+
+### Conditional and assignment operators
+
+- `test ? yes : no` evaluates one branch. Nested conditionals associate to the right.
+- `value ?? fallback` evaluates the fallback only when the value is `null`. Zero, `false` and empty strings are preserved.
+- `target ??= fallback` reads the target once and writes only when null. The receiver and index are evaluated once. The result is the retained or assigned value.
+- `===` and `!==` compare without coercing text or booleans into numbers. Numeric representations compare by exact value, including 64-bit integers. Strings compare by ordinal text and objects by identity.
+- `&=`, `|=`, `^=`, `<<=`, `>>=` and `>>>=` use the corresponding bitwise operations with a single evaluation of the target.
+
+Logical OR binds more tightly than `??`, followed by `?:` and then assignment.
 
 ### Type matching
 

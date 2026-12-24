@@ -621,7 +621,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     return true;
                 }
                 if (expression is GetPropertyExpression property &&
-                    _function.CompileTimeProperties.TryGetValue(property, out var constant) &&
+                    _function.TryGetConstantProperty(property, out var constant) &&
                     constant.Value.IsNumberStorage &&
                     TypeCheckOps.IsSafeInteger(constant.Value.Number))
                 {

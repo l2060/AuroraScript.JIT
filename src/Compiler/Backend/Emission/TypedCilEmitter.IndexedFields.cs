@@ -62,6 +62,15 @@ namespace AuroraScript.Compiler.Backend.Emission
             LoadAddress();
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.GetElementContext);
             if (operation is GetElementExpression) return StackValueKind.Datum;
+            if (operation is CompoundExpression coalesce && coalesce.Operator == Operator.CompoundCoalesce)
+            {
+                var end = BranchIfNotNull();
+                LoadAddress();
+                EmitDatum(coalesce.Right);
+                _il.Emit(OpCodes.Call, TypedRuntimeMetadata.SetElementContext);
+                _il.MarkLabel(end);
+                return StackValueKind.Datum;
+            }
 
             var old = DeclareLocal(typeof(ScriptDatum));
             _il.Emit(OpCodes.Stloc, old);

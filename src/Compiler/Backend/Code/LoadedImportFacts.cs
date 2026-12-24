@@ -21,7 +21,7 @@ namespace AuroraScript.Compiler.Backend.Code
             while (upvalue.IsValid)
             {
                 var capture = function.UpvalueSlots[upvalue.Value];
-                function = module.Functions[module.GetFunctionIndex(capture.SourceFunction)];
+                function = module.CaptureOwner(capture.SourceFunction);
                 local = capture.SourceLocal;
                 upvalue = capture.SourceUpvalue;
             }

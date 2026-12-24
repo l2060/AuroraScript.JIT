@@ -42,6 +42,9 @@ namespace AuroraScript.Compiler.Backend.Traversal
                     VisitIfNotNull(variable.Pattern, ref visitor);
                     VisitIfNotNull(variable.Initializer, ref visitor);
                     return;
+                case ObjectDestructuringPattern objectPattern when objectPattern.Parent is AssignmentExpression:
+                    for (var i = 0; i < objectPattern.Count; i++) visitor.Visit(objectPattern.TargetAt(i));
+                    return;
                 case ArrayDestructuringPattern arrayPattern:
                     for (var i = 0; i < arrayPattern.Elements.Count; i++)
                     {
@@ -49,6 +52,14 @@ namespace AuroraScript.Compiler.Backend.Traversal
                     }
                     return;
                 case ContextDeclaration:
+                    return;
+                case SwitchStatement selection:
+                    visitor.Visit(selection.Selector);
+                    foreach (var arm in selection.Arms)
+                    {
+                        foreach (var label in arm.Labels) visitor.Visit(label);
+                        visitor.Visit(arm.Body);
+                    }
                     return;
                 case IfStatement ifStatement:
                     VisitIfNotNull(ifStatement.Condition, ref visitor);
@@ -94,6 +105,11 @@ namespace AuroraScript.Compiler.Backend.Traversal
                 case CompoundExpression compound:
                     VisitIfNotNull(compound.Left, ref visitor);
                     VisitIfNotNull(compound.Right, ref visitor);
+                    return;
+                case ConditionalExpression conditional:
+                    VisitIfNotNull(conditional.Condition, ref visitor);
+                    VisitIfNotNull(conditional.WhenTrue, ref visitor);
+                    VisitIfNotNull(conditional.WhenFalse, ref visitor);
                     return;
                 case BinaryExpression binary:
                     VisitIfNotNull(binary.Left, ref visitor);

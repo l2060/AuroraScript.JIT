@@ -159,7 +159,7 @@ namespace AuroraScript.Compiler.Analyzer
         private Token cachedToken;
         private int cachedTokenIndex = -1;
         private List<string> tokenValues;
-        private readonly Dictionary<string, int> _nameIds = new Dictionary<string, int>(StringComparer.Ordinal);
+        private Dictionary<string, int> _nameIds;
         private readonly List<string> _names = new List<string> { String.Empty };
         private Int32 readOffset { get; set; } = 0;
         private Int32 bufferLength { get; set; } = 0;
@@ -354,7 +354,8 @@ namespace AuroraScript.Compiler.Analyzer
 
         internal Symbols GetSymbolAt(int index) => Symbols.FromId(this.tokens[index].SymbolId);
 
-        internal bool ContainsIdentifier(string name) => _nameIds.ContainsKey(name);
+        internal bool ContainsIdentifier(string name) =>
+            _nameIds?.ContainsKey(name) ?? _names.IndexOf(name, 1) >= 0;
 
         internal Token PeekToken(int offset) => Materialize(Math.Min(Position + offset, TokenCount - 1));
 
@@ -817,47 +818,7 @@ namespace AuroraScript.Compiler.Analyzer
 
         private bool ScanPunctuator(ReadOnlySpan<char> span, out RuleTestResult result)
         {
-            char c0 = span[0];
-            int length = 0;
-
-            if (span.Length >= 3)
-            {
-                char c1 = span[1];
-                char c2 = span[2];
-                if (c0 == '.' && c1 == '.' && c2 == '.') length = 3;
-                else if (c0 == '>' && c1 == '>' && c2 == '>') length = 3;
-            }
-
-            if (length == 0 && span.Length >= 2)
-            {
-                char c1 = span[1];
-                switch (c0)
-                {
-                    case '+': if (c1 == '=' || c1 == '+') length = 2; break;
-                    case '-': if (c1 == '=' || c1 == '-') length = 2; break;
-                    case '*': if (c1 == '=') length = 2; break;
-                    case '/': if (c1 == '=') length = 2; break;
-                    case '%': if (c1 == '=') length = 2; break;
-                    case '=': if (c1 == '=' || c1 == '>') length = 2; break;
-                    case '!': if (c1 == '=') length = 2; break;
-                    case '>': if (c1 == '=' || c1 == '>') length = 2; break;
-                    case '<': if (c1 == '=' || c1 == '<') length = 2; break;
-                    case '|': if (c1 == '|') length = 2; break;
-                    case '&': if (c1 == '&') length = 2; break;
-                }
-            }
-
-            if (length == 0 && IsPunctuatorStart(c0))
-            {
-                length = 1;
-            }
-
-            if (length == 0)
-            {
-                result = default;
-                return false;
-            }
-
+            var length = Symbols.PunctuatorLength(span);
             var symbol = Symbols.FromSpan(span.Slice(0, length));
             result = new RuleTestResult
             {
@@ -1355,6 +1316,20 @@ namespace AuroraScript.Compiler.Analyzer
         {
             if (value.Length == 0) return 0;
 
+            // A short block already has the ordered identifier list. Build the
+            // reverse index only when a bounded scan no longer suffices.
+            if (_nameIds == null)
+            {
+                for (var i = _names.Count - 1; i > 0; i--)
+                    if (value.SequenceEqual(_names[i].AsSpan())) return i;
+                if (_names.Count <= 16)
+                {
+                    _names.Add(value.ToString());
+                    return _names.Count - 1;
+                }
+                _nameIds = new Dictionary<string, int>(_names.Count, StringComparer.Ordinal);
+                for (var i = 1; i < _names.Count; i++) _nameIds.Add(_names[i], i);
+            }
 #if NET9_0_OR_GREATER
             var lookup = _nameIds.GetAlternateLookup<ReadOnlySpan<char>>();
             if (lookup.TryGetValue(value, out var id))

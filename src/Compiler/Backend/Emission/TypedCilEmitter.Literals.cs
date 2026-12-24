@@ -71,9 +71,93 @@ internal sealed partial class TypedCilEmitter
         return true;
     }
 
-    private bool TryEmitLiteralDestructuring(VariableDeclaration declaration, Expression pattern)
+    // Evaluate the entire RHS before writing any local. Only distinct, infallible
+    // stores can pop directly from the evaluation stack in reverse order.
+    private bool TryEmitLocalArrayAssignment(ArrayDestructuringPattern pattern, IReadOnlyList<Expression> items)
     {
-        var literal = TemporaryLiteral(declaration.Initializer);
+        // Bound IL stack depth and the cost of checking for repeated targets.
+        if (pattern.Count > 64 || pattern.Count > items.Count) return false;
+        Span<LocalSlotId> slots = stackalloc LocalSlotId[pattern.Count];
+        Span<StackValueKind> kinds = stackalloc StackValueKind[pattern.Count];
+        var ordered = false;
+        for (var i = 0; i < slots.Length; i++)
+        {
+            if (pattern.TargetAt(i) is not { } name)
+            {
+                slots[i] = LocalSlotId.Invalid;
+                continue;
+            }
+            var binding = _code.GetName(name);
+            var slot = binding.Local;
+            if (!binding.IsLocal || TryGetCapturedIndex(slot, out _) || HasNumericCache(slot)) return false;
+            var kind = GetLocalStackKind(slot);
+            var contract = GetBindingContract(binding);
+            if (contract == null)
+            {
+                if (kind != StackValueKind.Datum) return false;
+            }
+            else
+            {
+                // Narrow integers and float32 share storage with wider types.
+                // They still need their range or rounding checks on assignment.
+                if (kind is not (StackValueKind.Int32 or StackValueKind.UInt32 or StackValueKind.Int64
+                    or StackValueKind.UInt64 or StackValueKind.Boolean or StackValueKind.String or StackValueKind.Number) ||
+                    contract.Name == "float32" || NarrowIntegerInfo.For(contract.Name) != null) return false;
+                var actual = _code.GetExpressionType(items[i]);
+                if (actual == FlowValueType.Number && kind is StackValueKind.Int32 or StackValueKind.UInt32)
+                {
+                    kind = StackValueKind.Number;
+                    ordered = true;
+                }
+                else if (kind != GetScalarStackKind(actual)) return false;
+            }
+            for (var j = 0; !ordered && j < i; j++)
+                ordered = slots[j].Value == slot.Value;
+            slots[i] = slot;
+            kinds[i] = kind;
+        }
+
+        // A potentially failing conversion must wait for the last RHS expression.
+        // Keep the first operand on the stack and spill only its successors.
+        var saved = ordered ? new LocalBuilder[slots.Length] : null;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i >= slots.Length || !slots[i].IsValid)
+            {
+                EmitExpressionDiscarded(items[i]);
+                continue;
+            }
+            var kind = kinds[i];
+            if (kind == StackValueKind.Datum) EmitDatumOrNull(items[i]);
+            else if (kind == StackValueKind.Number) EmitNumber(items[i]);
+            else ConvertBoundaryToLocal(slots[i], EmitExpression(items[i], kind));
+            if (ordered && i > 0)
+            {
+                saved[i] = DeclareLocal(GetStackClrType(kind));
+                _il.Emit(OpCodes.Stloc, saved[i]);
+            }
+        }
+        for (var j = 0; j < slots.Length; j++)
+        {
+            var i = ordered ? j : slots.Length - 1 - j;
+            var slot = slots[i];
+            if (!slot.IsValid) continue;
+            if (ordered && i > 0) _il.Emit(OpCodes.Ldloc, saved[i]);
+            if (kinds[i] == StackValueKind.Number)
+            {
+                var destination = GetLocalStackKind(slot);
+                if (destination == StackValueKind.Int32) _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckInt32Number);
+                if (destination == StackValueKind.UInt32) _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckUInt32Number);
+            }
+            EmitStoreLocalFromStack(slot);
+        }
+        return true;
+    }
+
+    private bool TryEmitLiteralDestructuring(Expression initializer, DestructuringPattern pattern)
+    {
+        if (pattern is ObjectDestructuringPattern { HasRest: true }) return false;
+        var literal = TemporaryLiteral(initializer);
         var keys = (pattern as ObjectDestructuringPattern)?.Properties;
         var targets = (pattern as ArrayDestructuringPattern)?.Elements;
         Dictionary<string, int> fields = null;
@@ -82,9 +166,12 @@ internal sealed partial class TypedCilEmitter
             fields = new(map.Entries.Count, StringComparer.Ordinal);
             for (var i = 0; i < map.Entries.Count; i++) fields[GetMapEntryKey(map.Entries[i])] = i;
             foreach (var key in keys)
-                if (!fields.ContainsKey(key.Value)) return false;
+                if (!fields.ContainsKey(key.Key.Value)) return false;
         }
-        else if (literal is not ArrayLiteralExpression || targets == null || HasSpread(targets)) return false;
+        else if (literal is not ArrayLiteralExpression arrayLiteral || targets == null || HasSpread(targets)) return false;
+        else if (pattern is ArrayDestructuringPattern { Parent: AssignmentExpression } assignment &&
+            TryEmitLocalArrayAssignment(assignment, arrayLiteral.Elements))
+            return true;
 
         // Finish the entire RHS before publishing any binding. A later
         // initializer may read a captured binding or throw.
@@ -105,11 +192,10 @@ internal sealed partial class TypedCilEmitter
         for (var i = 0; i < (keys?.Count ?? targets.Count); i++)
         {
             if (targets != null && targets[i] == null) continue;
-            var name = keys == null ? ((NameExpression)targets[i]).Identifier.Value : keys[i].Value;
-            var index = keys == null ? i : fields[name];
+            var index = keys == null ? i : fields[keys[i].Key.Value];
             if (index < values.Length) _il.Emit(OpCodes.Ldloc, values[index]);
             else EmitNull();
-            EmitStoreLocalFromStack(FindLocal(name, declaration));
+            EmitDestructuringStore(pattern, i);
         }
         return true;
     }

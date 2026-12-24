@@ -317,9 +317,11 @@ namespace AuroraScript.Runtime
             _exceptionStack ??= SnapshotActiveFrames();
         }
 
-        internal AuroraStackTrace[] TakeExceptionStack()
+        internal AuroraStackTrace[] TakeExceptionStack() => DetachExceptionStack() ?? SnapshotActiveFrames();
+
+        internal AuroraStackTrace[] DetachExceptionStack()
         {
-            var trace = _exceptionStack ?? SnapshotActiveFrames();
+            var trace = _exceptionStack;
             _exceptionStack = null;
             return trace;
         }
@@ -328,6 +330,11 @@ namespace AuroraScript.Runtime
         {
             _exceptionStack = null;
         }
+
+        // A catch containing a bare throw keeps its own reference while nested calls use this context.
+        internal AuroraStackTrace[] PeekExceptionStack() => _exceptionStack ??= SnapshotActiveFrames();
+
+        internal void RestoreExceptionStack(AuroraStackTrace[] trace) => _exceptionStack = trace;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int PushCurrentFrame()

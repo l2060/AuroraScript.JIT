@@ -498,6 +498,38 @@ namespace AuroraScript.Runtime
             }
         }
 
+        internal static ScriptDatum DestructureObjectRest(ScriptDatum source, ScriptContext context, string excluded)
+        {
+            var result = new ScriptObject();
+            var keys = source.IsNativeObject
+                ? NativeMembers.Resolve(source, context).GetEnumerator(source.Reference)
+                : ScriptDatum.ToObject(source).OwnEnumerableKeys();
+            while (keys.NextValue(out var key))
+            {
+                if (key.Kind != ValueKind.String || IsExcluded(excluded, key.StringText)) continue;
+                var name = key.StringText;
+                result.SetPropertyDatum(context, name, GetProperty(source, context, name));
+            }
+            return ScriptDatum.FromObject(result);
+
+            static bool IsExcluded(ReadOnlySpan<char> names, string key)
+            {
+                while (!names.IsEmpty)
+                {
+                    var end = names.IndexOf('\0');
+                    if (names[..end].SequenceEqual(key)) return true;
+                    names = names[(end + 1)..];
+                }
+                return false;
+            }
+        }
+
+        internal static void ValidateDestructureArray(ScriptDatum source)
+        {
+            if (source.Reference is not (ScriptArray or ScriptPackedArray))
+                throw new AuroraRuntimeException("Array destructuring requires an array.");
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum GetDestructureElement(ScriptDatum source, int index, int trailingCount)
         {
@@ -520,8 +552,12 @@ namespace AuroraScript.Runtime
             var instance = ScriptDatum.ToObject(source);
             if (instance is ScriptArray array)
             {
+                // SliceTo treats zero as the end of the array and returns null
+                // for empty slices. A rest binding must always receive an array.
+                var end = array.Length - trailingCount;
+                if (end <= start) return ScriptDatum.FromArray(ScriptArray.CreateWithCapacity(0));
                 var result = default(ScriptDatum);
-                array.SliceTo(start, array.Length - trailingCount, ref result);
+                array.SliceTo(start, end, ref result);
                 return result;
             }
             if (instance is ScriptPackedArray packedArray)

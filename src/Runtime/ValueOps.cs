@@ -451,6 +451,15 @@ namespace AuroraScript.Runtime
                 leftNumber == rightNumber;
         }
 
+        /// <summary>Compares values without conversions between script types.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool StrictEqualBoolean(ScriptDatum left, ScriptDatum right)
+        {
+            if ((left.Kind & ValueKind.Object) != 0)
+                return left.Kind == right.Kind && ReferenceEquals(left.Reference, right.Reference);
+            return (left.Kind == right.Kind || left.IsNumeric && right.IsNumeric) && EqualBoolean(left, right);
+        }
+
         /// <summary>Implements script equality and returns a dynamic Boolean.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ScriptDatum Equal(ScriptDatum left, ScriptDatum right)

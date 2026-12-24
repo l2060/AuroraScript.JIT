@@ -443,7 +443,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             switch (expression)
             {
                 case BinaryExpression binary when binary.Operator != Operator.LogicalAnd &&
-                    binary.Operator != Operator.LogicalOr:
+                    binary.Operator != Operator.LogicalOr && binary.Operator != Operator.Coalesce:
                     return new[] { binary.Left, binary.Right };
                 case UnaryExpression unary when unary.Operator == Operator.Negate ||
                     unary.Operator == Operator.LogicalNot || unary.Operator == Operator.BitwiseNot:

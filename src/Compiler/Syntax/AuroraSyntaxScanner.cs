@@ -340,53 +340,7 @@ namespace AuroraScript.Compiler.Syntax
 
         private static bool ScanPunctuator(ReadOnlySpan<char> span, out ScanResult result)
         {
-            var c0 = span[0];
-            var length = 0;
-
-            if (span.Length >= 3)
-            {
-                var c1 = span[1];
-                var c2 = span[2];
-                if (c0 == '.' && c1 == '.' && c2 == '.')
-                {
-                    length = 3;
-                }
-                else if (c0 == '>' && c1 == '>' && c2 == '>')
-                {
-                    length = 3;
-                }
-            }
-
-            if (length == 0 && span.Length >= 2)
-            {
-                var c1 = span[1];
-                switch (c0)
-                {
-                    case '+': if (c1 == '=' || c1 == '+') length = 2; break;
-                    case '-': if (c1 == '=' || c1 == '-') length = 2; break;
-                    case '*': if (c1 == '=') length = 2; break;
-                    case '/': if (c1 == '=') length = 2; break;
-                    case '%': if (c1 == '=') length = 2; break;
-                    case '=': if (c1 == '=' || c1 == '>') length = 2; break;
-                    case '!': if (c1 == '=') length = 2; break;
-                    case '>': if (c1 == '=' || c1 == '>') length = 2; break;
-                    case '<': if (c1 == '=' || c1 == '<') length = 2; break;
-                    case '|': if (c1 == '|') length = 2; break;
-                    case '&': if (c1 == '&') length = 2; break;
-                }
-            }
-
-            if (length == 0 && IsPunctuatorStart(c0))
-            {
-                length = 1;
-            }
-
-            if (length == 0)
-            {
-                result = default;
-                return false;
-            }
-
+            var length = Symbols.PunctuatorLength(span);
             var symbol = Symbols.FromSpan(span.Slice(0, length));
             result = symbol == null
                 ? ScanResult.Token(SyntaxTokenKind.Punctuator, length)

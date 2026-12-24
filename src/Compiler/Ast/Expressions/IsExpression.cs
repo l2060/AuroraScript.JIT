@@ -70,7 +70,7 @@ namespace AuroraScript.Compiler.Ast.Expressions
                         else if (node == binary.Left) Include(binary.Right);
                         continue;
                     case WhileStatement loop when loop.Condition == node:
-                        if (matchedOn == true) Include(loop.Body);
+                        if (!loop.IsDoWhile && matchedOn == true) Include(loop.Body);
                         return loop;
                     case IfStatement branch when branch.Condition == node:
                         if (matchedOn is bool success)

@@ -68,11 +68,13 @@
         { "$ref": "#/$defs/FunctionTypeDeclaration" },
         { "$ref": "#/$defs/VariableDeclaration" },
         { "$ref": "#/$defs/EnumDeclaration" },
+        { "$ref": "#/$defs/SwitchStatement" },
         { "$ref": "#/$defs/IfStatement" },
         { "$ref": "#/$defs/ForStatement" },
         { "$ref": "#/$defs/ForInStatement" },
         { "$ref": "#/$defs/WhileStatement" },
         { "$ref": "#/$defs/TryStatement" },
+        { "$ref": "#/$defs/ThrowStatement" },
         { "$ref": "#/$defs/ReturnStatement" },
         { "$ref": "#/$defs/ExpressionStatement" }
       ]
@@ -113,17 +115,20 @@
       ]
     },
     "EnumDeclaration": { "$ref": "#/$defs/NodeBase" },
+    "SwitchStatement": { "$ref": "#/$defs/NodeBase", "description": "A selector and ordered arms with constant labels and a block per arm. An empty label list denotes the final default arm." },
     "IfStatement": { "$ref": "#/$defs/NodeBase" },
     "ForStatement": { "$ref": "#/$defs/NodeBase" },
     "ForInStatement": { "$ref": "#/$defs/NodeBase" },
-    "WhileStatement": { "$ref": "#/$defs/NodeBase" },
+    "WhileStatement": { "$ref": "#/$defs/NodeBase", "description": "When isDoWhile is true, the body runs before the condition." },
     "TryStatement": { "$ref": "#/$defs/NodeBase" },
+    "ThrowStatement": { "$ref": "#/$defs/NodeBase", "description": "An absent expression rethrows the active exception inside a catch." },
     "ReturnStatement": { "$ref": "#/$defs/NodeBase" },
     "ExpressionStatement": { "$ref": "#/$defs/NodeBase" },
     "Expression": {
       "oneOf": [
         { "$ref": "#/$defs/LiteralExpression" },
         { "$ref": "#/$defs/NameExpression" },
+        { "$ref": "#/$defs/ConditionalExpression" },
         { "$ref": "#/$defs/BinaryExpression" },
         { "$ref": "#/$defs/UnaryExpression" },
         { "$ref": "#/$defs/IsExpression" },
@@ -138,6 +143,7 @@
     },
     "LiteralExpression": { "$ref": "#/$defs/NodeBase" },
     "NameExpression": { "$ref": "#/$defs/NodeBase" },
+    "ConditionalExpression": { "$ref": "#/$defs/NodeBase", "description": "A condition and two alternative expressions. Exactly one alternative is evaluated." },
     "BinaryExpression": { "$ref": "#/$defs/NodeBase" },
     "UnaryExpression": { "$ref": "#/$defs/NodeBase" },
     "IsExpression": {

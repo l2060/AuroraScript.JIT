@@ -152,6 +152,12 @@ namespace AuroraScript.Compiler.Backend.Plans
     // A try/finally without a catch consumes script exceptions. Its exceptional
     // exit can therefore reach the implicit null return even if every normal
     // path explicitly returns. Keep that boundary check in the emitted body.
+    internal sealed class SwitchPlan
+    {
+        public readonly List<(ScriptDatum Value, int Arm)> Cases = new();
+        public bool HasBreak;
+    }
+
     internal enum Fallthrough { Never, AfterImplicitCatch, Normal }
 
     internal sealed class FunctionPlan
@@ -180,9 +186,6 @@ namespace AuroraScript.Compiler.Backend.Plans
             ParentLocalScopeId = -1;
             ImportedNativeCalls =
                 new Dictionary<FunctionCallExpression, FunctionPlan>(
-                    ReferenceEqualityComparer.Instance);
-            CompileTimeProperties =
-                new Dictionary<GetPropertyExpression, InlineConstant>(
                     ReferenceEqualityComparer.Instance);
         }
 
@@ -228,6 +231,7 @@ namespace AuroraScript.Compiler.Backend.Plans
 
         // The binder allocates all parameter slots together, after a named lambda's self binding.
         public int FirstParameterSlot { get; set; }
+        internal int NameReferenceCount { get; set; }
         public int ParameterCount { get; set; }
         public LocalScope[] LocalScopes { get; set; }
         public Dictionary<AstNode, int> LocalScopeByNode { get; set; }
@@ -246,13 +250,22 @@ namespace AuroraScript.Compiler.Backend.Plans
         public bool HasProtectedRegion { get; set; }
         public bool HasReturnInFinally { get; set; }
         public HashSet<Statement> LoopsWithFinallyTransfer { get; set; }
+        public Dictionary<SwitchStatement, SwitchPlan> Switches { get; set; }
         public bool RequiresClosureObject { get; set; } = true;
         public bool CanCacheClosureObject { get; set; }
         public int ParentLocalScopeId { get; set; }
         public Dictionary<FunctionCallExpression, FunctionPlan>
             ImportedNativeCalls { get; }
-        public Dictionary<GetPropertyExpression, InlineConstant>
-            CompileTimeProperties { get; }
+        private Dictionary<GetPropertyExpression, InlineConstant> _constantProperties;
+        public void SetConstantProperty(GetPropertyExpression property, InlineConstant value) =>
+            (_constantProperties ??= new(ReferenceEqualityComparer.Instance))[property] = value;
+
+        public bool TryGetConstantProperty(GetPropertyExpression property, out InlineConstant value)
+        {
+            value = default;
+            return _constantProperties != null && _constantProperties.TryGetValue(property, out value);
+        }
+
         public bool IsLambda => Declaration?.Flags == FunctionFlags.Lambda;
         public bool IsNativeDeclared => Declaration?.IsNative == true;
         public NativeEntry NativeEntry { get; set; }
@@ -324,6 +337,9 @@ namespace AuroraScript.Compiler.Backend.Plans
         public MethodInfo Initializer { get; set; }
         public FunctionPlan InitializerFunction { get; }
         public List<FunctionPlan> Functions => _functions;
+        internal FunctionPlan CaptureOwner(FunctionId id) =>
+            id.IsValid ? Functions[GetFunctionIndex(id)] : InitializerFunction;
+
         public int GetFunctionIndex(FunctionId function) =>
             _functionIndices.TryGetValue(function, out var index) ? index : -1;
 

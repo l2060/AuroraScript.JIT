@@ -160,7 +160,7 @@ namespace AuroraScript.Compiler.Backend.Emission
         }
 
         private StackValueKind EmitNativeIndexCompound(CompoundExpression expression,
-            GetElementExpression element, Operator op, HostNativeObjectDescriptor owner)
+            GetElementExpression element, HostNativeObjectDescriptor owner)
         {
             EmitNativeIndexTarget(element.Object, element.Index, owner, out var receiver, out var index);
             if (!_code.Expressions.IsNonNull(element.Object)) EmitNativeIndexCheck(receiver, index, write: false);
@@ -169,12 +169,12 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Callvirt, owner.IndexGetter);
             _il.Emit(OpCodes.Ldarg_0);
             _il.Emit(OpCodes.Call, TypedRuntimeMetadata.CheckVisible);
-            EmitDatum(expression.Right);
-            _il.Emit(OpCodes.Call, GetDynamicBinary(op));
+            var end = EmitMemberCompoundValue(expression, StackValueKind.Datum, null);
             var value = DeclareLocal(typeof(Runtime.ScriptDatum));
             _il.Emit(OpCodes.Stloc, value);
             EmitNativeIndexStore(owner, receiver, index, value, nonNull: true);
             _il.Emit(OpCodes.Ldloc, value);
+            if (end.HasValue) _il.MarkLabel(end.Value);
             return StackValueKind.Datum;
         }
 
@@ -459,7 +459,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (!TryGetNativeField(property.Object, memberName, out var owner, out var field) ||
                 field.IsReadOnly ||
                 !IsNumericField(field.Kind) ||
-                !FlowValueTypeFacts.IsArithmetic(op) && field.Kind != AuroraExportValueKind.Int32 ||
+                !FlowValueTypeFacts.IsArithmetic(op) ||
                 field.Kind == AuroraExportValueKind.Int32 && (op == Operator.Divide || op == Operator.Modulo) ||
                 !CanStoreNative(expression, field.Kind, field.Field.FieldType, owner))
             {
@@ -474,17 +474,9 @@ namespace AuroraScript.Compiler.Backend.Emission
             _il.Emit(OpCodes.Ldloc, receiver);
             CheckNativeMember(property.Object, field.MemberName);
             _il.Emit(OpCodes.Ldfld, field.Field);
-            if (FlowValueTypeFacts.IsArithmetic(op))
-            {
-                ConvertStackToNumber(GetNativeStackKind(field.Kind));
-                EmitNumericBinaryRight(op, expression.Right);
-                EmitNumericFieldCheck(field);
-            }
-            else
-            {
-                EmitInt32Value(expression.Right);
-                EmitInt32ArithmeticOperator(op);
-            }
+            ConvertStackToNumber(GetNativeStackKind(field.Kind));
+            EmitNumericBinaryRight(op, expression.Right);
+            EmitNumericFieldCheck(field);
             _il.Emit(OpCodes.Stloc, result);
 
             _il.Emit(OpCodes.Ldloc, receiver);

@@ -180,6 +180,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                     MarkSequencePoint(enumDeclaration);
                     EmitEnum(enumDeclaration);
                     return;
+                case SwitchStatement or ForStatement or ForInStatement or WhileStatement:
+                    _typed.EmitInitializerStatement((Statement)node);
+                    return;
                 case ExpressionStatement expressionStatement:
                     MarkSequencePoint(expressionStatement);
                     EmitExpressionDiscarded(expressionStatement.Expression);
@@ -201,8 +204,18 @@ namespace AuroraScript.Compiler.Backend.Emission
 
         private void EmitVariableDeclaration(VariableDeclaration variable)
         {
-            if (variable.Name == null) throw new NotSupportedException("Module destructuring declaration");
-            var name = variable.Name.Value;
+            if (variable.Pattern is DestructuringPattern pattern)
+            {
+                _typed.EmitInitializerPattern(variable);
+                for (var i = 0; i < pattern.Count; i++)
+                    if (pattern.TargetAt(i) is { } target) EmitVariableBinding(variable, target.Identifier.Value);
+                return;
+            }
+            EmitVariableBinding(variable, variable.Name.Value);
+        }
+
+        private void EmitVariableBinding(VariableDeclaration variable, string name)
+        {
             var exported = variable.Access == MemberAccess.Export;
             _il.Emit(OpCodes.Ldarg_0);
             _il.Emit(OpCodes.Ldfld, TypedRuntimeMetadata.ContextModule);
@@ -212,6 +225,10 @@ namespace AuroraScript.Compiler.Backend.Emission
             if (folded)
             {
                 EmitLiteral(ModuleConstInliningAnalyzer.CreateLiteralExpression(constant, SourceSpan.None));
+            }
+            else if (variable.Pattern != null)
+            {
+                _typed.EmitInitializerPatternValue(variable, name);
             }
             else
             {

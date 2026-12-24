@@ -4,6 +4,10 @@ using System.Collections.Generic;
 
 namespace AuroraScript.Compiler.Ast.Statements
 {
+    // A comma-separated declaration occupies one statement slot (e.g. for initializer)
+    // but introduces no lexical scope. Ordinary blocks flatten it on insertion.
+    internal sealed class VariableDeclarationGroup : BlockStatement { }
+
     internal class BlockStatement : Statement
     {
         private List<Statement> _statements;
@@ -36,6 +40,11 @@ namespace AuroraScript.Compiler.Ast.Statements
 
         public void AddStatement(Statement statement)
         {
+            if (statement is VariableDeclarationGroup group)
+            {
+                foreach (var variable in group.Statements) AddStatement(variable);
+                return;
+            }
             _statements ??= new List<Statement>();
             _statements.Add(statement);
             AttachParent(statement, this);

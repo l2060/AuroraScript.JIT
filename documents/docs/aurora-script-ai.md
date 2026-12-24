@@ -48,15 +48,19 @@ Version target: AuroraScript.JIT 5.0.0
 - Dynamic binding: `var name;`, `var name = expr;`, `const name = expr;`
 - Typed module or local binding: `var Number rate = 1.5;`, `const Array cases = [];`, `export const int32 limit = 10;`
 - Typed iteration: `for (var Number item in values) { ... }` checks each value supplied by the iterator.
-- Destructuring: `var { a, b } = obj;`, `var [ first, ...rest ] = array;`
+- Use `var { a: alias, ...others } = obj;` or `var [ first, , third, ...rest ] = array;`. Reassign existing writable names with `[a, b] = [b, a];` or `({x: a} = obj);`.
 - Enum: `enum Name { A, B = 3, C }`
-- Control flow: `if`, `else`, `while`, `for`, `for-in`, `break`, `continue`, `return`, `throw`, `try`, `catch`, `finally`, `delete`, `debugger`
+- Control flow: `if`, `else`, `switch`, `while`, `do-while`, `for`, `for-in`, `break`, `continue`, `return`, `throw`, `try`, `catch`, `finally`, `delete`, `debugger`
 
-Declare one binding per statement or use destructuring. A type annotation applies to a single name and requires an initializer. Use `var Array pending = null;` for a reference that will be assigned later. Numeric and Boolean contracts reject `null`.
+Use `switch (x) { case 1, 2: return true; default: return false; }` for constant labels. Matching uses `===`. Arms exit automatically. An optional default goes last. A break exits the nearest loop or switch. Continue always targets a loop.
+
+Use `do { work(); } while (ready);`, `for (;;)`, `for (var i = 0, j = 9; i < j; i++, j--)` or `for (const item in values)`. Each iteration gets its own constant.
+
+Declarations can share a keyword, as in `var a = 1, b = a + 1;`. A type annotation applies to a single name and requires an initializer. Use `var Array pending = null;` for a reference that will be assigned later. Numeric and Boolean contracts reject `null`.
 
 Read typed module variables directly, including inside functions. `var Number rate = value;` checks the initial value and subsequent writes. `var rate = value as Number;` checks only the initial value. A failed write leaves the previous value intact. `const` prevents rebinding and still allows `cases.push(item)`. An `Array` contract leaves element types dynamic.
 
-In `try { work(); } finally { cleanup(); }`, an exception from `work()` is consumed and cleanup runs. To propagate it, add `catch (error) { throw error; }` before `finally`.
+In `try { work(); } finally { cleanup(); }`, an exception from `work()` is consumed and cleanup runs. To propagate it, add `catch { throw; }` before `finally`.
 
 External `declare` declarations are optional compile-time declarations for host-defined globals. They improve semantic coloring, go-to-definition, and static diagnostics, but host globals still work at runtime without them. They do not create module properties, do not assign `null`, and do not emit runtime initialization code. Put them in one or more `@global()` files when a .NET host defines values or services on `global` and the project wants that compile-time contract:
 
@@ -235,12 +239,14 @@ Operators, high to low:
 6. `* / %`
 7. `+ -`
 8. `<< >> >>>`
-9. `== !=`
+9. `== != === !==`
 10. `&`, `^`, `|`
 11. `&&`, `||`
-12. `= += -= *= /= %=`, `=>`
+12. `??`
+13. `condition ? yes : no`
+14. `= += -= *= /= %= &= |= ^= <<= >>= >>>= ??=`, `=>`
 
-Assignments are right-associative.
+Assignments and conditionals are right-associative. Function parameters and call arguments accept one trailing comma. Use `??` and `??=` for null-only defaults. Strict equality compares numbers exactly across representations, strings by ordinal text and objects by identity. It keeps `false`, `0` and `"0"` distinct.
 
 Use `value is Number` for a Boolean test. In `if` and `while`, `value is Number n` binds the matched number once. Use `if (value is not Number n || n <= 0) return 0;` to guard a subsequent use of `n`. A null value matches only `Null`. A failed type match makes `is` false and `is not` true.
 

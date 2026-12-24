@@ -150,7 +150,11 @@ namespace AuroraScript.Compiler.Backend.Binding
                 var body = _function.Declaration.Body;
                 _scopeStack.Push(AddLocalScope(-1, body));
                 foreach (var statement in _modulePlan.Declaration.Statements)
+                {
                     if (statement is VariableDeclaration variable) DeclarePattern(variable);
+                    else if (statement is SwitchStatement or ForStatement or ForInStatement or WhileStatement)
+                        CollectDeclarations(statement);
+                }
                 _scopeStack.Pop();
                 PublishLocals();
             }
@@ -203,14 +207,11 @@ namespace AuroraScript.Compiler.Backend.Binding
                 }
 
                 PublishLocals();
-                if (_nestedFunctions != null)
-                {
-                    _function.NestedFunctions = _nestedFunctions.ToArray();
-                }
             }
 
             private void PublishLocals()
             {
+                if (_nestedFunctions != null) _function.NestedFunctions = _nestedFunctions.ToArray();
                 _function.LocalScopes = _localScopes.ToArray();
                 var owners = new Dictionary<AstNode, int>(_localScopes.Count, ReferenceEqualityComparer.Instance);
                 foreach (var scope in _localScopes)
@@ -460,7 +461,21 @@ namespace AuroraScript.Compiler.Backend.Binding
                         DeclarePattern(binding);
                         return;
                     case BlockStatement block:
-                        CollectBlock(block, createScope: !IsRootBody(block));
+                        CollectBlock(block, createScope: block is not VariableDeclarationGroup && !IsRootBody(block));
+                        return;
+                    case ForInStatement { Initializer.IsConst: true } loop:
+                        CollectDeclarations(loop.Iterator.Right);
+                        if (loop.Iterator.Left is NameExpression) _function.NameReferenceCount++;
+                        EnterLocalScope(loop.Body);
+                        try
+                        {
+                            DeclarePattern(loop.Initializer);
+                            CollectBlock((BlockStatement)loop.Body, createScope: false);
+                        }
+                        finally
+                        {
+                            ExitLocalScope();
+                        }
                         return;
                     case VariableDeclaration variable:
                         if (variable.IsDeclare)
@@ -481,8 +496,21 @@ namespace AuroraScript.Compiler.Backend.Binding
                         CollectCatchBlock(tryStatement);
                         CollectDeclarations(tryStatement.FinallyBody);
                         return;
-                    case ObjectDestructuringPattern:
-                    case ArrayDestructuringPattern:
+                    case NameExpression:
+                        _function.NameReferenceCount++;
+                        return;
+                    // Static member names are keys, not lexical references.
+                    case GetPropertyExpression { Property: NameExpression } get:
+                        CollectDeclarations(get.Object);
+                        return;
+                    case SetPropertyExpression { Property: NameExpression } set:
+                        CollectDeclarations(set.Object);
+                        CollectDeclarations(set.Value);
+                        return;
+                    case DestructuringPattern pattern:
+                        if (pattern.Parent is AssignmentExpression)
+                            for (var i = 0; i < pattern.Count; i++)
+                                if (pattern.TargetAt(i) != null) _function.NameReferenceCount++;
                         return;
                 }
 

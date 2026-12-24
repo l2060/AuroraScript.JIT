@@ -549,7 +549,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
             return null;
         }
 
-        private static bool TryLoadedEnum(ScriptModule module, string name, string member, bool requireExport, out ScriptDatum value)
+        internal static bool TryLoadedEnum(ScriptModule module, string name, string member, bool requireExport, out ScriptDatum value)
         {
             value = default;
             return module != null && module.TryGetConstant(name, PropertyFlags.ModuleEnum, requireExport, out var enumeration) &&

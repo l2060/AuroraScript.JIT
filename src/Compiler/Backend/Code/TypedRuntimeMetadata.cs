@@ -112,6 +112,8 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo TypeOfString = Method(typeof(ScriptDatum), nameof(ScriptDatum.TypeOfString), typeof(ScriptDatum));
         public static readonly MethodInfo ToStringForConcat = Method(typeof(ValueOps), nameof(ValueOps.ToStringForConcat), typeof(ScriptDatum));
         public static readonly MethodInfo EqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.EqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
+        public static readonly MethodInfo TryGetInt32 = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.TryGetInt32), typeof(ScriptDatum), typeof(int).MakeByRefType());
+        public static readonly MethodInfo StrictEqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.StrictEqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo NotEqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.NotEqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo LessBoolean = Method(typeof(ValueOps), nameof(ValueOps.LessBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo LessEqualBoolean = Method(typeof(ValueOps), nameof(ValueOps.LessEqualBoolean), typeof(ScriptDatum), typeof(ScriptDatum));
@@ -151,7 +153,9 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CopyProperties = Method(typeof(ObjectOps), nameof(ObjectOps.CopyProperties), typeof(ScriptObject), typeof(ScriptDatum), typeof(ScriptContext));
         public static readonly MethodInfo Includes = Method(typeof(ObjectOps), nameof(ObjectOps.Includes), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptContext));
         public static readonly MethodInfo GetDestructureElement = Method(typeof(ObjectOps), nameof(ObjectOps.GetDestructureElement), typeof(ScriptDatum), typeof(int), typeof(int));
+        public static readonly MethodInfo ValidateDestructureArray = Method(typeof(ObjectOps), nameof(ObjectOps.ValidateDestructureArray), typeof(ScriptDatum));
         public static readonly MethodInfo SliceDestructureArray = Method(typeof(ObjectOps), nameof(ObjectOps.SliceDestructureArray), typeof(ScriptDatum), typeof(int), typeof(int));
+        public static readonly MethodInfo DestructureObjectRest = Method(typeof(ObjectOps), nameof(ObjectOps.DestructureObjectRest), typeof(ScriptDatum), typeof(ScriptContext), typeof(string));
 
         public static readonly MethodInfo[] Invoke = CallMethods(property: false);
         public static readonly MethodInfo[] InvokeProperty = CallMethods(property: true);
@@ -192,6 +196,9 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo BreakFromFinally = Method(typeof(ExceptionOps), nameof(ExceptionOps.BreakFromFinally));
         public static readonly MethodInfo ContinueFromFinally = Method(typeof(ExceptionOps), nameof(ExceptionOps.ContinueFromFinally));
         public static readonly MethodInfo ClearExceptionStack = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.ClearExceptionStack));
+        public static readonly MethodInfo PeekExceptionStack = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.PeekExceptionStack));
+        public static readonly MethodInfo DetachExceptionStack = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.DetachExceptionStack));
+        public static readonly MethodInfo RestoreExceptionStack = InstanceMethod(typeof(ScriptContext), nameof(ScriptContext.RestoreExceptionStack), typeof(AuroraStackTrace[]));
         public static readonly MethodInfo PrepareCatch = Method(typeof(ExceptionOps), nameof(ExceptionOps.PrepareCatch), typeof(Exception));
         public static readonly MethodInfo GetReturnValue = Method(typeof(ExceptionOps), nameof(ExceptionOps.GetReturnValue), typeof(ScriptReturnSignal));
         public static readonly MethodInfo IsContinue = Method(typeof(ExceptionOps), nameof(ExceptionOps.IsContinue), typeof(ScriptLoopTransferSignal));

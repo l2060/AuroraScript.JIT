@@ -118,6 +118,13 @@ namespace AuroraScript.Compiler
             AfterVisitNode(node);
         }
 
+        public void AcceptSwitchStatement(SwitchStatement node)
+        {
+            BeforeVisitNode(node);
+            VisitSwitchStatement(node);
+            AfterVisitNode(node);
+        }
+
         public void AcceptIfStatement(IfStatement node)
         {
             BeforeVisitNode(node);
@@ -220,6 +227,13 @@ namespace AuroraScript.Compiler
         {
             BeforeVisitNode(node);
             VisitCompoundExpression(node);
+            AfterVisitNode(node);
+        }
+
+        public void AcceptConditionalExpression(ConditionalExpression node)
+        {
+            BeforeVisitNode(node);
+            VisitConditionalExpression(node);
             AfterVisitNode(node);
         }
 
@@ -494,6 +508,16 @@ namespace AuroraScript.Compiler
         }
 
 
+        protected virtual void VisitSwitchStatement(SwitchStatement node)
+        {
+            node.Selector.Accept(this);
+            foreach (var arm in node.Arms)
+            {
+                foreach (var label in arm.Labels) label.Accept(this);
+                arm.Body.Accept(this);
+            }
+        }
+
         protected virtual void VisitIfStatement(IfStatement node)
         {
             node.Condition.Accept(this);
@@ -618,6 +642,13 @@ namespace AuroraScript.Compiler
         {
             node.Left.Accept(this);
             node.Right.Accept(this);
+        }
+
+        protected virtual void VisitConditionalExpression(ConditionalExpression node)
+        {
+            node.Condition.Accept(this);
+            node.WhenTrue.Accept(this);
+            node.WhenFalse.Accept(this);
         }
 
         protected virtual void VisitBinaryExpression(BinaryExpression node)

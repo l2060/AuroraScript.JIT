@@ -35,6 +35,7 @@ namespace AuroraScript.Compiler
 
 
         public static readonly Symbols KW_WHILE = new Symbols("while", SymbolTypes.KeyWord);
+        public static readonly Symbols KW_DO = new Symbols("do", SymbolTypes.KeyWord);
         //public static readonly Symbols KW_PRIVATE = new Symbols("private", SymbolTypes.KeyWord);
         //public static readonly Symbols KW_PROTECTED = new Symbols("protected", SymbolTypes.KeyWord);
         //public static readonly Symbols KW_PUBLIC = new Symbols("public", SymbolTypes.KeyWord);
@@ -270,6 +271,16 @@ namespace AuroraScript.Compiler
         /// token ?
         /// </summary>
         public static readonly Symbols OP_CONDITIONAL = new Symbols("?", SymbolTypes.Operator);
+        public static readonly Symbols OP_COALESCE = new Symbols("??", SymbolTypes.Operator);
+        public static readonly Symbols OP_STRICT_EQUAL = new Symbols("===", SymbolTypes.Operator);
+        public static readonly Symbols OP_STRICT_NOT_EQUAL = new Symbols("!==", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDCOALESCE = new Symbols("??=", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDAND = new Symbols("&=", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDOR = new Symbols("|=", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDXOR = new Symbols("^=", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDLEFTSHIFT = new Symbols("<<=", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDSIGNEDRIGHTSHIFT = new Symbols(">>=", SymbolTypes.Operator);
+        public static readonly Symbols OP_COMPOUNDUNSIGNEDRIGHTSHIFT = new Symbols(">>>=", SymbolTypes.Operator);
 
         /// <summary>
         /// token =
@@ -362,6 +373,26 @@ namespace AuroraScript.Compiler
             return symbol;
         }
 
+        // Both scanners enter here only after recognizing a punctuator start.
+        internal static int PunctuatorLength(ReadOnlySpan<char> span)
+        {
+            if (span.Length < 2) return 1;
+            var first = span[0];
+            var second = span[1];
+            if (span.Length >= 3)
+            {
+                var third = span[2];
+                if (first == '>' && second == '>' && third == '>')
+                    return span.Length >= 4 && span[3] == '=' ? 4 : 3;
+                if (first == '.' && second == '.' && third == '.') return 3;
+                if (third == '=' && (first == second && first is '<' or '>' or '?' or '=' ||
+                    first == '!' && second == '=')) return 3;
+            }
+            if (second == '=' && first is '+' or '-' or '*' or '/' or '%' or '=' or '!' or '>' or '<' or '|' or '&' or '^') return 2;
+            if (first == second && first is '+' or '-' or '<' or '>' or '|' or '&' or '?') return 2;
+            return first == '=' && second == '>' ? 2 : 1;
+        }
+
         internal static Symbols FromSpan(ReadOnlySpan<char> name)
         {
             switch (name.Length)
@@ -408,20 +439,29 @@ namespace AuroraScript.Compiler
                         case '*': return name[1] == '=' ? OP_COMPOUNDMULTIPLY : null;
                         case '/': return name[1] == '=' ? OP_COMPOUNDDIVIDE : null;
                         case '%': return name[1] == '=' ? OP_COMPOUNDMODULO : null;
-                        case '&': return name[1] == '&' ? OP_LOGICAL_AND : null;
-                        case '|': return name[1] == '|' ? OP_LOGICAL_OR : null;
+                        case '&': return name[1] == '&' ? OP_LOGICAL_AND : name[1] == '=' ? OP_COMPOUNDAND : null;
+                        case '|': return name[1] == '|' ? OP_LOGICAL_OR : name[1] == '=' ? OP_COMPOUNDOR : null;
+                        case '^': return name[1] == '=' ? OP_COMPOUNDXOR : null;
+                        case '?': return name[1] == '?' ? OP_COALESCE : null;
                         case 'i': return name[1] == 'f' ? KW_IF : name[1] == 'n' ? OP_IN : null;
+                        case 'd': return name[1] == 'o' ? KW_DO : null;
                     }
                     break;
                 case 3:
                     if (name[0] == '.' && name[1] == '.' && name[2] == '.') return OP_SPREAD;
                     if (name[0] == '>' && name[1] == '>' && name[2] == '>') return OP_UNSIGNEDRIGHTSHIFT;
+                    if (name.SequenceEqual("===")) return OP_STRICT_EQUAL;
+                    if (name.SequenceEqual("!==")) return OP_STRICT_NOT_EQUAL;
+                    if (name.SequenceEqual("??=")) return OP_COMPOUNDCOALESCE;
+                    if (name.SequenceEqual("<<=")) return OP_COMPOUNDLEFTSHIFT;
+                    if (name.SequenceEqual(">>=")) return OP_COMPOUNDSIGNEDRIGHTSHIFT;
                     if (name.SequenceEqual("var")) return KW_VAR;
                     if (name.SequenceEqual("for")) return KW_FOR;
                     if (name.SequenceEqual("new")) return KW_NEW;
                     if (name.SequenceEqual("try")) return KW_TRY;
                     break;
                 case 4:
+                    if (name.SequenceEqual(">>>=")) return OP_COMPOUNDUNSIGNEDRIGHTSHIFT;
                     if (name.SequenceEqual("else")) return KW_ELSE;
                     if (name.SequenceEqual("enum")) return KW_ENUM;
                     if (name.SequenceEqual("from")) return KW_FROM;

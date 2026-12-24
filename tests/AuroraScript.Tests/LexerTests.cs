@@ -12,6 +12,26 @@ namespace AuroraScript.Tests;
 
 public sealed class LexerTests
 {
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData(40)]
+    public void RepeatedIdentifiersKeepTheirIdsAcrossIndexCreation(int count)
+    {
+        var names = Enumerable.Range(0, count).Select(i => $"v{i}").ToArray();
+        using var lexer = CreateLexer(string.Join(" ", names.Concat(names)));
+        Assert.True(lexer.ContainsIdentifier("v0"));
+        Assert.False(lexer.ContainsIdentifier("V0"));
+        var tokens = ReadTokens(lexer);
+        for (var i = 0; i < count; i++)
+        {
+            Assert.Equal(i + 1, tokens[i].NameId);
+            Assert.Equal(tokens[i].NameId, tokens[i + count].NameId);
+            Assert.Equal(names[i], tokens[i + count].Value);
+        }
+    }
+
     [Fact]
     public void TokenizesKeywordsIdentifiersAndEveryOperator()
     {

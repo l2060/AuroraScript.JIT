@@ -251,12 +251,14 @@ namespace AuroraScript.Compiler.Backend.Code
             return result;
         }
 
-        private sealed class NameBinder
+        private sealed partial class NameBinder
         {
             private readonly ModulePlan _module;
             private readonly FunctionPlan _function;
             private int _scope;
             private readonly Dictionary<SymbolId, FunctionId> _directFunctions;
+            private Statement _breakTarget;
+            private int _breakFinallyDepth;
             private Statement _loop;
             private int _loopFinallyDepth;
             private int _finallyDepth;
@@ -273,10 +275,19 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 _module = module;
                 _function = function;
-                Names = new Dictionary<NameExpression, BoundName>(ReferenceEqualityComparer.Instance);
-                Declarations = new Dictionary<VariableDeclaration, LocalSlotId>(ReferenceEqualityComparer.Instance);
+                // The declaration walk already visits the references on both sides of
+                // destructuring. Reserve the binding table once, including repeated targets.
+                Names = new Dictionary<NameExpression, BoundName>(
+                    function.IsModuleInitializer ? 0 : function.NameReferenceCount, ReferenceEqualityComparer.Instance);
                 _directFunctions = directFunctions;
 
+                // Destructured declarations share one entry across consecutive slots.
+                var declarationCount = 0;
+                for (var i = 0; i < function.LocalSlots.Length; i++)
+                    if (function.LocalSlots[i].Declaration is VariableDeclaration variable &&
+                        (i == 0 || function.LocalSlots[i - 1].Declaration != variable))
+                        declarationCount++;
+                Declarations = new Dictionary<VariableDeclaration, LocalSlotId>(declarationCount, ReferenceEqualityComparer.Instance);
                 for (var i = 0; i < function.LocalSlots.Length; i++)
                 {
                     if (function.LocalSlots[i].Declaration is VariableDeclaration declaration)
@@ -352,11 +363,22 @@ namespace AuroraScript.Compiler.Backend.Code
                             BindExpression(expression.Expression);
                             break;
                         case ReturnStatement @return:
+                            if (_function.IsModuleInitializer)
+                                throw new AuroraCompilationException(AuroraCompilationStage.Binding, @return, "Return requires a function.");
                             (Returns ??= new()).Add(@return);
                             _function.HasReturnInFinally |= _finallyDepth != 0;
                             BindExpression(@return.Expression);
                             break;
-                        case BreakStatement or ContinueStatement:
+                        case BreakStatement:
+                            if (_breakTarget is SwitchStatement target)
+                                _function.Switches[target].HasBreak = true;
+                            if (_breakTarget != null && _finallyDepth > _breakFinallyDepth)
+                                (_function.LoopsWithFinallyTransfer ??= new()).Add(_breakTarget);
+                            break;
+                        case SwitchStatement selection:
+                            BindSwitch(selection);
+                            break;
+                        case ContinueStatement:
                             if (_loop != null && _finallyDepth > _loopFinallyDepth)
                                 (_function.LoopsWithFinallyTransfer ??= new()).Add(_loop);
                             break;
@@ -377,7 +399,13 @@ namespace AuroraScript.Compiler.Backend.Code
                             break;
                         case ForInStatement forIn:
                             BindNode(forIn.Initializer);
-                            BindExpression(forIn.Iterator);
+                            if (forIn.Initializer?.IsConst == true)
+                            {
+                                BindExpression(forIn.Iterator.Right);
+                                _scope = _function.LocalScopeByNode[forIn.Body];
+                                BindExpression(forIn.Iterator.Left);
+                            }
+                            else BindExpression(forIn.Iterator);
                             BindLoop(forIn, forIn.Body);
                             break;
                         case TryStatement @try:
@@ -404,11 +432,18 @@ namespace AuroraScript.Compiler.Backend.Code
 
             private void BindLoop(Statement loop, Statement body)
             {
-                var previous = (_loop, _loopFinallyDepth);
-                _loop = loop;
-                _loopFinallyDepth = _finallyDepth;
+                var previous = (_loop, _loopFinallyDepth, _breakTarget, _breakFinallyDepth);
+                _loop = _breakTarget = loop;
+                _loopFinallyDepth = _breakFinallyDepth = _finallyDepth;
                 BindNode(body);
-                (_loop, _loopFinallyDepth) = previous;
+                (_loop, _loopFinallyDepth, _breakTarget, _breakFinallyDepth) = previous;
+            }
+
+            private void BindName(NameExpression name)
+            {
+                var binding = Names[name] = ResolveName(name);
+                if (binding.IsLocal)
+                    Parameters?.RecordUse(_module, name, binding.Local.Value - _function.FirstParameterSlot, Names);
             }
 
             private void BindExpression(Expression expression)
@@ -432,16 +467,25 @@ namespace AuroraScript.Compiler.Backend.Code
                         BindExpression(tdoc.Value);
                         break;
                     case NameExpression name:
-                        var binding = Names[name] = ResolveName(name);
-                        if (binding.IsLocal)
-                            Parameters?.RecordUse(_module, name, binding.Local.Value - _function.FirstParameterSlot, Names);
+                        BindName(name);
+                        break;
+                    case ConditionalExpression conditional:
+                        BindExpression(conditional.Condition);
+                        BindExpression(conditional.WhenTrue);
+                        BindExpression(conditional.WhenFalse);
                         break;
                     case BinaryExpression binary:
                         BindExpression(binary.Left);
                         BindExpression(binary.Right);
                         break;
                     case AssignmentExpression assignment:
-                        BindExpression(assignment.Left);
+                        if (assignment.Left is DestructuringPattern pattern)
+                        {
+                            // Write-only names need bindings, but no expression facts.
+                            for (var i = 0; i < pattern.Count; i++)
+                                if (pattern.TargetAt(i) is { } targetName) BindName(targetName);
+                        }
+                        else BindExpression(assignment.Left);
                         BindExpression(assignment.Right);
                         break;
                     case CompoundExpression compound:
@@ -530,7 +574,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (root is NameExpression name && Names.TryGetValue(name, out var binding) &&
                     (!binding.IsLocal && !binding.Upvalue.IsValid && binding.ModuleSymbol.IsValid || binding.IsUnshadowedGlobal) &&
                     ModuleConstInliningAnalyzer.TryResolvePropertyConstantInfo(_module, property, out var constant))
-                    _function.CompileTimeProperties[property] = constant;
+                    _function.SetConstantProperty(property, constant);
             }
 
             private void ValidateMemberName(Expression owner, Expression property)
@@ -568,7 +612,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 var upvalue = local.IsValid ? UpvalueSlotId.Invalid : _function.ResolveUpvalue(name);
                 // Initializer variables have local storage and an observable module
                 // binding. A local slot alone does not prove that a read can use it.
-                var moduleSymbol = (local.IsValid && !_function.IsModuleInitializer) || upvalue.IsValid || !_module.TryGetSymbol(name, out var symbol)
+                var moduleSymbol = (local.IsValid && (!_function.IsModuleInitializer || _function.LocalSlots[local.Value].ScopeId != 0)) || upvalue.IsValid || !_module.TryGetSymbol(name, out var symbol)
                     ? SymbolId.Invalid
                     : symbol;
                 if (!local.IsValid && !upvalue.IsValid && !moduleSymbol.IsValid &&
@@ -976,6 +1020,8 @@ namespace AuroraScript.Compiler.Backend.Code
                         if (variable.Pattern != null)
                         {
                             AnalyzeExpression(variable.Initializer);
+                            if (_function.IsModuleInitializer && variable.Pattern is ObjectDestructuringPattern)
+                                InvalidateModuleValues();
                             return Fallthrough.Normal;
                         }
                         var initializerType = variable.Initializer == null
@@ -1008,6 +1054,8 @@ namespace AuroraScript.Compiler.Backend.Code
                                 ? FlowValueType.Null
                                 : AnalyzeExpression(@return.Expression));
                         return Fallthrough.Never;
+                    case SwitchStatement selection:
+                        return AnalyzeSwitch(selection);
                     case IfStatement @if:
                         AnalyzeExpression(@if.Condition);
                         var indexBoundsBeforeIf = IndexBoundCount;
@@ -1045,9 +1093,22 @@ namespace AuroraScript.Compiler.Backend.Code
                         InvalidateLoopWrites(@while);
                         var integerBeforeWhile = SnapshotIntegerRanges();
                         var beforeWhile = CopyShapes(_localShapes);
-                        AnalyzeExpression(@while.Condition);
-                        RefineCondition(@while.Condition);
-                        AnalyzeStatement(@while.Body);
+                        if (@while.IsDoWhile)
+                        {
+                            AnalyzeStatement(@while.Body);
+                            // A continue can reach the condition before any later write in the body.
+                            RestoreShapes(CopyShapes(beforeWhile));
+                            RestoreIntegerRanges(integerBeforeWhile);
+                            integerBeforeWhile = SnapshotIntegerRanges();
+                            RestoreIndexBounds(indexBoundsBeforeWhile);
+                            AnalyzeExpression(@while.Condition);
+                        }
+                        else
+                        {
+                            AnalyzeExpression(@while.Condition);
+                            RefineCondition(@while.Condition);
+                            AnalyzeStatement(@while.Body);
+                        }
                         RestoreShapes(beforeWhile);
                         RestoreIntegerRanges(integerBeforeWhile);
                         RestoreIndexBounds(indexBoundsBeforeWhile);
@@ -1141,7 +1202,11 @@ namespace AuroraScript.Compiler.Backend.Code
                         break;
                     case NameExpression name:
                         return AnalyzeName(name);
+                    case ConditionalExpression conditional:
+                        return AnalyzeConditional(conditional);
                     case BinaryExpression binary:
+                        if (binary.Operator == Operator.Coalesce)
+                            return AnalyzeCoalesce(binary, binary.Left, binary.Right);
                         if (binary.Operator == Operator.LogicalAnd || binary.Operator == Operator.LogicalOr)
                             return AnalyzeLogical(binary);
                         type = AnalyzeBinary(binary.Operator, binary.Left, binary.Right,
@@ -1149,6 +1214,15 @@ namespace AuroraScript.Compiler.Backend.Code
                         break;
                     case AssignmentExpression assignment:
                         type = AnalyzeExpression(assignment.Right);
+                        if (assignment.Left is DestructuringPattern pattern)
+                        {
+                            for (var i = 0; i < pattern.Count; i++)
+                                WriteTarget(pattern.TargetAt(i), FlowValueType.Dynamic, false, 0, 0);
+                            if (_function.IsModuleInitializer) InvalidateModuleValues();
+                            if (assignment.Parent is ExpressionStatement)
+                                return RecordValue(assignment, type, false, 0, 0);
+                            break;
+                        }
                         // Binding already resolved the destination. A simple store
                         // does not read its previous value or depend on its type.
                         var assignmentRange = TryGetIntegerRange(assignment.Right, out var assignmentMin, out var assignmentMax);
@@ -1170,6 +1244,8 @@ namespace AuroraScript.Compiler.Backend.Code
                         RecordShape(assignment, assignedShape);
                         return RecordValue(assignment, type, assignmentRange, assignmentMin, assignmentMax, assignedShape.NonNull);
                     case CompoundExpression compound:
+                        if (compound.Operator == Operator.CompoundCoalesce)
+                            return AnalyzeCoalesce(compound, compound.Left, compound.Right);
                         var left = AnalyzeExpression(compound.Left);
                         var right = AnalyzeExpression(compound.Right);
                         var inductionCompound = TryGetPositiveStep(compound, out _)
@@ -1293,7 +1369,7 @@ namespace AuroraScript.Compiler.Backend.Code
                         var propertyObjectType = AnalyzeExpression(property.Object);
                         CheckNativeMember(property.Object, property.Property);
                         BindLoadedConstant(property);
-                        type = _function.CompileTimeProperties.TryGetValue(
+                        type = _function.TryGetConstantProperty(
                                 property,
                                 out var propertyConstant)
                             ? FromInlineConstant(propertyConstant)
@@ -1378,6 +1454,10 @@ namespace AuroraScript.Compiler.Backend.Code
                         {
                             AnalyzeExpression(array.Elements[i]);
                         }
+                        // A discarded destructuring assignment only consumes the elements.
+                        // No caller can use native member metadata for the array itself.
+                        if (array.Parent is AssignmentExpression { Left: ArrayDestructuringPattern, Parent: ExpressionStatement })
+                            return RecordValue(array, FlowValueType.Object, false, 0, 0, nonNull: true);
                         type = FlowValueType.Object;
                         break;
                     case MapExpression map:
@@ -1432,6 +1512,65 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
 
                 return RecordExpression(expression, type, narrow, constantNative);
+            }
+
+            private FlowValueType AnalyzeConditional(ConditionalExpression conditional)
+            {
+                AnalyzeExpression(conditional.Condition);
+                var bounds = IndexBoundCount;
+                var before = SnapshotIntegerRanges();
+                var shapes = CopyShapes(_localShapes);
+                RefineCondition(conditional.Condition);
+                var whenTrue = AnalyzeExpression(conditional.WhenTrue);
+                var trueShapes = _localShapes;
+                var trueRanges = StartAlternatePath(before);
+                RestoreIndexBounds(bounds);
+                _localShapes = shapes;
+                RefineCondition(conditional.Condition, truth: false);
+                var whenFalse = AnalyzeExpression(conditional.WhenFalse);
+                RestoreIndexBounds(bounds);
+                JoinShapes(trueShapes);
+                MergeIntegerRanges(trueRanges);
+                RecordAlternativeShape(conditional, conditional.WhenTrue, whenTrue, conditional.WhenFalse, whenFalse);
+                return RecordValue(conditional, FlowValueTypeFacts.Merge(whenTrue, whenFalse), false, 0, 0,
+                    _expressions.IsNonNull(conditional.WhenTrue) && _expressions.IsNonNull(conditional.WhenFalse));
+            }
+
+            private void RecordAlternativeShape(Expression result, Expression first, FlowValueType firstType,
+                Expression second, FlowValueType secondType, TypeReference secondContract = null)
+            {
+                if (((firstType | secondType) & FlowValueTypeFacts.References) == 0) return;
+                var shape = ExpressionShape(UnwrapGroups(first), firstType, null);
+                var other = ExpressionShape(UnwrapGroups(second), secondType, secondContract);
+                if (firstType == FlowValueType.Null) shape = other;
+                else if (secondType != FlowValueType.Null) IntersectShape(ref shape, other);
+                RecordShape(result, shape);
+            }
+
+            private FlowValueType AnalyzeCoalesce(Expression operation, Expression left, Expression right)
+            {
+                var existing = AnalyzeExpression(left);
+                var bounds = IndexBoundCount;
+                var before = SnapshotIntegerRanges();
+                var shapes = CopyShapes(_localShapes);
+                var fallback = AnalyzeExpression(right);
+                TypeReference contract = null;
+                if (operation is CompoundExpression)
+                {
+                    if (left is NameExpression name && _names.TryGetValue(name, out var binding))
+                        contract = TypeReferenceFacts.GetBindingContract(_module, _function, binding);
+                    if (contract != null)
+                        fallback = TypeReferenceFacts.GetFlowType(_module.Declaration, contract, _hostExports);
+                    WriteTarget(left, fallback, false, 0, 0, ExpressionShape(right, fallback, contract));
+                }
+                RestoreIndexBounds(bounds);
+                JoinShapes(shapes);
+                MergeIntegerRanges(before);
+                // Reference contracts can carry null even without an explicit Null flag.
+                var type = (existing & (FlowValueType.Null | FlowValueTypeFacts.References)) == 0
+                    ? existing : FlowValueTypeFacts.Merge(existing & ~FlowValueType.Null, fallback);
+                RecordAlternativeShape(operation, left, existing, right, fallback, contract);
+                return RecordValue(operation, type, false, 0, 0, _expressions.IsNonNull(right));
             }
 
             private FlowValueType AnalyzeLogical(BinaryExpression root)
@@ -2136,6 +2275,15 @@ namespace AuroraScript.Compiler.Backend.Code
                 _localShapes = before;
             }
 
+            private static void IntersectShape(ref LocalShape shape, in LocalShape other)
+            {
+                if (shape.Structural != other.Structural) shape.Structural = null;
+                if (shape.Native != other.Native) shape.Native = null;
+                if (shape.Clr != other.Clr) shape.Clr = null;
+                if (shape.TypeHint != other.TypeHint) shape.TypeHint = FlowValueType.None;
+                shape.NonNull &= other.NonNull;
+            }
+
             private void JoinShapes(LocalShape[] other)
             {
                 if (other == null)
@@ -2147,14 +2295,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (_localShapes != null)
                 {
                     for (var i = 0; i < _localShapes.Length; i++)
-                    {
-                        ref var shape = ref _localShapes[i];
-                        if (shape.Structural != other[i].Structural) shape.Structural = null;
-                        if (shape.Native != other[i].Native) shape.Native = null;
-                        if (shape.Clr != other[i].Clr) shape.Clr = null;
-                        if (shape.TypeHint != other[i].TypeHint) shape.TypeHint = FlowValueType.None;
-                        shape.NonNull &= other[i].NonNull;
-                    }
+                        IntersectShape(ref _localShapes[i], other[i]);
                 }
                 ReleaseShapes(other);
             }
@@ -2430,7 +2571,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (!LoadedImportFacts.TryGetStatic(import, name, out var value) ||
                     value.Kind is not (ValueKind.Null or ValueKind.Boolean or ValueKind.Number or ValueKind.Int32 or
                         ValueKind.Int64 or ValueKind.UInt64 or ValueKind.String)) return;
-                _function.CompileTimeProperties[property] = new InlineConstant(value);
+                _function.SetConstantProperty(property, new InlineConstant(value));
                 LoadedImportFacts.Record(import, name, value);
             }
 
@@ -2774,6 +2915,11 @@ namespace AuroraScript.Compiler.Backend.Code
                         return;
                     }
 
+                    if (node is AssignmentExpression { Left: DestructuringPattern })
+                    {
+                        IsValid = false;
+                        return;
+                    }
                     if (_owner.IsLocalName(WriteTargetOf(node), _slot))
                     {
                         if (!TryGetPositiveStep(node, out var delta) || delta > int.MaxValue - MaximumDelta)

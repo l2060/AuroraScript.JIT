@@ -524,13 +524,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                 }
                 return true;
             }
-            var result = DeclareLocal(typeof(ScriptDatum));
-            EmitDatum(expression.Left);
-            EmitDatum(expression.Right);
-            _il.Emit(OpCodes.Call, GetDynamicBinary(expression.Operator.SimplerOperator));
-            _il.Emit(OpCodes.Stloc, result);
-            EmitStoreBoundName(binding, result);
-            _il.Emit(OpCodes.Ldloc, result);
+            kind = EmitDynamicNameCompound(expression, binding, resultUsed: true);
             return true;
         }
     }

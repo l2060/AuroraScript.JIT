@@ -1,5 +1,6 @@
 ﻿using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Compiler.Backend.Plans;
 using AuroraScript.Runtime;
@@ -17,8 +18,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                 StackValueKind.Void, nativeReturn: null, out _, emitBody);
         }
 
+        internal void EmitInitializerStatement(Statement statement) => EmitStatement(statement);
         internal void EmitInitializerDatum(Expression expression) => EmitDatum(expression);
         internal void EmitInitializerDiscarded(Expression expression) => EmitExpressionDiscarded(expression);
+        internal void EmitInitializerPattern(VariableDeclaration variable) => EmitVariable(variable);
+        internal void EmitInitializerPatternValue(VariableDeclaration variable, string name) =>
+            ConvertToDatum(EmitLocalValue(FindLocal(name, variable)));
 
         internal void EmitInitializerVariable(VariableDeclaration declaration)
         {

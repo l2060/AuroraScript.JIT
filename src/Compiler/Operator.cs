@@ -30,7 +30,7 @@ namespace AuroraScript.Compiler
         /// <summary>
         /// operator new
         /// </summary>
-        public static readonly Operator Lambda = new Operator(Symbols.PT_LAMBDA, 2, OperatorPlacement.Binary, true);
+        public static readonly Operator Lambda = new Operator(Symbols.PT_LAMBDA, 1, OperatorPlacement.Binary, true);
 
         // Parenthesis.
         /// <summary>
@@ -211,6 +211,8 @@ namespace AuroraScript.Compiler
         /// operator exp != exp
         /// </summary>
         public static readonly Operator NotEqual = new Operator(Symbols.OP_NOT_EQUAL, 9, OperatorPlacement.Binary, false);
+        public static readonly Operator StrictEqual = new Operator(Symbols.OP_STRICT_EQUAL, 9, OperatorPlacement.Binary, false);
+        public static readonly Operator StrictNotEqual = new Operator(Symbols.OP_STRICT_NOT_EQUAL, 9, OperatorPlacement.Binary, false);
 
         // Bitwise operators.
         /// <summary>
@@ -239,41 +241,52 @@ namespace AuroraScript.Compiler
         /// </summary>
         public static readonly Operator LogicalOr = new Operator(Symbols.OP_LOGICAL_OR, 4, OperatorPlacement.Binary, false);
 
-        // Conditional operator.
-        //public static readonly Operator Conditional = new Operator(PunctuatorToken.Conditional, 3, OperatorPlacement.Ternary, OperatorType.Conditional, PunctuatorToken.Colon, 2);
+        public static readonly Operator Coalesce = new Operator(Symbols.OP_COALESCE, 3, OperatorPlacement.Binary, false);
+        public static readonly Operator Conditional = new Operator(Symbols.OP_CONDITIONAL, 2, OperatorPlacement.Binary, false, Symbols.PT_COLON);
 
         // Assignment operators.
         /// <summary>
         /// operator var = exp
         /// </summary>
-        public static readonly Operator Assignment = new Operator(Symbols.OP_ASSIGNMENT, 2, OperatorPlacement.Binary, false);
+        public static readonly Operator Assignment = new Operator(Symbols.OP_ASSIGNMENT, 1, OperatorPlacement.Binary, false);
 
         /// <summary>
         /// operator exp += exp
         /// </summary>
-        public static readonly Operator CompoundAdd = new Operator(Symbols.OP_COMPOUNDADD, 2, OperatorPlacement.Binary, false, null, Add);
+        public static readonly Operator CompoundAdd = Compound(Symbols.OP_COMPOUNDADD, Add);
 
         /// <summary>
         /// operator exp /= exp
         /// </summary>
-        public static readonly Operator CompoundDivide = new Operator(Symbols.OP_COMPOUNDDIVIDE, 2, OperatorPlacement.Binary, false, null, Divide);
+        public static readonly Operator CompoundDivide = Compound(Symbols.OP_COMPOUNDDIVIDE, Divide);
 
         /// <summary>
         /// operator exp %= exp
         /// </summary>
-        public static readonly Operator CompoundModulo = new Operator(Symbols.OP_COMPOUNDMODULO, 2, OperatorPlacement.Binary, false, null, Modulo);
+        public static readonly Operator CompoundModulo = Compound(Symbols.OP_COMPOUNDMODULO, Modulo);
 
         /// <summary>
         /// operator exp *= exp
         /// </summary>
-        public static readonly Operator CompoundMultiply = new Operator(Symbols.OP_COMPOUNDMULTIPLY, 2, OperatorPlacement.Binary, false, null, Multiply);
+        public static readonly Operator CompoundMultiply = Compound(Symbols.OP_COMPOUNDMULTIPLY, Multiply);
 
         /// <summary>
         /// operator exp -= exp
         /// </summary>
-        public static readonly Operator CompoundSubtract = new Operator(Symbols.OP_COMPOUNDSUBTRACT, 2, OperatorPlacement.Binary, false, null, Subtract);
+        public static readonly Operator CompoundSubtract = Compound(Symbols.OP_COMPOUNDSUBTRACT, Subtract);
+        public static readonly Operator CompoundAnd = Compound(Symbols.OP_COMPOUNDAND, BitwiseAnd);
+        public static readonly Operator CompoundOr = Compound(Symbols.OP_COMPOUNDOR, BitwiseOr);
+        public static readonly Operator CompoundXor = Compound(Symbols.OP_COMPOUNDXOR, BitwiseXor);
+        public static readonly Operator CompoundLeftShift = Compound(Symbols.OP_COMPOUNDLEFTSHIFT, LeftShift);
+        public static readonly Operator CompoundSignedRightShift = Compound(Symbols.OP_COMPOUNDSIGNEDRIGHTSHIFT, SignedRightShift);
+        public static readonly Operator CompoundUnsignedRightShift = Compound(Symbols.OP_COMPOUNDUNSIGNEDRIGHTSHIFT, UnSignedRightShift);
+        public static readonly Operator CompoundCoalesce = Compound(Symbols.OP_COMPOUNDCOALESCE, Coalesce);
 
-        public static readonly Operator SetMember = new Operator(Symbols.PT_COLON, 2, OperatorPlacement.Binary, false);
+        private static Operator Compound(Symbols symbol, Operator operation) =>
+            new Operator(symbol, Assignment.Precedence, OperatorPlacement.Binary, false, null, operation);
+
+        // A colon terminates the current expression in a conditional, object or case label.
+        public static readonly Operator SetMember = new Operator(Symbols.PT_COLON, 0, OperatorPlacement.Binary, false);
 
         /// <summary>
         ///

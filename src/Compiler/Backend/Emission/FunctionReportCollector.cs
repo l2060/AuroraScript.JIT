@@ -67,6 +67,10 @@ namespace AuroraScript.Compiler.Backend.Emission
                 case ReturnStatement @return:
                     VisitExpression(@return.Expression);
                     return;
+                case SwitchStatement selection:
+                    VisitExpression(selection.Selector);
+                    foreach (var arm in selection.Arms) VisitStatement(arm.Body);
+                    return;
                 case IfStatement @if:
                     VisitExpression(@if.Condition);
                     VisitStatement(@if.Body);
@@ -128,6 +132,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return;
                 case NameExpression name:
                     RecordName(name);
+                    return;
+                case ConditionalExpression conditional:
+                    VisitExpression(conditional.Condition);
+                    VisitExpression(conditional.WhenTrue);
+                    VisitExpression(conditional.WhenFalse);
                     return;
                 case BinaryExpression binary:
                     VisitExpression(binary.Left);

@@ -14,7 +14,9 @@ namespace AuroraScript.Compiler.Backend.Binding
         {
             ArgumentNullException.ThrowIfNull(modulePlan);
 
-            if (!HasNestedFunctions(modulePlan)) return;
+            var initializer = modulePlan.InitializerFunction;
+            var hasInitializerClosures = initializer.NestedFunctions.Length != 0;
+            if (!hasInitializerClosures && !HasNestedFunctions(modulePlan)) return;
 
             var parentByIndex = new int[modulePlan.Functions.Count];
             Array.Fill(parentByIndex, -1);
@@ -35,9 +37,11 @@ namespace AuroraScript.Compiler.Backend.Binding
                 indexById[modulePlan.Functions[i].Id.Value] = i;
             }
 
-            for (var i = 0; i < modulePlan.Functions.Count; i++)
+            // The initializer can own block locals but has no script-callable function ID.
+            var ownerCount = modulePlan.Functions.Count + (hasInitializerClosures ? 1 : 0);
+            for (var i = 0; i < ownerCount; i++)
             {
-                var parent = modulePlan.Functions[i];
+                var parent = i == modulePlan.Functions.Count ? initializer : modulePlan.Functions[i];
                 for (var childIndex = 0; childIndex < parent.NestedFunctions.Length; childIndex++)
                 {
                     var child = parent.NestedFunctions[childIndex];
@@ -54,7 +58,7 @@ namespace AuroraScript.Compiler.Backend.Binding
             }
 
             var freeNames = CollectFreeNames(modulePlan);
-            var builders = CreateLayoutBuilders(modulePlan);
+            var builders = CreateLayoutBuilders(ownerCount);
             var resolver = new CaptureResolver(modulePlan, parentByIndex, builders);
 
             for (var i = 0; i < modulePlan.Functions.Count; i++)
@@ -71,6 +75,8 @@ namespace AuroraScript.Compiler.Backend.Binding
                 function.UpvalueSlots = builders.Upvalues[i]?.ToArray() ?? Array.Empty<UpvalueSlot>();
                 function.CapturedLocalSlots = builders.CapturedLocals[i]?.ToArray() ?? Array.Empty<UpvalueSlot>();
             }
+            if (hasInitializerClosures)
+                initializer.CapturedLocalSlots = builders.CapturedLocals[^1]?.ToArray() ?? Array.Empty<UpvalueSlot>();
         }
 
         public static void PlanEntries(ModulePlan module)
@@ -161,9 +167,8 @@ namespace AuroraScript.Compiler.Backend.Binding
             return result;
         }
 
-        private static LayoutBuilders CreateLayoutBuilders(ModulePlan modulePlan)
+        private static LayoutBuilders CreateLayoutBuilders(int count)
         {
-            var count = modulePlan.Functions.Count;
             return new LayoutBuilders(
                 new List<UpvalueSlot>[count],
                 new Dictionary<string, UpvalueSlotId>[count],
@@ -201,11 +206,17 @@ namespace AuroraScript.Compiler.Backend.Binding
                     return UpvalueSlotId.Invalid;
                 }
 
-                var parent = _modulePlan.Functions[parentIndex];
+                var parent = parentIndex == _modulePlan.Functions.Count
+                    ? _modulePlan.InitializerFunction : _modulePlan.Functions[parentIndex];
                 var child = _modulePlan.Functions[functionIndex];
                 // Named functions are created at block entry. Lambdas capture at their expression.
                 var site = child.Declaration.Flags == FunctionFlags.Lambda ? child.Declaration : child.Declaration.Parent;
                 var parentLocal = parent.ResolveLocal(name, Math.Max(0, child.ParentLocalScopeId), site);
+                // A module member is read from the module on every access. Its
+                // temporary initializer slot cannot become a captured cell.
+                if (parent.IsModuleInitializer && (!parentLocal.IsValid ||
+                    parent.LocalSlots[parentLocal.Value].Declaration.Parent is ModuleDeclaration))
+                    return UpvalueSlotId.Invalid;
                 if (parentLocal.IsValid)
                 {
                     var upvalue = AddUpvalue(functionIndex,
@@ -315,6 +326,11 @@ namespace AuroraScript.Compiler.Backend.Binding
                         return;
                     case BlockStatement block:
                         VisitBlock(block);
+                        return;
+                    case ForInStatement { Initializer.IsConst: true } loop:
+                        // The target declares a binding, not a read from the enclosing function.
+                        Visit(loop.Iterator.Right);
+                        Visit(loop.Body);
                         return;
                     case VariableDeclaration variable:
                         Visit(variable.Initializer);
