@@ -9,6 +9,19 @@ Choose the catalog by the caller. A known path can be queried directly.
 | .NET application embedding the engine | `aurora_get_host_api` with a case-sensitive `path`. Omit it for type names | [Host catalog](../schema/host-api.json) and [integration guide](host-integration.md) |
 | Script calling a project NativeType | `aurora_get_native_type` with `name` and one of `rootDirectory`, `sourcePath` or `source` | The project's `@global()` declarations and [host exports](script-doc.md) |
 
+## Language syntax lookup
+
+Use `aurora_list_features` for syntax. Use `aurora_get_guidance` with a topic below for a runnable example, arguments and expected result. Operators and statements are defined in the [language reference](language-reference.md), so they do not have runtime or host API paths.
+
+| Task | Feature IDs | Guidance topic and example |
+|---|---|---|
+| Select a branch, default a null value or compare without coercion | `expression.conditional`, `expression.strict-equality` | [null-operators](../examples/valid/null-operators.as) |
+| Match constant labels | `control.switch` | [switch](../examples/valid/switch.as) |
+| Loop at least once, omit a condition, iterate constants or update multiple counters | `control.do-while`, `control.for`, `control.for-in`, `declaration.var` | [loops](../examples/valid/loops.as) |
+| Skip elements, swap values, rename a field and collect the rest | `declaration.destructuring`, `declaration.const` | [destructuring](../examples/valid/destructuring.as) |
+| Update a bit field | `expression.bitwise-assignment` | [bitwise-assignment](../examples/valid/bitwise-assignment.as) |
+| Rethrow after handling an error or use a trailing parameter comma | `error.try-catch-finally`, `function.declaration` | [rethrow](../examples/valid/rethrow.as) |
+
 ## Choosing a type check
 
 | Intent | Script | Result |

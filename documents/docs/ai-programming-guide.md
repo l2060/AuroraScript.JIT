@@ -12,6 +12,10 @@ Use a short request when the outcome is clear. With the MCP prompt `aurora_desig
 
 Choose the implementation from the request and project evidence. Use the existing caller and tests to fill routine gaps. Check the delivered artifact against the criteria. When a check fails, diagnose the cause, correct it and rerun affected cases. If a dependency blocks verification, complete independent work and identify the missing evidence. Report observed results and material assumptions in the caller's language.
 
+## Syntax examples
+
+Choose a [syntax topic](api-reference.md#language-syntax-lookup) and pass it as `pattern` to `aurora_design_script` or as `topic` to `aurora_get_guidance`. For example, `null-operators` tests a single index increment and preserves zero. Run trusted examples with `aurora_run_script` using the returned `source`, `moduleName`, `methodName` and `arguments`. Compare `result` with `expected`.
+
 ## Example requests
 
 These are `prompts/get` arguments for `aurora_design_script`.

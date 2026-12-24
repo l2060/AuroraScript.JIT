@@ -22,4 +22,8 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\examples\tests\syntax.as" Link="syntax-examples\syntax.as" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\documents\examples\valid\*.as" Link="syntax-examples\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

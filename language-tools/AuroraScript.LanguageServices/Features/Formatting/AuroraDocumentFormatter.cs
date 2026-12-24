@@ -5,6 +5,7 @@ using AuroraScript.Compiler.GlobalDeclarations;
 using AuroraScript.Compiler.Syntax;
 using AuroraScript.Source;
 using AuroraScript.LanguageServices.Parsing;
+using AuroraScript.LanguageServices.Internal;
 using AuroraScript.LanguageServices.Text;
 using System;
 using System.Collections.Generic;
@@ -61,6 +62,8 @@ internal static class AuroraDocumentFormatter
         var documentRoot = AuroraParseService.IsTypedDocumentPath(sourceName);
         var starts = !documentRoot && sourceText.Contains("tdoc", StringComparison.Ordinal)
             ? DocumentValueStarts.Scan(sourceName, sourceText, globals) : null;
+        var depth = 0;
+        Stack<int>? conditionals = null;
         while (scanner.TryRead(out var element))
         {
             if (element.IsToken)
@@ -82,14 +85,31 @@ internal static class AuroraDocumentFormatter
                     MarkProtectedLines(protectedLines, token.StartLine + 1, token.EndLine);
                 }
 
+                var id = token.SymbolId;
+                if (id == Symbols.OP_CONDITIONAL.Id) (conditionals ??= new()).Push(depth);
+                var conditionalColon = id == Symbols.PT_COLON.Id && conditionals != null &&
+                    conditionals.TryPeek(out var level) && level == depth;
+                if (conditionalColon) conditionals!.Pop();
+                if (conditionals != null)
+                {
+                    if (IsOpeningSymbol(id)) depth++;
+                    if (IsClosingSymbol(id)) depth--;
+                }
+
                 tokens.Add(new FormatToken(
                     token.StartLine - 1,
                     token.Offset,
                     token.Length,
-                    token.Kind,
                     token.SymbolId,
+                    token.Kind,
                     documentRoot && token.SymbolId == Symbols.OP_SUBTRACT.Id ||
-                    starts?.Contains(token.Offset) == true));
+                    starts?.Contains(token.Offset) == true,
+                    conditionalColon,
+                    token.Kind == SyntaxTokenKind.Identifier && token.Length == 6 &&
+                        sourceText.AsSpan(token.Offset, token.Length).SequenceEqual("switch") &&
+                        AnnotationDocumentation.HasSwitchBody(sourceText.AsSpan(token.Offset + token.Length).TrimStart()) &&
+                        (tokens.Count == 0 || tokens[^1].SymbolId != Symbols.PT_DOT.Id &&
+                            tokens[^1].SymbolId != Symbols.KW_FUNC.Id)));
             }
             else if (element.Trivia.Kind == SyntaxTriviaKind.BlockComment &&
                 element.Trivia.EndLine > element.Trivia.StartLine)
@@ -455,6 +475,11 @@ internal static class AuroraDocumentFormatter
         out bool requiredSpace)
     {
         requiredSpace = false;
+        if (current.IsConditionalColon || previous.IsSwitch && current.SymbolId == Symbols.PT_LEFTPARENTHESIS.Id)
+        {
+            requiredSpace = true;
+            return true;
+        }
         if (current.IsDocumentValueStart && IsWordLike(previous))
         {
             requiredSpace = true;
@@ -597,36 +622,32 @@ internal static class AuroraDocumentFormatter
             token.SymbolId == Symbols.PT_RIGHTBRACE.Id;
     }
 
-    private static bool IsSpacedOperator(int symbolId)
+    private static readonly bool[] SpacedOperators = BuildSpacedOperators();
+
+    private static bool[] BuildSpacedOperators()
     {
-        return symbolId == Symbols.OP_ASSIGNMENT.Id ||
-            symbolId == Symbols.OP_COMPOUNDADD.Id ||
-            symbolId == Symbols.OP_COMPOUNDSUBTRACT.Id ||
-            symbolId == Symbols.OP_COMPOUNDMULTIPLY.Id ||
-            symbolId == Symbols.OP_COMPOUNDDIVIDE.Id ||
-            symbolId == Symbols.OP_COMPOUNDMODULO.Id ||
-            symbolId == Symbols.OP_EQUAL.Id ||
-            symbolId == Symbols.OP_NOT_EQUAL.Id ||
-            symbolId == Symbols.OP_LESSTHAN.Id ||
-            symbolId == Symbols.OP_GREATERTHAN.Id ||
-            symbolId == Symbols.OP_LESS_EQUAL.Id ||
-            symbolId == Symbols.OP_GREATER_EQUAL.Id ||
-            symbolId == Symbols.OP_PLUS.Id ||
-            symbolId == Symbols.OP_SUBTRACT.Id ||
-            symbolId == Symbols.OP_MULTIPLY.Id ||
-            symbolId == Symbols.OP_DIVIDE.Id ||
-            symbolId == Symbols.OP_MODULO.Id ||
-            symbolId == Symbols.OP_LOGICAL_AND.Id ||
-            symbolId == Symbols.OP_LOGICAL_OR.Id ||
-            symbolId == Symbols.OP_BIT_AND.Id ||
-            symbolId == Symbols.OP_BIT_OR.Id ||
-            symbolId == Symbols.OP_BIT_XOR.Id ||
-            symbolId == Symbols.OP_LEFTSHIFT.Id ||
-            symbolId == Symbols.OP_SIGNEDRIGHTSHIFT.Id ||
-            symbolId == Symbols.OP_UNSIGNEDRIGHTSHIFT.Id ||
-            symbolId == Symbols.OP_IN.Id ||
-            symbolId == Symbols.PT_LAMBDA.Id;
+        var spaced = new bool[Symbols.Count];
+        foreach (var symbol in new[]
+        {
+            Symbols.OP_CONDITIONAL, Symbols.OP_COALESCE, Symbols.OP_COMPOUNDCOALESCE,
+            Symbols.OP_STRICT_EQUAL, Symbols.OP_STRICT_NOT_EQUAL, Symbols.OP_COMPOUNDAND,
+            Symbols.OP_COMPOUNDOR, Symbols.OP_COMPOUNDXOR, Symbols.OP_COMPOUNDLEFTSHIFT,
+            Symbols.OP_COMPOUNDSIGNEDRIGHTSHIFT, Symbols.OP_COMPOUNDUNSIGNEDRIGHTSHIFT, Symbols.OP_ASSIGNMENT,
+            Symbols.OP_COMPOUNDADD, Symbols.OP_COMPOUNDSUBTRACT, Symbols.OP_COMPOUNDMULTIPLY,
+            Symbols.OP_COMPOUNDDIVIDE, Symbols.OP_COMPOUNDMODULO, Symbols.OP_EQUAL,
+            Symbols.OP_NOT_EQUAL, Symbols.OP_LESSTHAN, Symbols.OP_GREATERTHAN,
+            Symbols.OP_LESS_EQUAL, Symbols.OP_GREATER_EQUAL, Symbols.OP_PLUS,
+            Symbols.OP_SUBTRACT, Symbols.OP_MULTIPLY, Symbols.OP_DIVIDE,
+            Symbols.OP_MODULO, Symbols.OP_LOGICAL_AND, Symbols.OP_LOGICAL_OR,
+            Symbols.OP_BIT_AND, Symbols.OP_BIT_OR, Symbols.OP_BIT_XOR,
+            Symbols.OP_LEFTSHIFT, Symbols.OP_SIGNEDRIGHTSHIFT, Symbols.OP_UNSIGNEDRIGHTSHIFT,
+            Symbols.OP_IN, Symbols.PT_LAMBDA,
+        }) spaced[symbol.Id] = true;
+        return spaced;
     }
+
+    private static bool IsSpacedOperator(int symbolId) =>
+        (uint)symbolId < (uint)SpacedOperators.Length && SpacedOperators[symbolId];
 
     private static bool IsOperator(FormatToken token)
     {
@@ -703,9 +724,9 @@ internal static class AuroraDocumentFormatter
         int Line,
         int Offset,
         int Length,
-        SyntaxTokenKind Kind,
         int SymbolId,
-        bool IsDocumentValueStart)
+        SyntaxTokenKind Kind,
+        bool IsDocumentValueStart, bool IsConditionalColon, bool IsSwitch)
     {
         public int EndOffset => Offset + Length;
     }

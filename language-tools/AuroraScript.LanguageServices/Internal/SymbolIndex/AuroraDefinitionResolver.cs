@@ -591,6 +591,10 @@ internal static class AuroraDefinitionResolver
             case IfStatement ifStatement:
                 return TryFindVariableInitializer(ifStatement.Body, variableName, declarationRange, out initializer) ||
                     TryFindVariableInitializer(ifStatement.Else, variableName, declarationRange, out initializer);
+            case SwitchStatement selection:
+                foreach (var arm in selection.Arms)
+                    if (TryFindVariableInitializer(arm.Body, variableName, declarationRange, out initializer)) return true;
+                return false;
             case WhileStatement whileStatement:
                 return TryFindVariableInitializer(whileStatement.Body, variableName, declarationRange, out initializer);
             case ForStatement forStatement:

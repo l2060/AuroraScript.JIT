@@ -12,5 +12,6 @@ public enum CompletionItemKind
     Object,
     Module,
     Enum,
-    Type
+    Type,
+    Keyword
 }

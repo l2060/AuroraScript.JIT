@@ -277,7 +277,7 @@ internal sealed class AuroraLocalSymbolIndex
         switch (node)
         {
             case BlockStatement block:
-                var blockScope = ReferenceEquals(block, rootBody) ? scope : CreateScope(scope, block);
+                var blockScope = ReferenceEquals(block, rootBody) || block is VariableDeclarationGroup ? scope : CreateScope(scope, block);
                 for (var i = 0; i < block.Functions.Count; i++)
                 {
                     CollectDeclarations(block.Functions[i], blockScope, rootBody);
@@ -316,6 +316,12 @@ internal sealed class AuroraLocalSymbolIndex
                 return;
             case LambdaExpression lambda:
                 BuildFunction(lambda.Function, scope);
+                return;
+            case ForInStatement { Initializer.IsConst: true, Body: BlockStatement body } loop:
+                CollectDeclarations(loop.Iterator.Right, scope, rootBody);
+                var iteration = CreateScope(scope, body);
+                DeclarePattern(iteration, loop.Initializer);
+                CollectDeclarations(body, iteration, body);
                 return;
             case ObjectDestructuringPattern:
             case ArrayDestructuringPattern:
@@ -466,7 +472,7 @@ internal sealed class AuroraLocalSymbolIndex
         {
             case BlockStatement block:
                 var blockScope = currentScope;
-                if (currentScope != null && !IsFunctionRootBody(block))
+                if (currentScope != null && block is not VariableDeclarationGroup && !IsFunctionRootBody(block))
                 {
                     blockScope = GetBlockScope(block, currentScope);
                 }
@@ -504,6 +510,10 @@ internal sealed class AuroraLocalSymbolIndex
                 return;
             case MapKeyValueExpression mapEntry:
                 CollectReferences(mapEntry.Value, currentScope);
+                return;
+            case ForInStatement { Initializer.IsConst: true } loop:
+                CollectReferences(loop.Iterator.Right, currentScope);
+                CollectReferences(loop.Body, currentScope);
                 return;
             case TryStatement tryStatement:
                 CollectReferences(tryStatement.Body, currentScope);

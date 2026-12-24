@@ -175,6 +175,10 @@ internal static class ScriptDocumentationQuery
             case IfStatement branch:
                 return TryGetStatementHover(sourceName, sourceText, branch.Body, position, out hover) ||
                     TryGetStatementHover(sourceName, sourceText, branch.Else, position, out hover);
+            case SwitchStatement selection:
+                foreach (var arm in selection.Arms)
+                    if (TryGetStatementHover(sourceName, sourceText, arm.Body, position, out hover)) return true;
+                return false;
             case WhileStatement loop:
                 return TryGetStatementHover(sourceName, sourceText, loop.Body, position, out hover);
             case TryStatement guarded:
@@ -445,6 +449,13 @@ internal static class ScriptDocumentationQuery
                 return TryFindMemberDeclaration(ifStatement.Condition, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(ifStatement.Body, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(ifStatement.Else, sourceName, sourceText, definitionRange, hoverRange, out hover);
+            case SwitchStatement selection:
+                if (TryFindMemberDeclaration(selection.Selector, sourceName, sourceText, definitionRange, hoverRange, out hover))
+                    return true;
+                foreach (var arm in selection.Arms)
+                    if (TryFindMemberDeclaration(arm.Body, sourceName, sourceText, definitionRange, hoverRange, out hover))
+                        return true;
+                return false;
             case WhileStatement whileStatement:
                 return TryFindMemberDeclaration(whileStatement.Condition, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(whileStatement.Body, sourceName, sourceText, definitionRange, hoverRange, out hover);
@@ -461,6 +472,10 @@ internal static class ScriptDocumentationQuery
                 return TryFindMemberDeclaration(tryStatement.Body, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(tryStatement.CatchBody, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(tryStatement.FinallyBody, sourceName, sourceText, definitionRange, hoverRange, out hover);
+            case ConditionalExpression choice:
+                return TryFindMemberDeclaration(choice.Condition, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
+                    TryFindMemberDeclaration(choice.WhenTrue, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
+                    TryFindMemberDeclaration(choice.WhenFalse, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case AssignmentExpression assignment:
                 return TryFindMemberDeclaration(assignment.Left, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(assignment.Right, sourceName, sourceText, definitionRange, hoverRange, out hover);

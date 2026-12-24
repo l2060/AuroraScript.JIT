@@ -158,6 +158,14 @@ internal sealed class AuroraObjectMemberIndex
                 VisitStatement(ifStatement.Body);
                 VisitNode(ifStatement.Else);
                 break;
+            case SwitchStatement selection:
+                VisitExpression(selection.Selector);
+                foreach (var arm in selection.Arms)
+                {
+                    foreach (var label in arm.Labels) VisitExpression(label);
+                    VisitStatement(arm.Body);
+                }
+                break;
             case WhileStatement whileStatement:
                 VisitExpression(whileStatement.Condition);
                 VisitStatement(whileStatement.Body);
@@ -284,6 +292,11 @@ internal sealed class AuroraObjectMemberIndex
     {
         switch (expression)
         {
+            case ConditionalExpression choice:
+                VisitExpression(choice.Condition);
+                VisitExpression(choice.WhenTrue);
+                VisitExpression(choice.WhenFalse);
+                break;
             case BinaryExpression binary:
                 VisitExpression(binary.Left);
                 VisitExpression(binary.Right);

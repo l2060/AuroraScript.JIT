@@ -1,4 +1,40 @@
 {
+  "null-operators": {
+    "rule": "Use ?? or ??= when only null needs a default. Use ?: to choose a branch.",
+    "condition": "The receiver and index are evaluated once. Zero and false survive. Strict equality compares numeric representations by value without converting text or booleans.",
+    "document": "language",
+    "example": "valid/null-operators.as"
+  },
+  "switch": {
+    "rule": "Group constant labels with commas. Each arm exits automatically.",
+    "condition": "The selector runs once. Matching uses strict equality. A single optional default goes last. Use an explicit empty block for a no-op.",
+    "document": "language",
+    "example": "valid/switch.as"
+  },
+  "loops": {
+    "rule": "Use do-while for at least one pass and for-in with const for a fresh read-only binding per iteration.",
+    "condition": "An omitted for condition is true. Include an exit. Updates run from left to right after the body or continue.",
+    "document": "language",
+    "example": "valid/loops.as"
+  },
+  "destructuring": {
+    "rule": "Use an alias for a renamed property, a hole to skip an array position and a final object rest to collect remaining fields.",
+    "condition": "Assignments require writable names. All right-hand elements run before any target is written. An assignment used as a value returns its source.",
+    "document": "language",
+    "example": "valid/destructuring.as"
+  },
+  "bitwise-assignment": {
+    "rule": "Update a bit field with &=, |=, ^=, <<=, >>= or >>>=.",
+    "condition": "A compound assignment evaluates the receiver and index once. Right shift >> keeps the sign and >>> fills with zeros.",
+    "document": "language",
+    "example": "valid/bitwise-assignment.as"
+  },
+  "rethrow": {
+    "rule": "Use throw; inside catch to propagate the original exception.",
+    "condition": "Reassigning the catch variable does not replace the active exception. A nonempty function parameter list can end in a comma.",
+    "document": "language",
+    "example": "valid/rethrow.as"
+  },
   "types": {
     "rule": "Construct script objects explicitly at the input boundary. Keep the same instance through typed calls.",
     "condition": "Use is T to branch on a match, or as T to assert an existing compatible instance or null. JSON inputs need construction.",

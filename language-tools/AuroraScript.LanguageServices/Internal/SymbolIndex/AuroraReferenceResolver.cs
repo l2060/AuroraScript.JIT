@@ -338,6 +338,14 @@ internal static class AuroraReferenceResolver
                 case IsExpression test:
                     Visit(test.Value);
                     return;
+                case ConditionalExpression choice:
+                    Visit(choice.Condition);
+                    Visit(choice.WhenTrue);
+                    Visit(choice.WhenFalse);
+                    return;
+                case DestructuringPattern pattern:
+                    for (var i = 0; i < pattern.Count; i++) Visit(pattern.TargetAt(i));
+                    return;
                 case AssignmentExpression assignment:
                     Visit(assignment.Left);
                     Visit(assignment.Right);
@@ -411,6 +419,14 @@ internal static class AuroraReferenceResolver
                     Visit(ifStatement.Condition);
                     Visit(ifStatement.Body);
                     Visit(ifStatement.Else);
+                    return;
+                case SwitchStatement selection:
+                    Visit(selection.Selector);
+                    foreach (var arm in selection.Arms)
+                    {
+                        foreach (var label in arm.Labels) Visit(label);
+                        Visit(arm.Body);
+                    }
                     return;
                 case WhileStatement whileStatement:
                     Visit(whileStatement.Condition);

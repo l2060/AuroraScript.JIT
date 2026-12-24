@@ -4,6 +4,69 @@
   "versionTarget": "5.0.0",
   "valid": [
     {
+      "path": "valid/null-operators.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": 13,
+      "features": [
+        "expression.conditional",
+        "expression.strict-equality"
+      ]
+    },
+    {
+      "path": "valid/switch.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": "accepted",
+      "features": [
+        "control.switch"
+      ]
+    },
+    {
+      "path": "valid/loops.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": 13,
+      "features": [
+        "control.do-while",
+        "control.for",
+        "control.for-in",
+        "declaration.var"
+      ]
+    },
+    {
+      "path": "valid/destructuring.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": 95,
+      "features": [
+        "declaration.destructuring",
+        "declaration.const"
+      ]
+    },
+    {
+      "path": "valid/bitwise-assignment.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": 2,
+      "features": [
+        "expression.bitwise-assignment"
+      ]
+    },
+    {
+      "path": "valid/rethrow.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": "missing",
+      "features": [
+        "error.try-catch-finally",
+        "function.declaration"
+      ],
+      "arguments": [
+        "missing"
+      ]
+    },
+    {
       "path": "valid/hot-reload.as",
       "moduleName": "TEST",
       "entry": "run",

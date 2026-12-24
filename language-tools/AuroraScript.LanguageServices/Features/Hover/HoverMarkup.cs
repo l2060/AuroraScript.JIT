@@ -82,6 +82,7 @@ public static class HoverMarkup
         "is",
         "context",
         "return",
+        "switch", "case", "default", "do", "while", "for", "break", "continue", "throw", "try", "catch",
         "this",
         "true",
         "false",

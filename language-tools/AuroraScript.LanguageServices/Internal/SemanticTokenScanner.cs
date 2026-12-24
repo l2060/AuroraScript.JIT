@@ -42,7 +42,7 @@ internal static class SemanticTokenScanner
                 tokenInfos[i] = lexer.GetTokenInfo(i);
             }
 
-            var builder = new SemanticTokenBuilder(sourceText);
+            var builder = new SemanticTokenBuilder(sourceText, tokenInfos.Length - 1);
             AddLexerTokens(sourceText, tokenInfos, builder);
             AddAstTokens(baseDirectory, fullPath, sourceText, builtins, externalSymbols, builder);
 
@@ -117,7 +117,7 @@ internal static class SemanticTokenScanner
     {
         return value switch
         {
-            "if" or "else" or "for" or "while" or "break" or "continue" => AuroraSemanticTokenTypes.ControlFlow,
+            "if" or "else" or "for" or "do" or "while" or "break" or "continue" => AuroraSemanticTokenTypes.ControlFlow,
             "return" => AuroraSemanticTokenTypes.Return,
             "throw" => AuroraSemanticTokenTypes.Throw,
             "try" or "catch" or "finally" => AuroraSemanticTokenTypes.Exception,
@@ -403,11 +403,12 @@ internal static class SemanticTokenScanner
     private sealed class SemanticTokenBuilder
     {
         private readonly string _sourceText;
-        private readonly Dictionary<(int Offset, int Length), SemanticTokenEntry> _byRange = new();
+        private readonly Dictionary<(int Offset, int Length), SemanticTokenEntry> _byRange;
 
-        public SemanticTokenBuilder(string sourceText)
+        public SemanticTokenBuilder(string sourceText, int tokenCount)
         {
             _sourceText = sourceText;
+            _byRange = new(Math.Max(0, tokenCount));
         }
 
         public void Add(SourceSpan range, int type, SemanticTokenPriority priority)
@@ -464,7 +465,7 @@ internal static class SemanticTokenScanner
             var entries = new List<SemanticTokenEntry>(_byRange.Values);
             entries.Sort(static (left, right) =>
             {
-                var priorityCompare = right.Priority.CompareTo(left.Priority);
+                var priorityCompare = ((int)right.Priority).CompareTo((int)left.Priority);
                 if (priorityCompare != 0)
                 {
                     return priorityCompare;
@@ -485,13 +486,15 @@ internal static class SemanticTokenScanner
                 return left.Character.CompareTo(right.Character);
             });
 
-            var selected = new List<SemanticTokenEntry>(entries.Count);
-            foreach (var entry in entries)
+            // Compact in priority order. Accepted entries only overwrite already visited slots.
+            var count = 0;
+            for (var index = 0; index < entries.Count; index++)
             {
+                var entry = entries[index];
                 var overlaps = false;
-                for (var i = 0; i < selected.Count; i++)
+                for (var i = 0; i < count; i++)
                 {
-                    var existing = selected[i];
+                    var existing = entries[i];
                     if (entry.Offset < existing.Offset + existing.Length &&
                         existing.Offset < entry.Offset + entry.Length)
                     {
@@ -502,11 +505,12 @@ internal static class SemanticTokenScanner
 
                 if (!overlaps)
                 {
-                    selected.Add(entry);
+                    entries[count++] = entry;
                 }
             }
 
-            selected.Sort(static (left, right) =>
+            entries.RemoveRange(count, entries.Count - count);
+            entries.Sort(static (left, right) =>
             {
                 var lineCompare = left.Line.CompareTo(right.Line);
                 if (lineCompare != 0)
@@ -523,8 +527,8 @@ internal static class SemanticTokenScanner
                 return left.Length.CompareTo(right.Length);
             });
 
-            var result = new List<SemanticToken>(selected.Count);
-            foreach (var entry in selected)
+            var result = new List<SemanticToken>(entries.Count);
+            foreach (var entry in entries)
             {
                 result.Add(new SemanticToken(entry.Line, entry.Character, entry.Length, entry.Type, 0));
             }
@@ -832,6 +836,33 @@ internal static class SemanticTokenScanner
             }
         }
 
+        protected override void VisitSwitchStatement(SwitchStatement node)
+        {
+            // These words are contextual. Only color actual statement and arm headers.
+            MarkControl(node.Range, "switch");
+            foreach (var arm in node.Arms)
+                MarkControl(arm.Body.Range, arm.Labels.Count == 0 ? "default" : "case");
+            base.VisitSwitchStatement(node);
+        }
+
+        private void MarkControl(SourceSpan range, string word) =>
+            _builder.Add(range.StartLine - 1, range.StartColumn - 1, word.Length, range.Offset,
+                AuroraSemanticTokenTypes.ControlFlow, SemanticTokenPriority.Ast);
+
+        protected override void VisitArrayDestructuringPattern(ArrayDestructuringPattern node) => VisitTargets(node);
+        protected override void VisitObjectDestructuringPattern(ObjectDestructuringPattern node) => VisitTargets(node);
+
+        private void VisitTargets(DestructuringPattern pattern)
+        {
+            for (var i = 0; i < pattern.Count; i++)
+            {
+                if (pattern.TargetAt(i) is not { } target) continue;
+                if (pattern.Parent is VariableDeclaration)
+                    _builder.AddToken(target.Identifier, AuroraSemanticTokenTypes.Variable, SemanticTokenPriority.Declaration);
+                else target.Accept(this);
+            }
+        }
+
         protected override void VisitVarDeclaration(VariableDeclaration node)
         {
             if (node.DeclaredType != null)
@@ -1112,6 +1143,11 @@ internal static class SemanticTokenScanner
         {
             switch (statement)
             {
+                case VariableDeclaration { Pattern: DestructuringPattern pattern }:
+                    for (var i = 0; i < pattern.Count; i++)
+                        if (pattern.TargetAt(i) is { } target)
+                            Declare(target.Identifier.Value, AuroraSemanticTokenTypes.Variable);
+                    break;
                 case VariableDeclaration variable when variable.Name != null:
                     Declare(
                         variable.Name.Value,

@@ -41,6 +41,10 @@ enabled = true
 
 实现方式由项目和调用方决定。验证交付物时对照实际结果与预期，失败时定位原因、修复并复测。遇到阻塞继续完成独立部分，交代实测结果、重要假设、尚未验证的条件及原因。
 
+## 语法查询
+
+用 `aurora_list_features` 查询语法，用 `aurora_get_document(id=api)` 按任务找示例。`aurora_get_guidance` 的 `topic` 可选 `null-operators`、`switch`、`loops`、`destructuring`、`bitwise-assignment` 或 `rethrow`。将可信示例的 `source`、`moduleName`、`methodName` 和 `arguments` 传给 `aurora_run_script`，核对结果与 `expected`。
+
 ## 按需选择工具
 
 | 要解决的问题 | 工具和结果 |

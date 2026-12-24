@@ -741,6 +741,10 @@ internal static class AmbientDeclarationQuery
             case IfStatement ifStatement:
                 return TryFindInitializer(ifStatement.Body, variableName, declarationRange, out initializer) ||
                     TryFindInitializer(ifStatement.Else, variableName, declarationRange, out initializer);
+            case SwitchStatement selection:
+                foreach (var arm in selection.Arms)
+                    if (TryFindInitializer(arm.Body, variableName, declarationRange, out initializer)) return true;
+                return false;
             case WhileStatement whileStatement:
                 return TryFindInitializer(whileStatement.Body, variableName, declarationRange, out initializer);
             case ForStatement forStatement:

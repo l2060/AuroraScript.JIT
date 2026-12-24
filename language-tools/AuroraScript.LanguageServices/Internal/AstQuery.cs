@@ -81,6 +81,7 @@ internal static class AstQuery
                 return;
             case VariableDeclaration variable:
                 VisitTypeReference(variable.DeclaredType, state);
+                Visit(variable.Pattern, state);
                 Visit(variable.Initializer, state);
                 return;
             case ExpressionStatement expressionStatement:
@@ -114,6 +115,14 @@ internal static class AstQuery
             case NewExpression newExpression:
                 state.NewExpression = newExpression;
                 Visit(newExpression.Expression, state);
+                return;
+            case ConditionalExpression choice:
+                Visit(choice.Condition, state);
+                Visit(choice.WhenTrue, state);
+                Visit(choice.WhenFalse, state);
+                return;
+            case DestructuringPattern pattern:
+                for (var i = 0; i < pattern.Count; i++) Visit(pattern.TargetAt(i), state);
                 return;
             case AssignmentExpression assignment:
                 Visit(assignment.Left, state);
@@ -191,6 +200,14 @@ internal static class AstQuery
                 Visit(ifStatement.Condition, state);
                 Visit(ifStatement.Body, state);
                 Visit(ifStatement.Else, state);
+                return;
+            case SwitchStatement selection:
+                Visit(selection.Selector, state);
+                foreach (var arm in selection.Arms)
+                {
+                    VisitList(arm.Labels, state);
+                    Visit(arm.Body, state);
+                }
                 return;
             case WhileStatement whileStatement:
                 Visit(whileStatement.Condition, state);

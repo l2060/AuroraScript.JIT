@@ -11,6 +11,7 @@ using System.Runtime;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using static Examples.ScriptSymbols;
 
 
 namespace Examples
@@ -365,6 +366,10 @@ namespace Examples
             BenchmarkScript(domain, ScriptSymbols.Unit.ExternalDeclare);
 
             BenchmarkScript(domain, ScriptSymbols.RunPerfBench);
+
+
+            BenchmarkScript(domain, Syntax.TestSyntax);
+
 
 
 

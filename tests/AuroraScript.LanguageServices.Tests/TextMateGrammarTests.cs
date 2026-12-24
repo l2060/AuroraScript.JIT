@@ -11,6 +11,19 @@ namespace AuroraScript.LanguageServices.Tests;
 public sealed class TextMateGrammarTests
 {
     [Fact]
+    public void ControlFlowAndCompoundOperatorsAreWholeTokens()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(GetGrammarPath()));
+        var repository = document.RootElement.GetProperty("repository");
+        foreach (var sample in new[] { "switch (x) {", "case 1, 2:", "default:" })
+            AssertPattern(repository, "branches", "keyword.control.conditional.aurora", sample);
+        AssertPattern(repository, "keywords", "keyword.control.loop.aurora", "do {");
+        var pattern = repository.GetProperty("operators").GetProperty("patterns")[0].GetProperty("match").GetString()!;
+        foreach (var op in new[] { "?", "??", "??=", "===", "!==", "&=", "|=", "^=", "<<=", ">>=", ">>>=" })
+            Assert.Equal(op, Regex.Match(op, pattern).Value);
+    }
+
+    [Fact]
     public void AuroraGrammarContainsCoreScopes()
     {
         using var document = JsonDocument.Parse(File.ReadAllText(GetGrammarPath()));
@@ -246,8 +259,8 @@ public sealed class TextMateGrammarTests
         Assert.False(Regex.Match(invalidSample, beginPattern, RegexOptions.CultureInvariant).Success);
 
         var endPattern = blockPattern.GetProperty("end").GetString()!;
-        Assert.False(Regex.IsMatch(validSample, endPattern));
-        Assert.True(Regex.IsMatch(invalidSample, endPattern));
+        Assert.DoesNotMatch(endPattern, validSample);
+        Assert.Matches(endPattern, invalidSample);
         var captures = blockPattern.GetProperty("beginCaptures");
         Assert.Equal("keyword.operator.block-string.aurora", captures.GetProperty("2").GetProperty("name").GetString());
 

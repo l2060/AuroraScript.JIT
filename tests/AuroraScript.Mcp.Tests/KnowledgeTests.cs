@@ -8,6 +8,28 @@ namespace AuroraScript.Mcp.Tests;
 [Collection("MCP")]
 public class KnowledgeTests(McpHost host)
 {
+    [Theory]
+    [InlineData("null-operators", "expression.conditional")]
+    [InlineData("switch", "control.switch")]
+    [InlineData("loops", "control.do-while")]
+    [InlineData("destructuring", "declaration.destructuring")]
+    [InlineData("bitwise-assignment", "expression.bitwise-assignment")]
+    [InlineData("rethrow", "error.try-catch-finally")]
+    public async Task SyntaxTopicsRunAsDocumented(string topic, string feature)
+    {
+        var api = await host.Text("get_document", new { id = "api" });
+        var example = await host.Tool("get_guidance", new { topic });
+        Assert.Contains(feature, api);
+        Assert.Contains(example["example"]!.ToString(), api);
+        var result = await host.Tool("run_script", new
+        {
+            source = example["source"], moduleName = example["moduleName"],
+            methodName = example["methodName"], arguments = example["arguments"]
+        });
+        Assert.True(result["success"]!.GetValue<bool>(), result.ToString());
+        Assert.True(JsonNode.DeepEquals(example["expected"], result["result"]), result.ToString());
+    }
+
     [Fact]
     public async Task TopicsResolveToTestedExamplesAndReferences()
     {

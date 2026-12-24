@@ -468,14 +468,16 @@ public sealed class AuroraLanguageService : IDisposable
                     ? AmbientDeclarationQuery.GetMemberCompletions(ambient, owner, instanceMembers: false)
                     : BuiltinQuery.GetMemberCompletions(_builtins, null, owner, DocumentationLocale);
             }
-            return BuiltinQuery.GetCompletions(_builtins, null, null, DocumentationLocale);
+            var global = BuiltinQuery.GetCompletions(_builtins, null, null, DocumentationLocale);
+            var keywords = AnnotationDocumentation.StatementKeywords(text, position, DocumentationLocale);
+            return keywords.IsEmpty ? global : MergeCompletions(null, global, keywords);
         }
 
         var context = AstQuery.Find(module.Module, position);
         var expressionTypes = new ExpressionTypeResolver(module.Module, _builtins, ambient, index, path);
         var builtins = BuiltinQuery.GetCompletions(_builtins, module.Module, context, DocumentationLocale, expressionTypes);
         var script = AuroraCompletionResolver.GetCompletions(index, module, position, context, ambient, expressionTypes);
-        return MergeCompletions(script, builtins);
+        return MergeCompletions(script, builtins, AnnotationDocumentation.StatementKeywords(text, position, DocumentationLocale));
     }
 
     public SignatureHelpResult? GetSignatureHelp(string sourceName, string sourceText, TextPosition position, string? baseDirectory = null)
@@ -771,27 +773,21 @@ public sealed class AuroraLanguageService : IDisposable
         return default;
     }
 
-    private static CompletionResult MergeCompletions(params CompletionResult[] results)
+    private static CompletionResult MergeCompletions(CompletionResult? script, CompletionResult builtins,
+        ReadOnlySpan<CompletionItem> keywords)
     {
-        var items = new List<CompletionItem>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var result in results)
+        var capacity = (script?.Items.Count ?? 0) + builtins.Items.Count + keywords.Length;
+        var items = new List<CompletionItem>(capacity);
+        var seen = new HashSet<string>(capacity, StringComparer.Ordinal);
+        void Add(IReadOnlyList<CompletionItem> source)
         {
-            if (result == null)
-            {
-                continue;
-            }
-
-            for (var i = 0; i < result.Items.Count; i++)
-            {
-                var item = result.Items[i];
-                if (seen.Add(item.Label))
-                {
-                    items.Add(item);
-                }
-            }
+            for (var i = 0; i < source.Count; i++)
+                if (seen.Add(source[i].Label)) items.Add(source[i]);
         }
-
+        if (script != null) Add(script.Items);
+        Add(builtins.Items);
+        foreach (var item in keywords)
+            if (seen.Add(item.Label)) items.Add(item);
         return new CompletionResult(items);
     }
 

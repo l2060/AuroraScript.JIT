@@ -13,6 +13,22 @@ namespace AuroraScript.LanguageServer.Tests;
 
 public sealed class AuroraLanguageServerTests
 {
+    [Theory]
+    [InlineData("syntax")]
+    [InlineData("null-operators")]
+    [InlineData("switch")]
+    [InlineData("loops")]
+    [InlineData("destructuring")]
+    [InlineData("bitwise-assignment")]
+    [InlineData("rethrow")]
+    public async Task VisualStudioAcceptsPublishedSyntaxExamples(string topic)
+    {
+        using var server = AuroraLanguageServerFactory.CreateDefault(visualStudio: true);
+        var source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "syntax-examples", topic + ".as"));
+        var result = await DidOpen(server, source);
+        Assert.Empty(PublishedDiagnostics(result, TestUri));
+    }
+
     [Fact]
     public void EmbeddedRuntimeApiMetadataLoads()
     {

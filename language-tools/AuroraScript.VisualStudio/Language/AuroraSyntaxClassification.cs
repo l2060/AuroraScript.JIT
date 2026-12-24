@@ -61,6 +61,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         "else",
         "for",
         "while",
+        "do",
         "break",
         "continue"
     };
@@ -105,6 +106,7 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         "debugger",
         "declare",
         "delete",
+        "do",
         "else",
         "enum",
         "export",
@@ -1482,6 +1484,22 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         if (symbols.TryGetDeclarationClassification(start, out var declarationClassification))
         {
             return declarationClassification;
+        }
+
+        if (lastSignificant != '.' && value is "switch" or "case" or "default")
+        {
+            var next = SkipTrivia(text, end);
+            if (value == "switch" && lastIdentifier != "func" && next < text.Length && text[next] == '(')
+            {
+                var close = FindMatchingDelimiter(text, next, '(', ')');
+                if (close >= 0 && NextNonWhitespaceIs(text, close + 1, '{'))
+                    return AuroraSyntaxClassificationTypes.ControlFlow;
+            }
+            if (next < text.Length && lastSignificant is '{' or '}' or ';' &&
+                (value == "case" && (IsIdentifierStart(text[next]) || char.IsDigit(text[next]) ||
+                    text[next] is '-' or '\'' or '"') ||
+                 value == "default" && text[next] == ':' && lastSignificant != '{'))
+                return AuroraSyntaxClassificationTypes.ControlFlow;
         }
 
         if (IsMapKey(text, start, end))

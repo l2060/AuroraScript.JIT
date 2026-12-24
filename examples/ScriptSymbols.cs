@@ -36,6 +36,13 @@ internal static class ScriptSymbols
         public static readonly ScriptMethodSymbol Reset = new("test", "reset");
     }
 
+    public static class Syntax
+    {
+        public static readonly ScriptMethodSymbol TestSyntax = new("SYNTAX", "testSyntax");
+    }
+
+
+
     public static class Unit
     {
         public static readonly ScriptMethodSymbol DeepInterruption = new("UNIT_LIB", "deepInterruption");
