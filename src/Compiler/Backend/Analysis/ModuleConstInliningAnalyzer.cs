@@ -239,7 +239,7 @@ namespace AuroraScript.Compiler.Backend.Analysis
                     case GroupExpression group:
                         return TryEvaluate(group.Expression, ref value);
                     case LiteralExpression literal:
-                        return literal.TryEvalConst(null, ref value);
+                        return literal.TryGetConstant(ref value);
                     case TemplateStringExpression template:
                         return TryEvaluateTemplateString(template, ref value);
                     case NameExpression name:

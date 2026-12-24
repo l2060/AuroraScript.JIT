@@ -1,13 +1,6 @@
-﻿using AuroraScript.Runtime;
-
-
-namespace AuroraScript.Compiler.Ast.Expressions
+﻿namespace AuroraScript.Compiler.Ast.Expressions
 {
-    internal abstract class Expression : AstNode, IConstEvaluable
+    internal abstract class Expression : AstNode
     {
-        public virtual bool TryEvalConst(EvaluationContext ctx, ref ScriptDatum value)
-        {
-            return false;
-        }
     }
 }

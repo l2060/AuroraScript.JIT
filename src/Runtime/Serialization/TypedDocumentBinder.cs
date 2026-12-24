@@ -13,15 +13,6 @@ namespace AuroraScript.Runtime.Serialization
     /// </summary>
     internal static class TypedDocumentBinder
     {
-        public static ScriptDatum BindInterpolation(
-            ScriptContext context,
-            string typeName,
-            ScriptDatum value)
-        {
-            if (context == null) throw new ArgumentNullException(nameof(context));
-            return Bind(context.Engine, typeName, value, "$");
-        }
-
         public static ScriptDatum BindInterpolationAtPath(
             ScriptContext context,
             string typeName,

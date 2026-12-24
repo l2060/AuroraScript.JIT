@@ -1,7 +1,5 @@
-using AuroraScript.Runtime;
 using System;
 using System.Collections.Generic;
-using System.Text;
 
 namespace AuroraScript.Compiler.Ast.Expressions
 {
@@ -32,30 +30,6 @@ namespace AuroraScript.Compiler.Ast.Expressions
         public override void Accept(IAstVisitor visitor)
         {
             visitor.AcceptTemplateStringExpression(this);
-        }
-        public override bool TryEvalConst(EvaluationContext ctx, ref ScriptDatum value)
-        {
-            var builder = new StringBuilder();
-            for (var i = 0; i < _parts.Length; i++)
-            {
-                var part = _parts[i];
-                if (part.IsLiteral)
-                {
-                    builder.Append(part.Literal);
-                    continue;
-                }
-
-                var inner = default(ScriptDatum);
-                if (!part.Expression.TryEvalConst(ctx, ref inner))
-                {
-                    return false;
-                }
-
-                builder.Append(ScriptDatum.ToString(inner));
-            }
-
-            ScriptDatum.WriteAsString(ref value, builder.ToString());
-            return true;
         }
     }
 

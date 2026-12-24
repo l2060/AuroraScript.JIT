@@ -6,8 +6,6 @@ namespace AuroraScript.Compiler.Ast.Statements
 {
     internal class BlockStatement : Statement
     {
-        public Boolean IsFunction { get; set; }
-
         private List<Statement> _statements;
         private List<FunctionDeclaration> _functions;
 

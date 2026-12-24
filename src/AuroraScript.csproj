@@ -35,13 +35,11 @@
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
 		<Optimize>False</Optimize>
 		<DebugType>portable</DebugType>
-		<DefineConstants>$(DefineConstants);PERFORMANCE_COUNTER</DefineConstants>
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
 		<Optimize>False</Optimize>
 		<DebugType>portable</DebugType>
-		<DefineConstants>$(DefineConstants);PERFORMANCE_COUNTER</DefineConstants>
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
@@ -79,9 +77,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<Compile Remove="AuroraScript.Hosting/**" />
-		<None Remove="AuroraScript.Hosting/**" />
-		<Content Include="icon.ico" />
+		<Content Include="..\icon.ico" Link="icon.ico" />
 		<InternalsVisibleTo Include="AuroraScript.Mcp" />
 		<InternalsVisibleTo Include="AuroraScript.LanguageServices" />
 		<InternalsVisibleTo Include="AuroraScript.LanguageServices.Tests" />

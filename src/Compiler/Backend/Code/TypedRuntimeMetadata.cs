@@ -91,7 +91,6 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo AddToNumberRight = Method(typeof(ValueOps), nameof(ValueOps.AddToNumberRight), typeof(ScriptDatum), typeof(double));
         public static readonly MethodInfo ConcatStringLeft = Method(typeof(ValueOps), nameof(ValueOps.ConcatStringLeft), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo ConcatStringRight = Method(typeof(ValueOps), nameof(ValueOps.ConcatStringRight), typeof(ScriptDatum), typeof(string));
-        public static readonly MethodInfo ConcatStringMiddle = Method(typeof(ValueOps), nameof(ValueOps.ConcatStringMiddle), typeof(ScriptDatum), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo Subtract = Method(typeof(ValueOps), nameof(ValueOps.Subtract), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo Multiply = Method(typeof(ValueOps), nameof(ValueOps.Multiply), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo Divide = Method(typeof(ValueOps), nameof(ValueOps.Divide), typeof(ScriptDatum), typeof(ScriptDatum));
@@ -124,7 +123,6 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo LeftShift = Method(typeof(ValueOps), nameof(ValueOps.LeftShift), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo RightShift = Method(typeof(ValueOps), nameof(ValueOps.RightShift), typeof(ScriptDatum), typeof(ScriptDatum));
         public static readonly MethodInfo UnsignedRightShift = Method(typeof(ValueOps), nameof(ValueOps.UnsignedRightShift), typeof(ScriptDatum), typeof(ScriptDatum));
-        public static readonly MethodInfo Not = Method(typeof(ValueOps), nameof(ValueOps.Not), typeof(ScriptDatum));
         public static readonly MethodInfo Negate = Method(typeof(ValueOps), nameof(ValueOps.Negate), typeof(ScriptDatum));
         public static readonly MethodInfo BitwiseNot = Method(typeof(ValueOps), nameof(ValueOps.BitwiseNot), typeof(ScriptDatum));
         public static readonly MethodInfo ChangeByOne = Method(typeof(ValueOps), nameof(ValueOps.ChangeByOne), typeof(ScriptDatum), typeof(double));
@@ -139,7 +137,6 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo CheckPlainResult = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckPlainResult), typeof(object), typeof(ScriptContext));
         public static readonly MethodInfo CheckVisible = Method(typeof(TypeCheckOps), nameof(TypeCheckOps.CheckVisible), typeof(ScriptDatum), typeof(ScriptContext));
         public static readonly MethodInfo GetProperty = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptDatum), typeof(ScriptContext), typeof(string));
-        public static readonly MethodInfo GetPropertyDirect = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptDatum), typeof(string));
         public static readonly MethodInfo GetObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.GetProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string));
         public static readonly MethodInfo SetProperty = Method(typeof(ObjectOps), nameof(ObjectOps.SetProperty), typeof(ScriptDatum), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo SetObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.SetProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string), typeof(ScriptDatum));
@@ -147,12 +144,8 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly MethodInfo GetElementNumber = Method(typeof(ObjectOps), nameof(ObjectOps.GetElementNumber), typeof(ScriptDatum), typeof(double), typeof(ScriptContext).MakeByRefType());
         public static readonly MethodInfo SetElementContext = Method(typeof(ObjectOps), nameof(ObjectOps.SetElementContext), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum));
         public static readonly MethodInfo SetElementNumber = Method(typeof(ObjectOps), nameof(ObjectOps.SetElementNumber), typeof(ScriptDatum), typeof(double), typeof(ScriptContext).MakeByRefType(), typeof(ScriptDatum));
-        public static readonly MethodInfo CompoundAddElement = Method(typeof(ObjectOps), nameof(ObjectOps.CompoundAddElement), typeof(ScriptDatum), typeof(ScriptDatum), typeof(ScriptDatum));
-        public static readonly MethodInfo ChangeElement = Method(typeof(ObjectOps), nameof(ObjectOps.ChangeElement), typeof(ScriptDatum), typeof(ScriptDatum), typeof(double), typeof(bool));
         public static readonly MethodInfo GetElementIndex = Method(typeof(ObjectOps), nameof(ObjectOps.GetElementIndex), typeof(ScriptDatum), typeof(int), typeof(ScriptContext).MakeByRefType());
         public static readonly MethodInfo SetElementIndex = Method(typeof(ObjectOps), nameof(ObjectOps.SetElementIndex), typeof(ScriptDatum), typeof(int), typeof(ScriptContext).MakeByRefType(), typeof(ScriptDatum));
-        public static readonly MethodInfo ChangeDatumProperty = Method(typeof(ObjectOps), nameof(ObjectOps.ChangeProperty), typeof(ScriptDatum), typeof(ScriptContext), typeof(string), typeof(double), typeof(bool));
-        public static readonly MethodInfo ChangeObjectProperty = Method(typeof(ObjectOps), nameof(ObjectOps.ChangeProperty), typeof(ScriptObject), typeof(ScriptContext), typeof(string), typeof(double), typeof(bool));
         public static readonly MethodInfo CreateObject3 = Method(typeof(ObjectOps), nameof(ObjectOps.CreateObject3), typeof(string), typeof(ScriptDatum), typeof(string), typeof(ScriptDatum), typeof(string), typeof(ScriptDatum));
         public static readonly MethodInfo SpreadIntoArray = Method(typeof(ObjectOps), nameof(ObjectOps.SpreadInto), typeof(ScriptArray), typeof(ScriptDatum));
         public static readonly MethodInfo CopyProperties = Method(typeof(ObjectOps), nameof(ObjectOps.CopyProperties), typeof(ScriptObject), typeof(ScriptDatum), typeof(ScriptContext));
@@ -167,9 +160,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static readonly ConstructorInfo ArgumentSpan = Constructor(typeof(ReadOnlySpan<ScriptDatum>), typeof(ScriptDatum[]), typeof(int), typeof(int));
         public static readonly MethodInfo RentArguments = Method(typeof(CallOps), nameof(CallOps.RentArguments), typeof(int));
         public static readonly MethodInfo PrepareArguments = Method(typeof(CallOps), nameof(CallOps.PrepareArguments), typeof(ScriptDatum[]).MakeByRefType(), typeof(int).MakeByRefType(), typeof(int));
-        public static readonly MethodInfo AppendArgument = Method(typeof(CallOps), nameof(CallOps.AppendArgument), typeof(ScriptDatum[]), typeof(int).MakeByRefType(), typeof(ScriptDatum));
         public static readonly MethodInfo AppendArgumentValueFirst = Method(typeof(CallOps), nameof(CallOps.AppendArgumentValueFirst), typeof(ScriptDatum), typeof(ScriptDatum[]), typeof(int).MakeByRefType());
-        public static readonly MethodInfo AppendSpread = Method(typeof(CallOps), nameof(CallOps.AppendSpread), typeof(ScriptDatum[]), typeof(int).MakeByRefType(), typeof(ScriptDatum));
         public static readonly MethodInfo AppendSpreadValueFirst = Method(typeof(CallOps), nameof(CallOps.AppendSpreadValueFirst), typeof(ScriptDatum), typeof(ScriptDatum[]), typeof(int).MakeByRefType());
         public static readonly MethodInfo ReturnArguments = Method(typeof(CallOps), nameof(CallOps.ReturnArguments), typeof(ScriptDatum[]), typeof(int));
         public static readonly MethodInfo InvokeMany = Method(typeof(CallOps), nameof(CallOps.InvokeMany), typeof(ScriptDatum), typeof(ScriptContext), typeof(ScriptDatum[]), typeof(int));

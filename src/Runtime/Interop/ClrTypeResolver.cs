@@ -1,18 +1,17 @@
 ﻿using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AuroraScript.Runtime.Interop
 {
     /// <summary>
-    /// Provides a centralized registry and cache for <see cref="ClrTypeDescriptor"/> instances.
-    /// This class ensuring that each .NET type is only analyzed and described once.
+    /// Shares descriptors across engines without keeping collectible CLR types alive.
     /// </summary>
     internal static class ClrTypeResolver
     {
-        private static readonly Dictionary<Type, ClrTypeDescriptor> _typeMap = new();
+        private static readonly ConditionalWeakTable<Type, ClrTypeDescriptor> Descriptors = new();
 
         /// <summary>
-        /// Resolves the <see cref="ClrTypeDescriptor"/> for the specified .NET type, 
+        /// Resolves the <see cref="ClrTypeDescriptor"/> for the specified .NET type,
         /// creating and caching it if it doesn't already exist.
         /// </summary>
         /// <param name="type">The .NET type to resolve.</param>
@@ -20,22 +19,27 @@ namespace AuroraScript.Runtime.Interop
         /// <returns>True if the type was successfully resolved; otherwise, false.</returns>
         public static bool ResolveType(Type type, out ClrTypeDescriptor descriptor)
         {
-            descriptor = null;
-            if (type == null) return false;
-            if (!_typeMap.TryGetValue(type, out descriptor))
+            if (type == null)
             {
-                descriptor = new ClrTypeDescriptor(type);
-                _typeMap.Add(type, descriptor);
+                descriptor = null;
+                return false;
             }
+
+            if (!Descriptors.TryGetValue(type, out descriptor))
+                descriptor = GetOrCreateDescriptor(type);
             return true;
         }
 
-        /// <summary>
-        /// Clears the global type descriptor cache.
-        /// </summary>
-        public static void clean()
+        private static ClrTypeDescriptor GetOrCreateDescriptor(Type type)
         {
-            _typeMap.Clear();
+            // Serialize misses so competing factories don't allocate duplicate member caches.
+            lock (Descriptors)
+            {
+                if (Descriptors.TryGetValue(type, out var descriptor)) return descriptor;
+                descriptor = new ClrTypeDescriptor(type);
+                Descriptors.Add(type, descriptor);
+                return descriptor;
+            }
         }
     }
 }

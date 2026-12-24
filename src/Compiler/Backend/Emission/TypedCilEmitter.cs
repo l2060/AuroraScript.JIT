@@ -112,7 +112,6 @@ namespace AuroraScript.Compiler.Backend.Emission
         private HostNativeObjectDescriptor _methodNativeReturn;
         private DirectParameterType[] _directParameterTypes;
         private TypedModuleCode _moduleCode;
-        private FunctionCallConvention _convention;
         private Label _returnLabel;
         private LocalBuilder _returnValue;
         private int _protectedRegionDepth;
@@ -508,7 +507,6 @@ namespace AuroraScript.Compiler.Backend.Emission
             _code = code;
             _il = il;
             _directMode = directMode;
-            _convention = convention;
             _directParameterTypes = directParameterTypes;
             _methodReturnKind = returnKind;
             _methodNativeReturn = nativeReturn;
@@ -644,7 +642,6 @@ namespace AuroraScript.Compiler.Backend.Emission
                 _parameterBooleans = null;
                 _directParameterTypes = null;
                 _directMode = false;
-                _convention = FunctionCallConvention.Span;
                 _returnValue = null;
                 _protectedRegionDepth = 0;
                 _finallyDepth = 0;

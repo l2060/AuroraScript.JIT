@@ -20,7 +20,8 @@ namespace AuroraScript.Compiler.Ast.Expressions
         {
             visitor.AcceptLiteralExpression(this);
         }
-        public override bool TryEvalConst(EvaluationContext ctx, ref ScriptDatum value)
+
+        public bool TryGetConstant(ref ScriptDatum value)
         {
             if (Token is NumberToken numberToken)
             {

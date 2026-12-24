@@ -20,7 +20,6 @@ namespace AuroraScript.Compiler.Backend
 {
     internal sealed class BackendCompiler
     {
-        private readonly AbstractCILBuilder _builder;
         private readonly EngineOptions _options;
         private readonly GlobalDeclarationIndex _globalDeclarations;
 
@@ -34,7 +33,7 @@ namespace AuroraScript.Compiler.Backend
             EngineOptions options,
             GlobalDeclarationIndex globalDeclarations)
         {
-            _builder = builder ?? throw new ArgumentNullException(nameof(builder));
+            ArgumentNullException.ThrowIfNull(builder);
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _globalDeclarations = globalDeclarations ?? GlobalDeclarationIndex.Empty;
         }

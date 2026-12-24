@@ -139,7 +139,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 value = default;
                 expression = UnwrapGroups(expression);
                 return expression is LiteralExpression literal
-                    ? literal.TryEvalConst(null, ref value)
+                    ? literal.TryGetConstant(ref value)
                     : Constants != null && Constants.TryGetValue(expression, out value);
             }
 

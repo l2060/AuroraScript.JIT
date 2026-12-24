@@ -5,7 +5,6 @@ using AuroraScript.Source;
 using AuroraScript.Tokens;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
 
@@ -280,24 +279,6 @@ namespace AuroraScript.Compiler.Analyzer
             return c is 'g' or 'i' or 'm' or 'u' or 'y';
         }
 
-        /// <summary>
-        /// If it is the specified symbol, return, otherwise report an error
-        /// </summary>
-        /// <param name="symbol"></param>
-        /// <returns></returns>
-        /// <exception cref="InvalidOperationException"></exception>
-        public Token NextOfKind(Symbols symbol)
-        {
-            var lexToken = this.tokens[this.Position];
-            if (lexToken.SymbolId == symbol.Id)
-            {
-                return this.Next();
-            }
-
-            var token = this.Materialize(this.Position);
-            throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"The keyword {token.Value} appears in the wrong place, it should be {symbol.Name}.");
-        }
-
         public SourceSpan NextRangeOfKind(Symbols symbol)
         {
             var lexToken = this.tokens[this.Position];
@@ -305,19 +286,6 @@ namespace AuroraScript.Compiler.Analyzer
             {
                 var token = this.Materialize(this.Position);
                 throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"The keyword {token.Value} appears in the wrong place, it should be {symbol.Name}.");
-            }
-
-            this.Position++;
-            return this.CreateRange(in lexToken);
-        }
-
-        public SourceSpan NextRangeOfKind(Symbols symbol1, Symbols symbol2)
-        {
-            var lexToken = this.tokens[this.Position];
-            if (lexToken.SymbolId != symbol1.Id && lexToken.SymbolId != symbol2.Id)
-            {
-                var token = this.Materialize(this.Position);
-                throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"The keyword {token.Value} appears in the wrong place, it should be {symbol1} or {symbol2}.");
             }
 
             this.Position++;
@@ -336,29 +304,6 @@ namespace AuroraScript.Compiler.Analyzer
             var token = this.Materialize(this.Position);
             throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"The keyword {token.Value} appears in the wrong place, it should be {symbol.Name}.");
         }
-
-        public Token NextOfKind(params Symbols[] symbols)
-        {
-            var token = this.Next();
-            for (int i = 0; i < symbols.Length; i++)
-            {
-                if (token.Symbol == symbols[i]) return token;
-            }
-            throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"The keyword {token.Value} appears in the wrong place, it should be {String.Join(",", symbols.Select(s => s.ToString()))}.");
-        }
-
-        public Token NextOfKind(Symbols symbol1, Symbols symbol2)
-        {
-            var lexToken = this.tokens[this.Position];
-            if (lexToken.SymbolId == symbol1.Id || lexToken.SymbolId == symbol2.Id)
-            {
-                return this.Next();
-            }
-
-            var token = this.Materialize(this.Position);
-            throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"The keyword {token.Value} appears in the wrong place, it should be {symbol1},{symbol2}.");
-        }
-
 
         /// <summary>
         /// If it is the specified token, return, otherwise report an error
@@ -381,7 +326,6 @@ namespace AuroraScript.Compiler.Analyzer
             throw new AuroraCompilationException(AuroraCompilationStage.Lexing, this.FullPath, token.LineNumber, token.ColumnNumber, $"Invalid or unexpected token “{token.Value}”");
         }
 
-
         public T TestNextOfKind<T>() where T : Token
         {
             var nextToken = this.LookAtHead();
@@ -391,28 +335,6 @@ namespace AuroraScript.Compiler.Analyzer
                 return (T)nextToken;
             }
             return null;
-        }
-
-
-        public Boolean TestNextIn(Symbols[] endSymbols)
-        {
-            var nextToken = this.tokens[this.Position];
-            for (int i = 0; i < endSymbols.Length; i++)
-            {
-                if (nextToken.SymbolId == endSymbols[i].Id)
-                {
-                    this.Position++;
-                    return true;
-                }
-            }
-            return false;
-        }
-
-
-        public Boolean TestAtHead<T>() where T : Token
-        {
-            var nextToken = this.LookAtHead();
-            return nextToken is T;
         }
 
         /// <summary>

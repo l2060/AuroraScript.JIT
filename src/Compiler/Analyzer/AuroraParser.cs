@@ -145,8 +145,6 @@ namespace AuroraScript.Compiler.Analyzer
                         continue;
                     }
 
-                    node.IsIndependent = true;
-
                     if (node is ModuleMetaStatement meta)
                     {
                         if (meta.Name.Value == "module" && this.Root.IsGlobalDeclarationFile)
@@ -314,7 +312,6 @@ namespace AuroraScript.Compiler.Analyzer
 
                     var statement = new ExpressionStatement(value)
                     {
-                        IsIndependent = true,
                         Range = value.Range
                     };
                     Root.AddStatement(statement);
@@ -338,7 +335,7 @@ namespace AuroraScript.Compiler.Analyzer
             _parsingBlock = true;
             using (scopeStack.Scope(ScopeType.FUNCTION))
             {
-                var block = new BlockStatement { IsFunction = true };
+                var block = new BlockStatement();
                 var sawBody = false;
                 while (true)
                 {
@@ -348,12 +345,10 @@ namespace AuroraScript.Compiler.Analyzer
                         Root.AddImport((ImportDeclaration)ParseImport());
                         continue;
                     }
-                    RejectModuleOnlyBlockStatement();
                     var node = ParseStatement();
                     if (node == null) continue;
                     sawBody = true;
 
-                    node.IsIndependent = true;
                     if (node is FunctionDeclaration func)
                     {
                         block.AddFunction(func);
@@ -372,21 +367,14 @@ namespace AuroraScript.Compiler.Analyzer
             }
         }
 
-        private void RejectModuleOnlyBlockStatement()
+        private void RejectModuleOnlyBlockStatement(Symbols symbol)
         {
-            var symbol = this.Lexer.PeekSymbol();
-            if (symbol == null || symbol == Symbols.KW_EOF)
-            {
-                return;
-            }
-
             if (symbol == Symbols.PT_METAINFO ||
                 symbol == Symbols.KW_IMPORT ||
                 symbol == Symbols.KW_INCLUDE ||
                 symbol == Symbols.KW_EXPORT ||
                 symbol == Symbols.KW_DECLARE ||
-                symbol == Symbols.KW_CONTEXT ||
-                IsTypeDeclarationStart())
+                symbol == Symbols.KW_CONTEXT)
             {
                 var token = this.Lexer.LookAtHead();
                 throw new AuroraCompilationException(AuroraCompilationStage.Parsing, this.Lexer.FullPath, token, $"CompileBlock does not support module-level statement '{token.Value}'.", "AS1101");
@@ -395,9 +383,9 @@ namespace AuroraScript.Compiler.Analyzer
 
         private Statement ParseStatement()
         {
-            if (_parsingBlock) RejectModuleOnlyBlockStatement();
             var symbol = this.Lexer.PeekSymbol();
             if (this.Lexer.IsAtEnd) return null;
+            if (_parsingBlock) RejectModuleOnlyBlockStatement(symbol);
 
             if (symbol == Symbols.PT_SEMICOLON)
             {
@@ -405,31 +393,31 @@ namespace AuroraScript.Compiler.Analyzer
                 return null;
             }
 
-            if (symbol == Symbols.PT_METAINFO) { var res = ParseMetaInfo(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.PT_LEFTBRACE) { var res = ParseBlock(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_IMPORT) { var res = ParseImport(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_INCLUDE) { var res = ParseInclude(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_CONTEXT) { var res = ParseContextDeclaration(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_EXPORT) { var res = ParseExportStatement(); if (res != null) res.IsIndependent = true; return res; }
-            if (IsFunctionTypeDeclarationStart()) { var res = ParseFunctionTypeDeclaration(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (IsTypeDeclarationStart()) { var res = ParseTypeDeclaration(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (IsNativeFunctionDeclarationStart()) { var res = ParseNativeFunctionDeclaration(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_FUNC) { var res = ParseFunctionDeclaration(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_DECLARE) { var res = ParseDeclare(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_CONST || symbol == Symbols.KW_VAR) { var res = ParseVariableDeclaration(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_ENUM) { var res = ParseEnumDeclaration(MemberAccess.Internal); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_FOR) { var res = ParseForBlock(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_WHILE) { var res = ParseWhileBlock(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_IF) { var res = ParseIfBlock(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_CONTINUE) { var res = ParseContinueStatement(); if (res != null) res.IsIndependent = true; return res; }
+            if (symbol == Symbols.PT_METAINFO) return ParseMetaInfo();
+            if (symbol == Symbols.PT_LEFTBRACE) return ParseBlock();
+            if (symbol == Symbols.KW_IMPORT) return ParseImport();
+            if (symbol == Symbols.KW_INCLUDE) return ParseInclude();
+            if (symbol == Symbols.KW_CONTEXT) return ParseContextDeclaration();
+            if (symbol == Symbols.KW_EXPORT) return ParseExportStatement();
+            if (symbol == Symbols.KW_FUNC) return ParseFunctionDeclaration(MemberAccess.Internal);
+            if (symbol == Symbols.KW_DECLARE) return ParseDeclare(MemberAccess.Internal);
+            if (symbol == Symbols.KW_CONST || symbol == Symbols.KW_VAR) return ParseVariableDeclaration(MemberAccess.Internal);
+            if (symbol == Symbols.KW_ENUM) return ParseEnumDeclaration(MemberAccess.Internal);
+            if (symbol == Symbols.KW_FOR) return ParseForBlock();
+            if (symbol == Symbols.KW_WHILE) return ParseWhileBlock();
+            if (symbol == Symbols.KW_IF) return ParseIfBlock();
+            if (symbol == Symbols.KW_CONTINUE) return ParseContinueStatement();
+            if (symbol == Symbols.KW_BREAK) return ParseBreakStatement();
+            if (symbol == Symbols.KW_RETURN) return ParseReturnStatement();
+            if (symbol == Symbols.KW_THROW) return ParseThrowStatement();
+            if (symbol == Symbols.KW_TRY) return ParseTryStatement();
+            if (symbol == Symbols.KW_DELETE) return ParseDeleteStatement();
+            if (symbol == Symbols.KW_DEBUGGER) return ParseDebuggerStatement();
 
-            if (symbol == Symbols.KW_BREAK) { var res = ParseBreakStatement(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_RETURN) { var res = ParseReturnStatement(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_THROW) { var res = ParseThrowStatement(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_TRY) { var res = ParseTryStatement(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_DELETE) { var res = ParseDeleteStatement(); if (res != null) res.IsIndependent = true; return res; }
-            if (symbol == Symbols.KW_DEBUGGER) { var res = ParseDebuggerStatement(); if (res != null) res.IsIndependent = true; return res; }
-
+            // Only contextual declarations need materialized identifier tokens.
+            if (IsFunctionTypeDeclarationStart()) return ParseFunctionTypeDeclaration(MemberAccess.Internal);
+            if (IsTypeDeclarationStart()) return ParseTypeDeclaration(MemberAccess.Internal);
+            if (IsNativeFunctionDeclarationStart()) return ParseNativeFunctionDeclaration(MemberAccess.Internal);
 
             // Expression Statement
             var exp = ParseExpression(0); // 0 is lowest precedence
@@ -445,7 +433,6 @@ namespace AuroraScript.Compiler.Analyzer
             var semiRange = this.Lexer.NextRangeOfKind(Symbols.PT_SEMICOLON);
 
             var stmt = new ExpressionStatement(exp);
-            stmt.IsIndependent = true;
             SetRange(stmt, exp.Range, semiRange);
             return stmt;
         }
@@ -1243,7 +1230,7 @@ namespace AuroraScript.Compiler.Analyzer
             return token;
         }
 
-        private Statement ParseBlock(bool isFunction = false)
+        private BlockStatement ParseBlock()
         {
             var leftBrace = this.Lexer.NextRangeOfKind(Symbols.PT_LEFTBRACE);
             using (scopeStack.Scope(ScopeType.BLOCK))
@@ -1267,14 +1254,7 @@ namespace AuroraScript.Compiler.Analyzer
                     }
                 }
                 var rightBrace = this.Lexer.NextRangeOfKind(Symbols.PT_RIGHTBRACE);
-                SetRange(result, leftBrace, rightBrace);
-
-                if (isFunction)
-                {
-                    result.IsFunction = true;
-                    return result;
-                }
-                return OptimizeStatement(result);
+                return SetRange(result, leftBrace, rightBrace);
             }
         }
         private Statement ParseInclude()
@@ -1609,7 +1589,7 @@ namespace AuroraScript.Compiler.Analyzer
                 }
                 else
                 {
-                    body = ParseBlock(isFunction: true);
+                    body = ParseBlock();
                 }
                 var declaration = new FunctionDeclaration(
                     access,
@@ -2052,12 +2032,6 @@ namespace AuroraScript.Compiler.Analyzer
             }
             this.Lexer.Expect(Symbols.PT_RIGHTBRACE);
             return result;
-        }
-
-        // Helpers Needed
-        private Statement OptimizeStatement(Statement statement)
-        {
-            return statement;
         }
 
         private Statement ParseForBlock()
@@ -3184,7 +3158,7 @@ namespace AuroraScript.Compiler.Analyzer
             using (scopeStack.Scope(ScopeType.FUNCTION))
             {
                 bodyStmt = Lexer.TestSymbol(Symbols.PT_LEFTBRACE)
-                    ? ParseBlock(isFunction: true)
+                    ? ParseBlock()
                     : ParseExpressionBody(discardResult: false);
             }
 
@@ -3201,10 +3175,9 @@ namespace AuroraScript.Compiler.Analyzer
                 throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath,
                     Lexer.PeekRange(), "Expected a function body expression.");
 
-            var block = new BlockStatement { IsFunction = true, Range = expression.Range };
+            var block = new BlockStatement { Range = expression.Range };
             Statement statement = discardResult ? new ExpressionStatement(expression) : new ReturnStatement(expression);
             statement.Range = expression.Range;
-            statement.IsIndependent = true;
             block.AddStatement(statement);
             return block;
         }
@@ -3323,12 +3296,6 @@ namespace AuroraScript.Compiler.Analyzer
         private T SetRange<T>(T node, SourceSpan start, SourceSpan end) where T : AstNode
         {
             if (node != null) node.Range = MergeRanges(start, end);
-            return node;
-        }
-
-        private T SetRange<T>(T node, Token start, Token end) where T : AstNode
-        {
-            if (node != null) node.Range = MergeRanges(start.Range, end.Range);
             return node;
         }
 

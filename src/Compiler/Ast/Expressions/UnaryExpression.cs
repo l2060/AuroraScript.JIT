@@ -1,6 +1,3 @@
-using AuroraScript.Runtime;
-
-
 namespace AuroraScript.Compiler.Ast.Expressions
 {
     internal enum UnaryType
@@ -8,8 +5,6 @@ namespace AuroraScript.Compiler.Ast.Expressions
         Prefix,
         Post
     }
-
-
 
     /// <summary>
     /// Postfix Expression
@@ -33,42 +28,5 @@ namespace AuroraScript.Compiler.Ast.Expressions
         }
 
         public readonly Expression Expression;
-        public override bool TryEvalConst(EvaluationContext ctx, ref ScriptDatum value)
-        {
-            if (Expression.TryEvalConst(ctx, ref value))
-            {
-                if (Operator == Operator.PreIncrement)
-                {
-                    if (ScriptDatum.TryToNumber(in value, out var numValue))
-                    {
-                        ScriptDatum.WriteAsNumber(ref value, numValue + 1);
-                        return true;
-                    }
-                }
-                else if (Operator == Operator.PostIncrement)
-                {
-                    // Ignore post operation side effect in const eval
-                    return true;
-                }
-                else if (Operator == Operator.PreDecrement)
-                {
-                    if (ScriptDatum.TryToNumber(in value, out var numValue))
-                    {
-                        ScriptDatum.WriteAsNumber(ref value, numValue - 1);
-                        return true;
-                    }
-                }
-                else if (Operator == Operator.PostDecrement)
-                {
-                    // Ignore post operation side effect in const eval
-                    return true;
-                }
-            }
-            return false;
-        }
-
-
-
     }
-
 }
