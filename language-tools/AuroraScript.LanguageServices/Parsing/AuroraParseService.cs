@@ -52,16 +52,11 @@ public sealed class AuroraParseService
 
         var fullPath = ScriptPath.GetFullPath(baseDirectory, sourceName);
         var source = new MemorySource(baseDirectory, fullPath, sourceText);
-        var options = workspaceSnapshot == null
-            ? _options
-            : _options.WithCompiler(compiler => compiler.WithSourceResolver(
-                new WorkspaceScriptSourceResolver(workspaceSnapshot, _options.Compiler.SourceResolver)));
-
         try
         {
             using var lexer = new AuroraLexer(baseDirectory, source);
             List<LanguageDiagnostic>? memberErrors = null;
-            var parser = new AuroraParser(lexer, options)
+            var parser = new AuroraParser(lexer, _options)
             {
                 IsExternalTDocType = (globals ?? GlobalDeclarationIndex.Empty).IsType,
                 ReportTDocMemberError = error => (memberErrors ??= new()).Add(new LanguageDiagnostic(
@@ -70,6 +65,11 @@ public sealed class AuroraParseService
             var module = IsTypedDocumentPath(sourceName)
                 ? parser.ParseTDocDocument()
                 : parser.Parse();
+            // Workspace overrides are only needed when resolving actual imports.
+            var options = workspaceSnapshot == null || module.Imports.Count == 0
+                ? _options
+                : _options.WithCompiler(compiler => compiler.WithSourceResolver(
+                    new WorkspaceScriptSourceResolver(workspaceSnapshot, _options.Compiler.SourceResolver)));
             var diagnostics = resolveImports ? ResolveImports(module, source, options) : Array.Empty<LanguageDiagnostic>();
             if (memberErrors == null) return new AuroraParseResult(module, diagnostics);
             memberErrors.AddRange(diagnostics);

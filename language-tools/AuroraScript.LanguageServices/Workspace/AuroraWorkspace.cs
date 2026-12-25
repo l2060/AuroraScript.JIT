@@ -31,7 +31,11 @@ public sealed class AuroraWorkspace
 
     public void OpenOrUpdate(string path, string text, int version = 0)
     {
-        var normalized = NormalizePath(path);
+        Update(NormalizePath(path), text, version);
+    }
+
+    internal void Update(string normalized, string text, int version)
+    {
         var normalizedText = text ?? string.Empty;
         if (_documents.TryGetValue(normalized, out var existing) &&
             existing.Version == version &&
@@ -40,13 +44,21 @@ public sealed class AuroraWorkspace
             return;
         }
 
-        _documents[normalized] = new AuroraWorkspaceDocument(normalized, normalizedText, version);
+        _documents[normalized] = new AuroraWorkspaceDocument(normalized, normalizedText, version) { IsNormalized = true };
         _version++;
     }
 
     public void Close(string path)
     {
-        if (_documents.Remove(NormalizePath(path)))
+        Remove(NormalizePath(path));
+    }
+
+    internal bool TryGetNormalized(string path, out AuroraWorkspaceDocument document) =>
+        _documents.TryGetValue(path, out document!);
+
+    internal void Remove(string path)
+    {
+        if (_documents.Remove(path))
         {
             _version++;
         }

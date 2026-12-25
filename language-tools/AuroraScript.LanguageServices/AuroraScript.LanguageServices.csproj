@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AuroraScript.LanguageServer" />
     <ProjectReference Include="..\..\src\AuroraScript.csproj" />
   </ItemGroup>
 

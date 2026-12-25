@@ -261,6 +261,22 @@ public sealed class LanguageFeatureExecutionTests
     }
 
     [Fact]
+    public async Task TemplateStringsPreserveEscapesAcrossInterpolations()
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync(
+            """
+            @module(TEST);
+            export func run() {
+                var x = 3;
+                return [`pre\n${x}plain${x+1}mid\t${x}end\\`, `left${x}${x}right`, `a\rb`];
+            }
+            """);
+
+        ScriptAssert.Equal(new object?[] { "pre\n3plain4mid\t3end\\", "left33right", "a\rb" }, TestWorkspace.Execute(domain, "run"));
+    }
+
+    [Fact]
     public async Task TemplateStringsUseConcatAndBuilderPaths()
     {
         using var workspace = new TestWorkspace();

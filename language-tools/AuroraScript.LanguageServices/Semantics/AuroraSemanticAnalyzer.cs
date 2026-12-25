@@ -3,6 +3,7 @@ using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Code;
+using AuroraScript.Compiler.Backend.Traversal;
 using AuroraScript.LanguageServices.Internal;
 using AuroraScript.LanguageServices.Internal.SymbolIndex;
 using AuroraScript.LanguageServices.Builtins;
@@ -14,7 +15,7 @@ using System.Collections.Generic;
 
 namespace AuroraScript.LanguageServices.Semantics;
 
-public sealed class AuroraSemanticAnalyzer
+public sealed partial class AuroraSemanticAnalyzer
 {
     private readonly BuiltinApiCatalog _builtins;
 
@@ -76,12 +77,13 @@ public sealed class AuroraSemanticAnalyzer
         return false;
     }
 
-    private sealed class DiagnosticWalker
+    private sealed partial class DiagnosticWalker
     {
         private readonly BuiltinApiCatalog _builtins;
         private readonly List<LanguageDiagnostic> _diagnostics;
-        private readonly Stack<HashSet<string>> _scopes = new();
+        private readonly Stack<Dictionary<string, AstNode>> _scopes = new();
         private List<IsExpression>? _patterns;
+        private HashSet<AstNode>? _reassignedReceivers;
         private ModuleDeclaration _module = null!;
         private readonly AmbientContractCatalog? _ambient;
         private ExpressionTypeResolver? _documentTypes;
@@ -107,26 +109,35 @@ public sealed class AuroraSemanticAnalyzer
                 case ModuleDeclaration module:
                     VisitModule(module);
                     return;
+                case VariableDeclarationGroup group:
+                    foreach (var declaration in group.Statements) Visit(declaration);
+                    return;
                 case BlockStatement block:
                     VisitBlock(block);
                     return;
-                case LambdaExpression lambda:
-                    Visit(lambda.Function);
-                    return;
                 case FunctionDeclaration function:
                     var firstPattern = _patterns?.Count ?? 0;
-                    for (var i = 0; i < function.Parameters.Count; i++)
+                    var outer = _function;
+                    _function = function;
+                    ValidateSignature(function.Signature);
+                    PushScope();
+                    foreach (var parameter in function.Parameters)
                     {
-                        Visit(function.Parameters[i].Initializer);
+                        Declare(parameter.Name, parameter);
+                        Visit(parameter.Initializer);
                     }
                     Visit(function.Body);
+                    PopScope();
+                    _function = outer;
                     if (_patterns != null) _patterns.RemoveRange(firstPattern, _patterns.Count - firstPattern);
                     return;
                 case VariableDeclaration variable:
+                    ValidateType(variable.DeclaredType);
+                    if (variable.Initializer == null && variable.DeclaredType != null &&
+                        !variable.IsDeclare && variable.Parent is not ForInStatement)
+                        Error("AS2106", "A typed variable requires an initializer.", variable.Range);
+                    ValidateValue(variable.DeclaredType, variable.Initializer);
                     Visit(variable.Initializer);
-                    return;
-                case ExpressionStatement expressionStatement:
-                    Visit(expressionStatement.Expression);
                     return;
                 case TypedDocumentExpression typedDocument:
                     if (typedDocument.Kind == TypedDocumentValueKind.Expression ||
@@ -135,6 +146,7 @@ public sealed class AuroraSemanticAnalyzer
                     Visit(typedDocument.Value);
                     return;
                 case IsExpression test:
+                    ValidateType(test.TargetType);
                     Visit(test.Value);
                     if (test.Binding != null)
                     {
@@ -149,6 +161,7 @@ public sealed class AuroraSemanticAnalyzer
                     ValidatePatternUse(name, write: false);
                     return;
                 case CheckExpression check:
+                    ValidateType(check.AssertedType);
                     Visit(check.Value);
                     return;
                 case AssignmentExpression assignment:
@@ -169,99 +182,72 @@ public sealed class AuroraSemanticAnalyzer
                         Visit(unary.Expression);
                     }
                     return;
+                case SwitchStatement selection:
+                    ValidateCases(selection);
+                    break;
                 case FunctionCallExpression call:
-                    Visit(call.Target);
-                    for (var i = 0; i < call.Arguments.Count; i++)
-                    {
-                        Visit(call.Arguments[i]);
-                    }
-                    return;
-                case NewExpression newExpression:
-                    Visit(newExpression.Expression);
-                    return;
-                case GetPropertyExpression getProperty:
-                    Visit(getProperty.Object);
-                    Visit(getProperty.Property);
-                    return;
+                    ValidateCall(call);
+                    break;
                 case SetPropertyExpression setProperty:
                     ValidateAssignmentTarget(setProperty);
                     Visit(setProperty.Value);
                     return;
-                case SetElementExpression setElement:
-                    Visit(setElement.Object);
-                    Visit(setElement.Index);
-                    Visit(setElement.Value);
-                    return;
-                case BinaryExpression binary:
-                    Visit(binary.Left);
-                    Visit(binary.Right);
-                    return;
-                case InExpression inExpression:
-                    Visit(inExpression.Left);
-                    Visit(inExpression.Right);
-                    return;
-                case GroupExpression group:
-                    for (var i = 0; i < group.Expressions.Count; i++)
-                    {
-                        Visit(group.Expressions[i]);
-                    }
-                    return;
-                case ArrayLiteralExpression array:
-                    for (var i = 0; i < array.Elements.Count; i++)
-                    {
-                        Visit(array.Elements[i]);
-                    }
-                    return;
                 case MapExpression map:
-                    for (var i = 0; i < map.Entries.Count; i++)
-                    {
-                        Visit(map.Entries[i]);
-                    }
-                    return;
-                case MapKeyValueExpression mapEntry:
-                    Visit(mapEntry.Value);
-                    return;
-                case TemplateStringExpression template:
-                    for (var i = 0; i < template.Parts.Count; i++)
-                    {
-                        Visit(template.Parts[i].Expression);
-                    }
-                    return;
+                    if (map.ConstructedType != null && map.Parent is not TypedDocumentExpression)
+                        ValidateConstruction(map);
+                    break;
                 case ReturnStatement returnStatement:
+                    if (returnStatement.Expression != null && TypeReferenceFacts.IsVoid(_function?.ReturnType))
+                        Error("AS2000", "A void function cannot return a value.", returnStatement.Range);
+                    else ValidateValue(_function?.ReturnType, returnStatement.Expression);
                     Visit(returnStatement.Expression);
-                    return;
-                case ThrowStatement throwStatement:
-                    Visit(throwStatement.Expression);
                     return;
                 case DeleteStatement deleteStatement:
                     ValidateAssignmentTarget(deleteStatement.Expression, "Cannot delete readonly builtin member '{0}'.");
                     return;
-                case IfStatement ifStatement:
-                    Visit(ifStatement.Condition);
-                    Visit(ifStatement.Body);
-                    Visit(ifStatement.Else);
+                case ForStatement loop:
+                    PushScope();
+                    if (loop.Initializer is Statement init) Declare(init);
+                    Visit(loop.Initializer);
+                    Visit(loop.Condition);
+                    Visit(loop.Incrementor);
+                    Visit(loop.Body);
+                    PopScope();
                     return;
-                case WhileStatement whileStatement:
-                    Visit(whileStatement.Condition);
-                    Visit(whileStatement.Body);
+                case ForInStatement loop:
+                    Visit(loop.Iterator.Right);
+                    PushScope();
+                    if (loop.Initializer != null)
+                    {
+                        Declare(loop.Initializer);
+                        Visit(loop.Initializer);
+                    }
+                    else ValidateAssignmentTarget(loop.Iterator.Left);
+                    Visit(loop.Body);
+                    PopScope();
                     return;
-                case ForStatement forStatement:
-                    Visit(forStatement.Initializer);
-                    Visit(forStatement.Condition);
-                    Visit(forStatement.Incrementor);
-                    Visit(forStatement.Body);
-                    return;
-                case ForInStatement forInStatement:
-                    Visit(forInStatement.Initializer);
-                    Visit(forInStatement.Iterator);
-                    Visit(forInStatement.Body);
-                    return;
-                case TryStatement tryStatement:
-                    Visit(tryStatement.Body);
-                    Visit(tryStatement.CatchBody);
-                    Visit(tryStatement.FinallyBody);
+                case TryStatement guarded:
+                    Visit(guarded.Body);
+                    if (guarded.CatchBody != null)
+                    {
+                        PushScope();
+                        Declare(guarded.CatchIdentifier, guarded);
+                        Visit(guarded.CatchBody);
+                        PopScope();
+                    }
+                    Visit(guarded.FinallyBody);
                     return;
             }
+
+            // Share the compiler's traversal for all ordinary children. Only
+            // scopes, binding order and write targets need a custom walk.
+            var visitor = new ChildVisitor(this);
+            AstTraversal.VisitChildren(node, ref visitor);
+        }
+
+        private readonly struct ChildVisitor(DiagnosticWalker walker) : IAstChildVisitor
+        {
+            public void Visit(AstNode node) => walker.Visit(node);
         }
 
         private void ValidateDocumentAssignment(TypedDocumentExpression document)
@@ -292,6 +278,11 @@ public sealed class AuroraSemanticAnalyzer
         private void VisitModule(ModuleDeclaration module)
         {
             _module = module;
+            foreach (var type in module.FunctionTypes) ValidateSignature(type.Signature);
+            foreach (var shape in module.Types)
+                foreach (var field in shape.Fields)
+                    if (field.Method != null) ValidateSignature(field.Method.Signature);
+                    else ValidateType(field.Type);
             IndexImports(module);
             PushScope();
             try
@@ -409,8 +400,18 @@ public sealed class AuroraSemanticAnalyzer
                 return;
             }
 
+            if (target is DestructuringPattern pattern)
+            {
+                for (var i = 0; i < pattern.Count; i++) ValidateAssignmentTarget(pattern.TargetAt(i), messageFormat);
+                return;
+            }
             if (target is NameExpression name)
             {
+                var declaration = Lookup(name.Identifier.Value);
+                if (declaration is VariableDeclaration { IsConst: true })
+                    Error("AS2202", $"Cannot assign to constant '{name.Identifier.Value}'.", name.Identifier.Range);
+                else if (declaration is TryStatement or VariableDeclaration { DeclaredType: null, Initializer: NewExpression })
+                    (_reassignedReceivers ??= new()).Add(declaration);
                 ValidatePatternUse(name, write: true);
                 return;
             }
@@ -470,16 +471,29 @@ public sealed class AuroraSemanticAnalyzer
         private bool TryResolveReadonlyBuiltinMember(Expression ownerExpression, Expression propertyExpression, out BuiltinApiMember member)
         {
             member = null!;
-            if (ownerExpression is not NameExpression owner ||
-                propertyExpression is not NameExpression property)
-            {
-                return false;
-            }
+            if (propertyExpression is not NameExpression property) return false;
+            while (ownerExpression is GroupExpression { Expressions.Count: 1 } group)
+                ownerExpression = group.Expressions[0];
 
+            if (ownerExpression is NewExpression created)
+                return IsReadonlyProperty(created, property.Identifier.Value, out member);
+            if (ownerExpression is not NameExpression owner) return false;
             var ownerName = owner.Identifier.Value;
-            if (IsDeclared(ownerName))
+            if (Lookup(ownerName) is { } binding)
             {
-                return false;
+                // An initializer only proves the receiver's type until its first write.
+                if (_reassignedReceivers?.Contains(binding) == true) return false;
+                if (binding is VariableDeclaration { DeclaredType: null, Pattern: null, Initializer: NewExpression init })
+                    return IsReadonlyProperty(init, property.Identifier.Value, out member);
+                var type = binding switch
+                {
+                    TryStatement => "Error",
+                    VariableDeclaration { DeclaredType: { Qualifier: null } declared } => declared.Name,
+                    _ => null
+                };
+                return type != null && !_module.TryGetType(type, out _) &&
+                    _builtins.TryGetPrototypeMember(type, property.Identifier.Value, out member) &&
+                    member.Kind == BuiltinApiKind.Property && member.ReadOnly;
             }
 
             if (_builtinModuleAliases.TryGetValue(ownerName, out var builtinModule))
@@ -493,9 +507,18 @@ public sealed class AuroraSemanticAnalyzer
                 member.ReadOnly;
         }
 
+        private bool IsReadonlyProperty(NewExpression created, string key, out BuiltinApiMember member)
+        {
+            member = null!;
+            return created.Expression.Target is NameExpression constructor &&
+                !IsDeclared(constructor.Identifier.Value) && !_importAliases.Contains(constructor.Identifier.Value) &&
+                _builtins.TryGetPrototypeMember(constructor.Identifier.Value, key, out member) &&
+                member.Kind == BuiltinApiKind.Property && member.ReadOnly;
+        }
+
         private void PushScope()
         {
-            _scopes.Push(new HashSet<string>(StringComparer.Ordinal));
+            _scopes.Push(new Dictionary<string, AstNode>(StringComparer.Ordinal));
         }
 
         private void PopScope()
@@ -505,44 +528,39 @@ public sealed class AuroraSemanticAnalyzer
 
         private void Declare(Statement statement)
         {
-            if (statement is VariableDeclaration variable && variable.Name != null)
+            switch (statement)
             {
-                Declare(variable.Name.Value);
-            }
-            else if (statement is FunctionDeclaration function)
-            {
-                Declare(function);
+                case VariableDeclarationGroup group:
+                    foreach (var declaration in group.Statements) Declare(declaration);
+                    break;
+                case VariableDeclaration { Pattern: DestructuringPattern pattern } variable:
+                    for (var i = 0; i < pattern.Count; i++) Declare(pattern.TargetAt(i)?.Identifier, variable);
+                    break;
+                case VariableDeclaration variable: Declare(variable.Name, variable); break;
+                case FunctionDeclaration function: Declare(function); break;
             }
         }
 
-        private void Declare(FunctionDeclaration function)
+        private void Declare(FunctionDeclaration function) => Declare(function.Name, function);
+
+        private void Declare(Token? name, AstNode declaration)
         {
-            if (function.Name != null)
-            {
-                Declare(function.Name.Value);
-            }
+            if (name == null) return;
+            var scope = _scopes.Peek();
+            var hiddenConstant = declaration is VariableDeclaration and not ParameterDeclaration &&
+                declaration.Parent is not ForInStatement && Lookup(name.Value) is VariableDeclaration { IsConst: true };
+            if (!scope.TryAdd(name.Value, declaration) || hiddenConstant)
+                Error("AS2201", $"Duplicate declaration '{name.Value}'.", name.Range);
         }
 
-        private void Declare(string name)
-        {
-            if (!string.IsNullOrEmpty(name) && _scopes.Count != 0)
-            {
-                _scopes.Peek().Add(name);
-            }
-        }
-
-        private bool IsDeclared(string name)
+        private AstNode? Lookup(string name)
         {
             foreach (var scope in _scopes)
-            {
-                if (scope.Contains(name))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+                if (scope.TryGetValue(name, out var symbol)) return symbol;
+            return null;
         }
+
+        private bool IsDeclared(string name) => Lookup(name) != null;
 
         private static bool IsIncrementOrDecrement(Operator op)
         {

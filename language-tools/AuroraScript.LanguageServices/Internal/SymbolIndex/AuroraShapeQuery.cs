@@ -248,7 +248,7 @@ internal static class AuroraShapeQuery
         return TryResolveType(resolveModule, reference, index, resolvePath, out shape);
     }
 
-    private static bool TryGetField(
+    internal static bool TryGetField(
         AstQueryContext context,
         ModuleDeclaration module,
         AuroraWorkspaceIndex? index,
@@ -257,6 +257,12 @@ internal static class AuroraShapeQuery
         out Token name)
     {
         field = null!;
+        if (context.DestructuredKey is { } key)
+        {
+            name = key;
+            return TryGetShape(context.DestructuredSource, module, index, sourcePath, out var owner) &&
+                owner.TryGetField(key.Value, out field);
+        }
         if (context.Expression is MapKeyValueExpression { Parent: MapExpression { ConstructedType: { } type } } entry)
         {
             name = entry.Key;

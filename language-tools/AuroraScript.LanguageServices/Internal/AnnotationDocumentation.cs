@@ -16,11 +16,8 @@ internal static class AnnotationDocumentation
         LightweightBuiltinHoverQuery.IdentifierToken token;
         if ((uint)offset < (uint)sourceText.Length && IsOperator(sourceText[offset]))
         {
-            var first = offset;
-            var end = offset + 1;
-            while (first > 0 && IsOperator(sourceText[first - 1])) first--;
-            while (end < sourceText.Length && IsOperator(sourceText[end])) end++;
-            token = new(sourceText[first..end], first, end);
+            if (!EditorCursor.TryToken(sourceText, offset, out var op)) return false;
+            token = new(sourceText.Substring(op.Offset, op.Length), op.Offset, op.Offset + op.Length);
         }
         else if (!LightweightBuiltinHoverQuery.TryGetIdentifierAtPosition(sourceText, position, out token))
             return false;
@@ -50,7 +47,7 @@ internal static class AnnotationDocumentation
             if (after.IsEmpty) return false;
             if (keyword == "switch" && (after[0] != '(' || !HasSwitchBody(after) ||
                 prefix.EndsWith("func", StringComparison.Ordinal))) return false;
-            if (keyword == "case" && (after[0] is '=' or '.' or '(' or ';' or ',' || !InsideSwitch(prefix))) return false;
+            if (keyword == "case" && (prefix.IsEmpty || prefix[^1] is not ('{' or ';' or '}') || after[0] is '=' or '.' or '(' or ';' or ',' || !InsideSwitch(prefix))) return false;
             if (keyword == "default" && (after[0] != ':' || !InsideSwitch(prefix))) return false;
         }
         if (keyword == "not")
@@ -103,6 +100,7 @@ internal static class AnnotationDocumentation
                 if (header[j] == ')') parentheses++;
                 if (header[j] != '(' || --parentheses != 0) continue;
                 var name = header[..j].TrimEnd();
+                if (name.Length >= 6 && name[..^6].TrimEnd().EndsWith("func", StringComparison.Ordinal)) return false;
                 return name.EndsWith("switch", StringComparison.Ordinal) &&
                     (name.Length == 6 || !LightweightBuiltinHoverQuery.IsIdentifierPart(name[^7]) && name[^7] != '.');
             }
@@ -127,7 +125,12 @@ internal static class AnnotationDocumentation
         var start = TextPositionMapper.ToOffset(text, position);
         while (start > 0 && LightweightBuiltinHoverQuery.IsIdentifierPart(text[start - 1])) start--;
         var before = text.AsSpan(0, start).TrimEnd();
+        if (!before.IsEmpty && before[^1] == '/')
+            before = LightweightDeclarations.MaskCommentsAndStrings(text).AsSpan(0, start).TrimEnd();
         if (before.IsEmpty || before[^1] is not (';' or '{' or '}' or ':')) return default;
+        if (before[^1] == ':' && !InsideSwitch(before)) return default;
+        if (before[^1] == '{' && before.Length > 1 && before[..^1].TrimEnd() is [.., '=' or ',' or '('])
+            return default;
         var items = locale?.StartsWith("zh", StringComparison.OrdinalIgnoreCase) == true ? Chinese : English;
         return InsideSwitch(before) ? items : items.AsSpan(0, 4);
     }

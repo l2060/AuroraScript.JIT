@@ -325,9 +325,9 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         public bool TryGetDeclarationClassification(int start, out string classification) =>
             _declarationTokens.TryGetValue(start, out classification);
 
-        public bool TryResolveExternal(int position, string name, out string classification)
+        public bool TryResolveExternal(int position, string name, out string classification, out bool shadowed)
         {
-            var shadowed = false;
+            shadowed = false;
             for (var scope = _root.FindInnermost(position); scope != null; scope = scope.Parent)
             {
                 if (!scope.Symbols.TryGetValue(name, out var kind))
@@ -932,6 +932,9 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
         var isGlobalDeclarationFile = IsGlobalDeclarationFileText(text);
         var currentScope = root;
         var bodyScopeSymbols = new Dictionary<int, List<string>>();
+        // Only commas at the declaration's nesting level start another binding.
+        int depth = 0, declarationDepth = -1;
+        Stack<int>? enclosingDeclarations = null;
 
         for (var i = 0; i < text.Length;)
         {
@@ -966,6 +969,16 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             {
                 i = SkipString(text, i, current);
                 continue;
+            }
+
+            if (current is '(' or '[' or '{') depth++;
+            if (current is ')' or ']' or '}') depth--;
+            if (declarationDepth >= 0)
+            {
+                if (current == ',' && depth == declarationDepth)
+                    CollectVariableSymbol(text, i + 1, currentScope, index);
+                if (depth < declarationDepth || current == ';' && depth == declarationDepth)
+                    declarationDepth = enclosingDeclarations?.Count > 0 ? enclosingDeclarations.Pop() : -1;
             }
 
             if (current == '{')
@@ -1034,6 +1047,9 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
                 case "const":
                     if (!PreviousSignificantIdentifierIs(text, start, "declare"))
                     {
+                        if (declarationDepth >= 0 && declarationDepth < depth)
+                            (enclosingDeclarations ??= new Stack<int>()).Push(declarationDepth);
+                        declarationDepth = depth;
                         CollectVariableSymbol(text, i, currentScope, index);
                     }
                     break;
@@ -1280,6 +1296,8 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
                     i++;
                 }
 
+                int after = SkipTrivia(text, i);
+                if (text[start] == '{' && after < end && text[after] == ':') continue;
                 var name = text.Substring(tokenStart, i - tokenStart);
                 scope.Declare(name, LightweightSymbolKind.Local);
                 index.AddLocalDeclarationSpan(tokenStart, i);
@@ -1527,10 +1545,13 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
                 : AuroraSyntaxClassificationTypes.Property;
         }
 
-        if (symbols.TryResolveExternal(start, value, out var externalClassification))
+        if (symbols.TryResolveExternal(start, value, out var externalClassification, out var shadowed))
         {
             return externalClassification;
         }
+
+        if (shadowed)
+            return NextNonWhitespaceIs(text, end, '(') ? AuroraSyntaxClassificationTypes.FunctionCall : string.Empty;
 
         if (BuiltinVariables.Contains(value))
         {

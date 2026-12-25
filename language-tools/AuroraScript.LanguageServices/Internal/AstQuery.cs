@@ -24,6 +24,7 @@ internal static class AstQuery
         return new AstQueryContext
         {
             Expression = state.Expression,
+            DestructuredKey = state.DestructuredKey,
             TypeReference = state.TypeReference,
             TypeQualifier = state.TypeQualifier,
             Name = state.Name,
@@ -121,6 +122,19 @@ internal static class AstQuery
                 Visit(choice.WhenTrue, state);
                 Visit(choice.WhenFalse, state);
                 return;
+            case ObjectDestructuringPattern obj:
+                foreach (var property in obj.Properties)
+                {
+                    if (property.Key is { } key && key.Range.Contains(state.Position) &&
+                        key.Range.Offset != property.Range.Offset)
+                    {
+                        state.Expression = obj;
+                        state.DestructuredKey = key;
+                        return;
+                    }
+                    Visit(property.Target, state);
+                }
+                return;
             case DestructuringPattern pattern:
                 for (var i = 0; i < pattern.Count; i++) Visit(pattern.TargetAt(i), state);
                 return;
@@ -170,8 +184,9 @@ internal static class AstQuery
                 VisitList(map.Entries, state);
                 return;
             case MapKeyValueExpression mapEntry:
-                if (mapEntry.Parent is MapExpression { ConstructedType: not null } or MapExpression { Parent: TypedDocumentExpression } &&
-                    mapEntry.Key.Range.Contains(state.Position))
+                if (mapEntry.Key.Range.Contains(state.Position) &&
+                    (mapEntry.Parent is MapExpression { ConstructedType: not null } or MapExpression { Parent: TypedDocumentExpression } ||
+                     mapEntry.Value is not NameExpression nameValue || nameValue.Identifier.Range.Offset != mapEntry.Key.Range.Offset))
                 {
                     state.Expression = mapEntry;
                     return;
@@ -364,6 +379,7 @@ internal static class AstQuery
 
         public TextPosition Position { get; }
         public Expression? Expression { get; set; }
+        public Token? DestructuredKey { get; set; }
         public Token? TypeReference { get; set; }
         public Token? TypeQualifier { get; set; }
         public NameExpression? Name { get; set; }

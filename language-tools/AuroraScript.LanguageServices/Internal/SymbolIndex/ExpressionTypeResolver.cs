@@ -1,6 +1,7 @@
 using AuroraScript.Compiler;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
+using AuroraScript.Compiler.Ast.Statements;
 using AuroraScript.Compiler.Backend.Code;
 using AuroraScript.Hosting;
 using AuroraScript.Runtime.Types;
@@ -18,7 +19,9 @@ internal sealed class ExpressionTypeResolver
     private readonly ModuleDeclaration _module;
     private readonly AuroraWorkspaceIndex? _workspace;
     private readonly string _modulePath;
-    private readonly AuroraLocalSymbolIndex _locals;
+    private AuroraLocalSymbolIndex? _locals;
+    private AuroraLocalSymbolIndex Locals => _locals ??= AuroraLocalSymbolIndex.Build(
+        new AuroraModuleIndex(_modulePath, string.Empty, _module));
 
     public ExpressionTypeResolver(
         ModuleDeclaration module,
@@ -32,9 +35,12 @@ internal sealed class ExpressionTypeResolver
         _ambient = ambient;
         _workspace = workspace;
         _modulePath = modulePath ?? string.Empty;
-        _locals = AuroraLocalSymbolIndex.Build(
-            new AuroraModuleIndex(_modulePath, string.Empty, module));
+        if (modulePath != null && workspace?.TryGetModule(modulePath) is { } indexed && ReferenceEquals(indexed.Module, module))
+            _locals = indexed.Locals;
     }
+
+    internal ExpressionTypeResolver ForModule(ModuleDeclaration module, string path) =>
+        ReferenceEquals(module, _module) ? this : new ExpressionTypeResolver(module, _builtins, _ambient, _workspace, path);
 
     public string? InferDocumentContract(Expression expression)
     {
@@ -46,12 +52,12 @@ internal sealed class ExpressionTypeResolver
 
     public bool IsLocalReference(NameExpression name)
     {
-        return _locals.IsLocalReference(name);
+        return Locals.IsLocalReference(name);
     }
 
     public bool IsSourceDefinedReference(NameExpression name)
     {
-        if (_locals.IsLocalReference(name) ||
+        if (Locals.IsLocalReference(name) ||
             _module.TryGetContext(name.Identifier.Value, out _) ||
             TryFindModuleVariable(name.Identifier.Value, out _) ||
             TryFindFunction(_module, name.Identifier.Value, out _) ||
@@ -130,6 +136,8 @@ internal sealed class ExpressionTypeResolver
                 });
                 return true;
             case UnaryExpression logical when logical.Operator == Operator.LogicalNot:
+            case BinaryExpression comparison when FlowValueTypeFacts.IsComparison(comparison.Operator):
+            case InExpression:
             case IsExpression:
             case LiteralExpression { Token: BooleanToken }:
                 reference = CreateTypeReference("Boolean");
@@ -155,6 +163,21 @@ internal sealed class ExpressionTypeResolver
                     return true;
                 }
                 return TryResolve(document.Value, visited, out reference, out declaringModule, out declaringPath);
+            case LambdaExpression:
+                reference = CreateTypeReference("Function");
+                return true;
+            case MapExpression { ConstructedType: null }:
+                reference = CreateTypeReference("Object");
+                return true;
+            case ConditionalExpression choice:
+                if (!TryResolve(choice.WhenTrue, new HashSet<Expression>(visited), out var positive, out var branchModule, out var branchPath) ||
+                    !TryResolve(choice.WhenFalse, visited, out var negative, out var otherModule, out _) ||
+                    !positive.RefersToSameType(negative) ||
+                    (branchModule != otherModule && !FlowValueTypeFacts.IsCheckedTypeName(positive.Name))) return false;
+                reference = positive;
+                declaringModule = branchModule;
+                declaringPath = branchPath;
+                return true;
             case MapExpression { ConstructedType: { } constructed }:
                 reference = constructed;
                 return true;
@@ -198,7 +221,7 @@ internal sealed class ExpressionTypeResolver
                     TypedDocumentLiteralConstants.TryGetNumber(element.Index, out var index) &&
                     index >= 0 && index == Math.Truncate(index))
                 {
-                    var variable = _locals.TryGetDeclaration(arrayName, out var local)
+                    var variable = Locals.TryGetDeclaration(arrayName, out var local)
                         ? local as VariableDeclaration
                         : TryFindModuleVariable(arrayName.Identifier.Value, out var global) ? global : null;
                     var initializer = variable?.Initializer;
@@ -211,11 +234,22 @@ internal sealed class ExpressionTypeResolver
                     }
                 }
                 return false;
+            case BinaryExpression coalesce when coalesce.Operator == Operator.Coalesce:
+                if (coalesce.Left is LiteralExpression { Token: NullToken })
+                    return TryResolve(coalesce.Right, visited, out reference, out declaringModule, out declaringPath);
+                if (coalesce.Left is LiteralExpression)
+                    return TryResolve(coalesce.Left, visited, out reference, out declaringModule, out declaringPath);
+                return false;
             case BinaryExpression binary when FlowValueTypeFacts.IsArithmetic(binary.Operator):
                 var lhs = TryResolve(binary.Left, visited, out var left, out _, out _)
                     ? FlowValueTypeFacts.FromCheckedTypeName(left.Name) : FlowValueType.Dynamic;
                 var rhs = TryResolve(binary.Right, visited, out var right, out _, out _)
                     ? FlowValueTypeFacts.FromCheckedTypeName(right.Name) : FlowValueType.Dynamic;
+                if (binary.Operator == Operator.Add && (lhs == FlowValueType.String || rhs == FlowValueType.String))
+                {
+                    reference = CreateTypeReference("String");
+                    return true;
+                }
                 if (lhs == FlowValueType.None || rhs == FlowValueType.None) return false;
                 if (binary.Operator == Operator.Add &&
                     (!FlowValueTypeFacts.IsKnownNumeric(lhs) || !FlowValueTypeFacts.IsKnownNumeric(rhs))) return false;
@@ -250,7 +284,7 @@ internal sealed class ExpressionTypeResolver
         reference = null!;
         declaringModule = _module;
         declaringPath = _modulePath;
-        if (!_locals.TryGetDeclaration(name, out var declaration))
+        if (!Locals.TryGetDeclaration(name, out var declaration))
         {
             if (_module.TryGetContext(name.Identifier.Value, out var context) &&
                 context.DeclaredType != null)
@@ -271,10 +305,15 @@ internal sealed class ExpressionTypeResolver
             else return false;
         }
 
-        if (declaration is not VariableDeclaration variable)
+        if (declaration is TryStatement)
         {
-            return false;
+            reference = CreateTypeReference("Error");
+            return true;
         }
+        if (declaration is not VariableDeclaration variable) return false;
+        if (variable.Pattern is DestructuringPattern)
+            return TryResolveBinding(variable, name.Identifier.Value, visited,
+                out reference, out declaringModule, out declaringPath);
 
         if (variable.DeclaredType != null)
         {
@@ -297,10 +336,70 @@ internal sealed class ExpressionTypeResolver
                 out declaringPath);
     }
 
+    internal string InitialType(VariableDeclaration variable, string name)
+    {
+        if (variable.Initializer == null) return "dynamic";
+        return TryResolveBinding(variable, name, new HashSet<Expression>(), out var type, out _, out _)
+            ? type.DisplayName : "dynamic";
+    }
+
+    private bool TryResolveBinding(VariableDeclaration variable, string name, HashSet<Expression> visited,
+        out TypeReference reference, out ModuleDeclaration declaringModule, out string declaringPath)
+    {
+        reference = null!;
+        declaringModule = _module;
+        declaringPath = _modulePath;
+        if (variable.Initializer is not { } source) return false;
+        if (variable.Pattern is not DestructuringPattern pattern)
+            return TryResolve(source, visited, out reference, out declaringModule, out declaringPath);
+
+        if (source is NameExpression owner)
+        {
+            var declaration = Locals.TryGetDeclaration(owner, out var local)
+                ? local as VariableDeclaration
+                : TryFindModuleVariable(owner.Identifier.Value, out var global) ? global : null;
+            if (declaration is { Pattern: null, Initializer: ArrayLiteralExpression or MapExpression { ConstructedType: null } })
+                source = declaration.Initializer;
+        }
+        for (var i = 0; i < pattern.Count; i++)
+        {
+            if (pattern.TargetAt(i)?.Identifier.Value != name) continue;
+            if (pattern is ObjectDestructuringPattern obj)
+            {
+                if (obj.Properties[i].Key is not { } key)
+                {
+                    reference = CreateTypeReference("Object");
+                    return true;
+                }
+                if (source is MapExpression { ConstructedType: null } map)
+                {
+                    foreach (var item in map.Entries)
+                        if (item is MapKeyValueExpression entry && entry.Key.Value == key.Value)
+                            return TryResolve(entry.Value, visited, out reference, out declaringModule, out declaringPath);
+                    return false;
+                }
+                return TryResolveProperty(source, key.Value, visited, out reference, out declaringModule, out declaringPath);
+            }
+            if (pattern is ArrayDestructuringPattern array && array.Elements[i] is SpreadExpression)
+            {
+                reference = CreateTypeReference("Array");
+                return true;
+            }
+            if (source is ArrayLiteralExpression items && i < items.Elements.Count)
+            {
+                for (var j = 0; j <= i; j++)
+                    if (items.Elements[j] is SpreadExpression) return false;
+                return TryResolve(items.Elements[i], visited, out reference, out declaringModule, out declaringPath);
+            }
+            return false;
+        }
+        return false;
+    }
+
     public ParameterDeclaration? GetParameter(AstQueryContext context)
     {
         if (context.Parameter != null) return context.Parameter;
-        return context.Name != null && _locals.TryGetDeclaration(context.Name, out var declaration)
+        return context.Name != null && Locals.TryGetDeclaration(context.Name, out var declaration)
             ? declaration as ParameterDeclaration
             : null;
     }
@@ -403,7 +502,7 @@ internal sealed class ExpressionTypeResolver
 
         if (call.Target is NameExpression callable)
         {
-            if (_locals.TryGetDeclaration(callable, out var declaration) &&
+            if (Locals.TryGetDeclaration(callable, out var declaration) &&
                 declaration is FunctionDeclaration localFunction &&
                 localFunction.ReturnType != null)
             {
@@ -411,7 +510,7 @@ internal sealed class ExpressionTypeResolver
                 return true;
             }
 
-            if (!_locals.IsLocalReference(callable) &&
+            if (!Locals.IsLocalReference(callable) &&
                 TryFindFunction(_module, callable.Identifier.Value, out var function) &&
                 function.ReturnType != null)
             {
@@ -429,7 +528,7 @@ internal sealed class ExpressionTypeResolver
             }
 
             if (_builtins != null &&
-                !_locals.IsLocalReference(callable) &&
+                !Locals.IsLocalReference(callable) &&
                 _builtins.TryGetGlobal(callable.Identifier.Value, out var global))
             {
                 var type = global.Kind == BuiltinApiKind.Constructor &&
@@ -705,6 +804,15 @@ internal sealed class ExpressionTypeResolver
     {
         for (var i = 0; i < _module.Statements.Count; i++)
         {
+            if (_module.Statements[i] is VariableDeclaration { Pattern: DestructuringPattern pattern } binding)
+            {
+                for (int j = 0; j < pattern.Count; j++)
+                    if (pattern.TargetAt(j)?.Identifier.Value == name)
+                    {
+                        variable = binding;
+                        return true;
+                    }
+            }
             if (_module.Statements[i] is VariableDeclaration candidate &&
                 candidate.Name != null &&
                 StringComparer.Ordinal.Equals(candidate.Name.Value, name))

@@ -4,7 +4,6 @@ using AuroraScript.LanguageServices.Text;
 using System;
 using System.Collections.Generic;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace AuroraScript.LanguageServices.Internal;
 
@@ -14,7 +13,6 @@ internal sealed class BuiltinDefinitionDocuments
 
     private const string MemberIndent = "    ";
 
-    private static readonly Regex TypeTokenPattern = new("[A-Za-z_$][A-Za-z0-9_$]*", RegexOptions.Compiled);
     private static readonly string[] SyntheticTypeNames =
     {
         "Function"
@@ -632,18 +630,20 @@ internal sealed class BuiltinDefinitionDocuments
         var startCharacter = builder.Character;
         builder.Append(type);
 
-        foreach (Match match in TypeTokenPattern.Matches(type))
+        // The formatter emits ASCII type identifiers, including nested generic
+        // arguments. Reuse the catalog's canonical string for each reference.
+        var known = _knownTypes.GetAlternateLookup<ReadOnlySpan<char>>();
+        for (int i = 0; i < type.Length;)
         {
-            var token = match.Value;
-            if (!_knownTypes.Contains(token))
-            {
-                continue;
-            }
-
-            builtinReferences.Add(new BuiltinReference(
-                token,
-                Range(uri, startLine, startCharacter + match.Index, match.Length)));
+            if (!IsStart(type[i])) { i++; continue; }
+            int start = i++;
+            while (i < type.Length && (IsStart(type[i]) || char.IsAsciiDigit(type[i]))) i++;
+            if (known.TryGetValue(type.AsSpan(start, i - start), out var token))
+                builtinReferences.Add(new BuiltinReference(
+                    token, Range(uri, startLine, startCharacter + start, i - start)));
         }
+
+        static bool IsStart(char c) => char.IsAsciiLetter(c) || c is '_' or '$';
     }
 
     private void AppendType(

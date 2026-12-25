@@ -213,6 +213,23 @@ namespace AuroraScript.Compiler.Analyzer
             this.Position = 0;
         }
 
+        // Lex an interpolation directly in the parent buffer. Token offsets, including
+        // nested diagnostics, must stay in the coordinate system of the source file.
+        internal AuroraLexer(AuroraLexer parent, int start, int length, int line, int column)
+        {
+            BaseDirectory = parent.BaseDirectory;
+            SourceReference = parent.SourceReference;
+            FullPath = parent.FullPath;
+            FileName = parent.FileName;
+            InputData = parent.InputData;
+            Offset = readOffset = start;
+            bufferLength = length;
+            LineNumber = line;
+            ColumnNumber = column;
+            tokens = new LexTokenBuffer(GetTokenChunkSize(length));
+            ParseTokens();
+        }
+
         private static int GetTokenChunkSize(int sourceLength)
         {
             if (sourceLength < 64) return 8;

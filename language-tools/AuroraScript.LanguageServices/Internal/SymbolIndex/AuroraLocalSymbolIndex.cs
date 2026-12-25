@@ -118,6 +118,31 @@ internal sealed class AuroraLocalSymbolIndex
         return true;
     }
 
+    public bool HasNameAt(TextPosition position, string name)
+    {
+        if (!TryGetScope(position, out var scope)) return false;
+        for (var current = scope; current != null; current = current.Parent)
+        {
+            if (current.Declarations.ContainsKey(name)) return true;
+            if (current.Patterns != null)
+                foreach (var match in current.Patterns)
+                    if (match.Name == name && match.IsVisible(position)) return true;
+        }
+        return false;
+    }
+
+    public bool ConflictsWithRename(TextPosition position, string newName)
+    {
+        if (!TryResolveSymbol(position, true, out var symbol) || symbol.Name == newName) return false;
+        // A nested declaration can capture a use. A renamed outer declaration
+        // can also capture an existing use of a global or enclosing variable.
+        if (symbol.Scope.Declarations.ContainsKey(newName)) return true;
+        foreach (var pair in _references)
+            if (pair.Value == symbol && HasNameAt(TextRange.FromSourceSpan(pair.Key.Identifier.Range).Start, newName))
+                return true;
+        return symbol.Scope.Owner is { } owner && _module.Bindings.ReadsName(owner.Range, newName);
+    }
+
     public bool TryGetRenameReferences(
         TextPosition position,
         out IReadOnlyList<ReferenceLocation> references)
@@ -351,7 +376,8 @@ internal sealed class AuroraLocalSymbolIndex
         }
 
         var catchScope = CreateScope(scope, statement.CatchBody ?? statement);
-        Declare(catchScope, statement.CatchVariable, null, LocalSymbolKind.Variable);
+        Declare(catchScope, statement.CatchVariable, TextRange.FromSourceSpan(statement.CatchIdentifier.Range),
+            LocalSymbolKind.Variable, statement);
         if (statement.CatchBody is BlockStatement block)
         {
             for (var i = 0; i < block.Functions.Count; i++)
@@ -382,32 +408,11 @@ internal sealed class AuroraLocalSymbolIndex
             return;
         }
 
-        DeclarePattern(scope, variable.Pattern, kind);
-    }
-
-    private void DeclarePattern(LocalScope scope, Expression? pattern, LocalSymbolKind kind = LocalSymbolKind.Variable)
-    {
-        switch (pattern)
+        if (variable.Pattern is not DestructuringPattern pattern) return;
+        for (int i = 0; i < pattern.Count; i++)
         {
-            case NameExpression name:
-                Declare(scope, name.Identifier.Value, TextRange.FromSourceSpan(name.Identifier.Range), kind);
-                return;
-            case SpreadExpression { Expression: NameExpression spreadName }:
-                Declare(scope, spreadName.Identifier.Value, TextRange.FromSourceSpan(spreadName.Identifier.Range), kind);
-                return;
-            case ObjectDestructuringPattern objectPattern:
-                for (var i = 0; i < objectPattern.Properties.Count; i++)
-                {
-                    var property = objectPattern.Properties[i];
-                    Declare(scope, property.Value, TextRange.FromSourceSpan(property.Range), kind);
-                }
-                return;
-            case ArrayDestructuringPattern arrayPattern:
-                for (var i = 0; i < arrayPattern.Elements.Count; i++)
-                {
-                    DeclarePattern(scope, arrayPattern.Elements[i], kind);
-                }
-                return;
+            if (pattern.TargetAt(i)?.Identifier is { } target)
+                Declare(scope, target.Value, TextRange.FromSourceSpan(target.Range), kind, variable);
         }
     }
 

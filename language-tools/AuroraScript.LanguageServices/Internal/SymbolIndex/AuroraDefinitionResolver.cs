@@ -35,21 +35,14 @@ internal static class AuroraDefinitionResolver
         }
 
         var context = AstQuery.Find(module.Module, position);
-        if (context == null)
-        {
-            return null;
-        }
-
-        if (AuroraShapeQuery.TryGetFieldDefinition(index, module, context, out var shapeFieldDefinition))
-        {
+        if (context != null && AuroraShapeQuery.TryGetFieldDefinition(index, module, context, out var shapeFieldDefinition))
             return shapeFieldDefinition;
-        }
-
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
-        if (localIndex.TryGetDefinition(position, out var localDefinition))
-        {
-            return localDefinition;
-        }
+        var localIndex = module.Locals;
+        if (localIndex.TryGetDefinition(position, out var localDefinition)) return localDefinition;
+        if (context == null) return null;
+        if (context.Expression is not MapKeyValueExpression &&
+            AuroraObjectMemberIndex.LiteralMember(module, context) is { } member)
+            return new DefinitionLocation(module.Path, TextRange.FromSourceSpan(member.Key.Range));
 
         if (context.PropertyAccess != null &&
             context.IsOnPropertyName &&
@@ -74,6 +67,7 @@ internal static class AuroraDefinitionResolver
 
         if (context.PropertyAccess != null &&
             context.IsOnPropertyName &&
+            !module.IsLocalReceiver(context.PropertyAccess) &&
             TryResolveImportedMember(index, module, context.PropertyAccess, out var importedMember))
         {
             return ToLocation(importedMember);
@@ -230,7 +224,7 @@ internal static class AuroraDefinitionResolver
             AddObjectCompletion(items, seen, member);
         }
 
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         if (TryFindOwnerInitializer(module, localIndex, ownerName, position, out var initializer) &&
             TryResolveCallTarget(index, module, initializer, out var targetModule, out var function))
         {

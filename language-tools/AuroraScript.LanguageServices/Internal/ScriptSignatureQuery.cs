@@ -53,7 +53,7 @@ internal static class ScriptSignatureQuery
             return null;
         }
 
-        ScriptDocumentationQuery.TryGetHoverAtDefinition(
+        new ScriptDocumentationQuery().TryGetHoverAtDefinition(
             targetModule.Module,
             targetModule.Path,
             targetModule.Text,

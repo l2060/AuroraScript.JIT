@@ -4990,6 +4990,21 @@
         }
       }
     },
+    "Error": {
+      "message": {
+        "kind": "property",
+        "returns": "string",
+        "writable": false,
+        "notes": {
+          "en": [
+            "The error message. This instance property is read-only."
+          ],
+          "zh-CN": [
+            "错误消息，只读实例属性。"
+          ]
+        }
+      }
+    },
     "HashMap": {
       "has": {
         "kind": "method",

@@ -26,23 +26,18 @@ internal static class AuroraRenameResolver
             return RenameResult.Fail("Document is not available in the workspace index.");
         }
 
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
-        if (localIndex.TryGetRenameReferences(position, out var localReferences))
-        {
-            return RenameResult.Ok(ToWorkspaceEdits(localReferences, newName));
-        }
-
-        var moduleReferences = AuroraReferenceResolver.Resolve(index, path, position, includeDeclaration: true);
-        if (moduleReferences.Count == 0)
-        {
+        var local = module.Locals.TryGetRenameReferences(position, out var references);
+        var field = local ? null : AuroraReferenceResolver.FieldAt(index, module, position);
+        if (!local)
+            references = AuroraReferenceResolver.Resolve(index, path, position, includeDeclaration: true, forRename: true);
+        if (references.Count == 0)
             return RenameResult.Fail("No renameable symbol found at the requested position.");
-        }
 
-        return RenameResult.Ok(ToWorkspaceEdits(moduleReferences, newName));
-    }
+        if (local && module.Locals.ConflictsWithRename(position, newName) ||
+            field?.Parent is Compiler.Ast.TypeDeclaration type && type.TryGetField(newName, out var other) && other != field)
+            return RenameResult.Fail($"Renaming to '{newName}' would change an existing binding.");
 
-    private static IReadOnlyList<WorkspaceTextEdit> ToWorkspaceEdits(IReadOnlyList<ReferenceLocation> references, string newName)
-    {
+        string? original = null;
         var changes = new Dictionary<string, List<TextEdit>>(PathComparer);
         var seen = new HashSet<EditKey>();
         for (var i = 0; i < references.Count; i++)
@@ -53,13 +48,29 @@ internal static class AuroraRenameResolver
                 continue;
             }
 
+            if (index.TryGetModule(reference.Path) is not { } owner)
+                return RenameResult.Fail("Cannot verify the declaration source.");
+            var start = TextPositionMapper.ToOffset(owner.Text, reference.Range.Start);
+            var end = TextPositionMapper.ToOffset(owner.Text, reference.Range.End);
+            if (start >= end || end > owner.Text.Length)
+                return RenameResult.Fail("Invalid reference range.");
+            original ??= owner.Text[start..end];
+            if (!IsValidIdentifier(original) || !owner.Text.AsSpan(start, end - start).SequenceEqual(original))
+                return RenameResult.Fail("A reference does not match the declaration. No changes were applied.");
+            if (!local && field == null && newName != original &&
+                (owner.Symbols.ContainsKey(newName) || owner.ImportsByAlias.ContainsKey(newName) ||
+                 owner.Locals.HasNameAt(reference.Range.Start, newName)))
+                return RenameResult.Fail($"The name '{newName}' is already in use.");
             if (!changes.TryGetValue(reference.Path, out var edits))
             {
                 edits = new List<TextEdit>();
                 changes.Add(reference.Path, edits);
             }
 
-            edits.Add(new TextEdit(reference.Range, newName));
+            var replacement = owner.Bindings.IsShorthand(reference.Range.Start) && newName != original
+                ? field == null ? $"{original}: {newName}" : $"{newName}: {original}"
+                : newName;
+            edits.Add(new TextEdit(reference.Range, replacement));
         }
 
         var result = new List<WorkspaceTextEdit>(changes.Count);
@@ -68,7 +79,7 @@ internal static class AuroraRenameResolver
             result.Add(new WorkspaceTextEdit(pair.Key, pair.Value));
         }
 
-        return result;
+        return RenameResult.Ok(result);
     }
 
     private static bool IsValidIdentifier(string value)

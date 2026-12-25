@@ -953,57 +953,53 @@ namespace AuroraScript.Compiler.Analyzer
         {
             var source = this.Lexer.InputData;
             var raw = source.AsSpan(token.Range.Offset + 1, token.Range.Length - 2);
+            var line = token.Range.StartLine;
+            var column = token.Range.StartColumn + 1;
+            int scanned = 0;
 
             int i = 0;
-            var sb = new StringBuilder();
+            int literalStart = 0;
+            StringBuilder escaped = null;
             var parts = new List<TemplateStringPart>();
             var hasExpression = false;
 
-            void AddStringPart()
+            // Materialize each literal exactly once. Only escape sequences
+            // need a buffer, which can be reused across interpolations.
+            void AddStringPart(ReadOnlySpan<char> tail)
             {
-                if (sb.Length > 0)
+                if (escaped != null && escaped.Length != 0)
                 {
-                    var str = sb.ToString();
-                    sb.Clear();
-                    parts.Add(new TemplateStringPart(str));
+                    escaped.Append(tail);
+                    parts.Add(new TemplateStringPart(escaped.ToString()));
+                    escaped.Clear();
+                }
+                else if (!tail.IsEmpty)
+                {
+                    parts.Add(new TemplateStringPart(tail.ToString()));
                 }
             }
 
             while (i < raw.Length)
             {
                 char c = raw[i];
-                if (c == '\\')
+                if (c == '\\' && i + 1 < raw.Length)
                 {
-                    if (i + 1 < raw.Length)
+                    escaped ??= new StringBuilder();
+                    escaped.Append(raw.Slice(literalStart, i - literalStart));
+                    escaped.Append(raw[i + 1] switch
                     {
-                        char next = raw[i + 1];
-                        switch (next)
-                        {
-                            case 'n': sb.Append('\n'); break;
-                            case 'r': sb.Append('\r'); break;
-                            case 't': sb.Append('\t'); break;
-                            case '\\': sb.Append('\\'); break;
-                            case '`': sb.Append('`'); break;
-                            case '{': sb.Append('{'); break;
-                            case '}': sb.Append('}'); break;
-                            case '$': sb.Append('$'); break;
-                            case '"': sb.Append('"'); break;
-                            case '\'': sb.Append('\''); break;
-                            default: sb.Append(next); break;
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    else
-                    {
-                        sb.Append('\\');
-                        i++;
-                        continue;
-                    }
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        var other => other
+                    });
+                    i += 2;
+                    literalStart = i;
+                    continue;
                 }
-                else if (c == '$' && i + 1 < raw.Length && raw[i + 1] == '{')
+                if (c == '$' && i + 1 < raw.Length && raw[i + 1] == '{')
                 {
-                    AddStringPart();
+                    AddStringPart(raw.Slice(literalStart, i - literalStart));
 
                     // Found ${, need to find matching }
                     int exprStart = i + 2;
@@ -1031,10 +1027,25 @@ namespace AuroraScript.Compiler.Analyzer
                     }
 
                     var expressionSource = raw.Slice(exprStart, exprEnd - exprStart);
-                    if (!TryParseTemplateIdentifier(expressionSource, token.Range, out var expr))
+                    var trimmed = expressionSource.TrimStart();
+                    var start = exprEnd - trimmed.Length;
+                    if (token.Range.StartLine == token.Range.EndLine)
+                        column = token.Range.StartColumn + 1 + start;
+                    else
                     {
-                        string exprText = expressionSource.ToString();
-                        using var subLexer = new AuroraLexer(this.Lexer.BaseDirectory, new MemorySource(this.Lexer.BaseDirectory, this.Lexer.FullPath, exprText));
+                        while (scanned < start)
+                        {
+                            var ch = raw[scanned++];
+                            if (ch is not ('\r' or '\n')) { column++; continue; }
+                            if (ch == '\r' && scanned < start && raw[scanned] == '\n') scanned++;
+                            line++;
+                            column = 1;
+                        }
+                    }
+                    var offset = token.Range.Offset + 1 + start;
+                    if (!TryParseTemplateIdentifier(trimmed.TrimEnd(), offset, line, column, out var expr))
+                    {
+                        using var subLexer = new AuroraLexer(Lexer, offset, trimmed.Length, line, column);
                         var subParser = new AuroraParser(subLexer, _options)
                         {
                             IsExternalTDocType = IsKnownTDocType,
@@ -1051,21 +1062,15 @@ namespace AuroraScript.Compiler.Analyzer
                         }
                     }
 
-                    if (expr != null)
-                    {
-                        parts.Add(new TemplateStringPart(expr));
-                        hasExpression = true;
-                    }
-
-                    i = exprEnd + 1; // Move past }
+                    parts.Add(new TemplateStringPart(expr));
+                    hasExpression = true;
+                    literalStart = i = exprEnd + 1;
                     continue;
                 }
-
-                sb.Append(c);
                 i++;
             }
 
-            AddStringPart();
+            AddStringPart(raw.Slice(literalStart));
 
             if (!hasExpression)
             {
@@ -1073,7 +1078,7 @@ namespace AuroraScript.Compiler.Analyzer
                 return SetRange(new LiteralExpression(new StringToken() { Value = text }), token.Range, token.Range);
             }
 
-            return SetRange(new TemplateStringExpression(parts), token.Range, token.Range);
+            return SetRange(new TemplateStringExpression(parts.ToArray()), token.Range, token.Range);
         }
 
         // ===================================
@@ -1108,10 +1113,9 @@ namespace AuroraScript.Compiler.Analyzer
             return false;
         }
 
-        private bool TryParseTemplateIdentifier(ReadOnlySpan<char> expressionSource, SourceSpan range, out Expression expression)
+        private bool TryParseTemplateIdentifier(ReadOnlySpan<char> source, int offset, int line, int column, out Expression expression)
         {
             expression = null;
-            var source = expressionSource.Trim();
             if (source.Length == 0 || !IsIdentifierStart(source[0]) || Symbols.FromSpan(source) != null)
             {
                 return false;
@@ -1125,8 +1129,13 @@ namespace AuroraScript.Compiler.Analyzer
                 }
             }
 
+            var range = new SourceSpan
+            {
+                FileName = Lexer.FullPath, Offset = offset, Length = source.Length,
+                StartLine = line, StartColumn = column, EndLine = line, EndColumn = column + source.Length
+            };
             var token = new IdentifierToken { Value = source.ToString(), Range = range };
-            expression = SetRange(new NameExpression(token), range, range);
+            expression = new NameExpression(token) { Range = range };
             return true;
         }
 
@@ -2200,7 +2209,7 @@ namespace AuroraScript.Compiler.Analyzer
             var range = this.Lexer.NextRangeOfKind(Symbols.KW_TRY);
 
             var body = this.ParseBlock();
-            string catchVar = null;
+            Token catchVar = null;
             Statement catchBody = null;
             Statement finallyBody = null;
             var hasRethrow = false;
@@ -2211,8 +2220,7 @@ namespace AuroraScript.Compiler.Analyzer
                 if (this.Lexer.TestSymbol(Symbols.PT_LEFTPARENTHESIS))
                 {
                     this.Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
-                    var catchToken = this.Lexer.NextOfKind<IdentifierToken>();
-                    catchVar = catchToken.Value;
+                    catchVar = this.Lexer.NextOfKind<IdentifierToken>();
                     this.Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
                 }
                 var outerRethrow = _catchHasRethrow;
@@ -3313,57 +3321,6 @@ namespace AuroraScript.Compiler.Analyzer
         {
             if (node != null) node.Range = MergeRanges(start, end);
             return node;
-        }
-
-        private static void FixRange(AstNode node, SourceSpan range)
-        {
-            if (node == null) return;
-            node.Range = range;
-            if (node is ConditionalExpression conditional)
-            {
-                FixRange(conditional.Condition, range);
-                FixRange(conditional.WhenTrue, range);
-                FixRange(conditional.WhenFalse, range);
-            }
-            else if (node is BinaryExpression binary)
-            {
-                FixRange(binary.Left, range);
-                FixRange(binary.Right, range);
-            }
-            else if (node is UnaryExpression unary)
-            {
-                FixRange(unary.Expression, range);
-            }
-            else if (node is FunctionCallExpression call)
-            {
-                FixRange(call.Target, range);
-                if (call.Arguments != null)
-                {
-                    foreach (var arg in call.Arguments) FixRange(arg, range);
-                }
-            }
-            else if (node is GroupExpression group)
-            {
-                FixRange(group.Expression, range);
-            }
-            else if (node is GetPropertyExpression getProp)
-            {
-                FixRange(getProp.Object, range);
-                FixRange(getProp.Property, range);
-            }
-            else if (node is GetElementExpression getEle)
-            {
-                FixRange(getEle.Object, range);
-                FixRange(getEle.Index, range);
-            }
-            else if (node is MapExpression map)
-            {
-                for (int i = 0; i < map.Entries.Count; i++) FixRange(map.Entries[i], range);
-            }
-            else if (node is MapKeyValueExpression kv)
-            {
-                FixRange(kv.Value, range);
-            }
         }
     }
 }

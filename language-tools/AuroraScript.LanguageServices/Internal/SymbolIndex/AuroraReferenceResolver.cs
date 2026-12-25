@@ -1,3 +1,5 @@
+using AuroraScript.Compiler;
+using AuroraScript.Compiler.Backend.Traversal;
 using AuroraScript.Compiler.Ast;
 using AuroraScript.Compiler.Ast.Expressions;
 using AuroraScript.Compiler.Ast.Statements;
@@ -14,7 +16,9 @@ internal static class AuroraReferenceResolver
         AuroraWorkspaceIndex index,
         string path,
         TextPosition position,
-        bool includeDeclaration)
+        bool includeDeclaration,
+        bool documentOnly = false,
+        bool forRename = false)
     {
         var module = index.TryGetModule(path);
         if (module == null)
@@ -22,29 +26,100 @@ internal static class AuroraReferenceResolver
             return Array.Empty<ReferenceLocation>();
         }
 
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         if (localIndex.TryGetReferences(position, includeDeclaration, out var localReferences))
         {
             return localReferences;
         }
 
+        if (FieldAt(index, module, position) is { } field)
+            return FieldReferences(index, field, includeDeclaration, documentOnly ? module : null);
+
         if (!TryResolveTarget(index, module, position, out var target))
         {
+            // An untyped object can escape through an alias. Direct references
+            // are useful for navigation, but cannot prove a rename is complete.
+            if (!forRename && AstQuery.Find(module.Module, position) is { } context &&
+                AuroraObjectMemberIndex.LiteralMember(module, context) is { } literal)
+            {
+                var matches = new List<ReferenceLocation>();
+                foreach (var (key, site) in module.Bindings.Members)
+                {
+                    if (key.Value != literal.Key.Value || (!includeDeclaration && site == literal)) continue;
+                    if (AuroraObjectMemberIndex.LiteralMember(module, MemberContext(key, site)) == literal)
+                        matches.Add(new ReferenceLocation(module.Path, TextRange.FromSourceSpan(key.Range)));
+                }
+                return matches;
+            }
             return Array.Empty<ReferenceLocation>();
         }
 
         var references = new List<ReferenceLocation>();
-        if (includeDeclaration)
+        if (includeDeclaration && (!documentOnly || PathComparer.Equals(target.Symbol.FilePath, module.Path)))
         {
             references.Add(ToReference(target.Symbol));
         }
 
-        foreach (var pair in index.Modules)
-        {
-            CollectModuleReferences(index, pair.Value, target, references);
-        }
+        if (documentOnly)
+            CollectModuleReferences(index, module, target, references);
+        else
+            foreach (var current in index.Modules.Values)
+                CollectModuleReferences(index, current, target, references);
 
         return references;
+    }
+
+    internal static TypeFieldDeclaration? FieldAt(AuroraWorkspaceIndex index, AuroraModuleIndex module,
+        TextPosition position)
+    {
+        foreach (var type in module.Module.Types)
+            foreach (var field in type.Fields)
+                if (field.Name.Range.Contains(position)) return field;
+        var context = AstQuery.Find(module.Module, position);
+        return context != null && AuroraShapeQuery.TryGetField(context, module.Module, index, module.Path,
+            out var member, out _) ? member : null;
+    }
+
+    private static List<ReferenceLocation> FieldReferences(AuroraWorkspaceIndex index, TypeFieldDeclaration field,
+        bool includeDeclaration, AuroraModuleIndex? document)
+    {
+        var result = new List<ReferenceLocation>();
+        if (includeDeclaration && (document == null || PathComparer.Equals(document.Path, field.Name.Range.FileName)))
+            result.Add(new ReferenceLocation(field.Name.Range.FileName, TextRange.FromSourceSpan(field.Name.Range)));
+        if (document != null)
+            CollectFields(document);
+        else
+            foreach (var module in index.Modules.Values) CollectFields(module);
+        return result;
+
+        void CollectFields(AuroraModuleIndex module)
+        {
+            foreach (var (key, site) in module.Bindings.Members)
+            {
+                if (key.Value != field.Name.Value) continue;
+                var context = MemberContext(key, site);
+                if (AuroraShapeQuery.TryGetField(context, module.Module, index, module.Path, out var found, out _) &&
+                    ReferenceEquals(found, field))
+                    result.Add(new ReferenceLocation(module.Path, TextRange.FromSourceSpan(key.Range)));
+            }
+        }
+    }
+
+    private static AstQueryContext MemberContext(Token key, Expression site) => new()
+    {
+        Expression = site,
+        PropertyAccess = site as PropertyAccessExpression,
+        IsOnPropertyName = site is PropertyAccessExpression,
+        DestructuredKey = site is ObjectDestructuringPattern ? key : null
+    };
+
+    internal static AuroraSymbolInfo? ResolveType(AuroraWorkspaceIndex index, AuroraModuleIndex module, Token name, Token? qualifier)
+    {
+        if (qualifier == null)
+            return module.Symbols.TryGetValue(name.Value, out var local) && local.Kind == AuroraSymbolKind.Type ? local : null;
+        return module.ImportsByAlias.TryGetValue(qualifier.Value, out var import) &&
+            index.TryGetModule(import.TargetPath) is { } imported &&
+            imported.Exports.TryGetValue(name.Value, out var exported) && exported.Kind == AuroraSymbolKind.Type ? exported : null;
     }
 
     private static bool TryResolveTarget(
@@ -73,8 +148,21 @@ internal static class AuroraReferenceResolver
             return false;
         }
 
+        if (context.TypeReference != null &&
+            ResolveType(index, module, context.TypeReference, context.TypeQualifier) is { } type)
+        {
+            if (context.TypeQualifier?.Range.Contains(position) == true)
+            {
+                var alias = module.ImportsByAlias[context.TypeQualifier.Value];
+                return TryResolveTarget(index, module, alias.AliasRange.Start, out target);
+            }
+            target = AuroraResolvedSymbol.FromSymbol(type);
+            return true;
+        }
+
         if (context.PropertyAccess != null &&
             context.IsOnPropertyName &&
+            !module.IsLocalReceiver(context.PropertyAccess) &&
             TryResolveImportedMember(index, module, context.PropertyAccess, out var imported))
         {
             target = AuroraResolvedSymbol.FromSymbol(imported);
@@ -172,7 +260,19 @@ internal static class AuroraReferenceResolver
         AuroraResolvedSymbol target,
         List<ReferenceLocation> references)
     {
-        var collector = new Collector(index, module, target, references, AuroraLocalSymbolIndex.Build(module));
+        if (target.Symbol.Kind == AuroraSymbolKind.Type || target.ImportAlias != null)
+        {
+            foreach (var type in module.Bindings.Types)
+            {
+                var token = target.ImportAlias == null ? type.Token : type.Qualifier;
+                if (token == null || token.Value != target.Symbol.Name) continue;
+                if (target.ImportAlias != null ? module.Path == target.Symbol.FilePath :
+                    ResolveType(index, module, type.Token, type.Qualifier) == target.Symbol)
+                    references.Add(new ReferenceLocation(module.Path, TextRange.FromSourceSpan(token.Range)));
+            }
+            if (target.Symbol.Kind == AuroraSymbolKind.Type) return;
+        }
+        var collector = new Collector(index, module, target, references, module.Locals);
         collector.Visit(module.Module);
     }
 
@@ -273,7 +373,7 @@ internal static class AuroraReferenceResolver
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
-    private sealed class Collector
+    private struct Collector : IAstChildVisitor
     {
         private readonly AuroraWorkspaceIndex _index;
         private readonly AuroraModuleIndex _module;
@@ -295,158 +395,22 @@ internal static class AuroraReferenceResolver
             _localIndex = localIndex;
         }
 
-        public void Visit(AstNode? node)
+        public void Visit(AstNode node)
         {
-            if (node == null)
-            {
-                return;
-            }
-
             switch (node)
             {
-                case ModuleDeclaration module:
-                    for (var i = 0; i < module.Statements.Count; i++) Visit(module.Statements[i]);
-                    for (var i = 0; i < module.Functions.Count; i++) Visit(module.Functions[i]);
-                    return;
-                case BlockStatement block:
-                    for (var i = 0; i < block.Functions.Count; i++) Visit(block.Functions[i]);
-                    for (var i = 0; i < block.Statements.Count; i++) Visit(block.Statements[i]);
-                    return;
-                case FunctionDeclaration function:
-                    for (var i = 0; i < function.Parameters.Count; i++) Visit(function.Parameters[i].Initializer);
-                    Visit(function.Body);
-                    return;
                 case VariableDeclaration variable:
-                    Visit(variable.Initializer);
-                    return;
-                case ExpressionStatement statement:
-                    Visit(statement.Expression);
+                    if (variable.Initializer != null) Visit(variable.Initializer);
                     return;
                 case NameExpression name:
                     VisitName(name);
                     return;
-                case GetPropertyExpression property:
+                case PropertyAccessExpression property:
                     VisitProperty(property);
+                    if (property is SetPropertyExpression setter) Visit(setter.Value);
                     return;
-                case FunctionCallExpression call:
-                    Visit(call.Target);
-                    for (var i = 0; i < call.Arguments.Count; i++) Visit(call.Arguments[i]);
-                    return;
-                case NewExpression newExpression:
-                    Visit(newExpression.Expression);
-                    return;
-                case IsExpression test:
-                    Visit(test.Value);
-                    return;
-                case ConditionalExpression choice:
-                    Visit(choice.Condition);
-                    Visit(choice.WhenTrue);
-                    Visit(choice.WhenFalse);
-                    return;
-                case DestructuringPattern pattern:
-                    for (var i = 0; i < pattern.Count; i++) Visit(pattern.TargetAt(i));
-                    return;
-                case AssignmentExpression assignment:
-                    Visit(assignment.Left);
-                    Visit(assignment.Right);
-                    return;
-                case CompoundExpression compound:
-                    Visit(compound.Left);
-                    Visit(compound.Right);
-                    return;
-                case BinaryExpression binary:
-                    Visit(binary.Left);
-                    Visit(binary.Right);
-                    return;
-                case IncludedExpression included:
-                    Visit(included.Left);
-                    Visit(included.Right);
-                    return;
-                case InExpression inExpression:
-                    Visit(inExpression.Left);
-                    Visit(inExpression.Right);
-                    return;
-                case UnaryExpression unary:
-                    Visit(unary.Expression);
-                    return;
-                case PrefixUnaryExpression unary:
-                    Visit(unary.Expression);
-                    return;
-                case GetElementExpression getElement:
-                    Visit(getElement.Object);
-                    Visit(getElement.Index);
-                    return;
-                case SetPropertyExpression setProperty:
-                    VisitProperty(setProperty);
-                    Visit(setProperty.Value);
-                    return;
-                case SetElementExpression setElement:
-                    Visit(setElement.Object);
-                    Visit(setElement.Index);
-                    Visit(setElement.Value);
-                    return;
-                case GroupExpression group:
-                    for (var i = 0; i < group.Expressions.Count; i++) Visit(group.Expressions[i]);
-                    return;
-                case ArrayLiteralExpression array:
-                    for (var i = 0; i < array.Elements.Count; i++) Visit(array.Elements[i]);
-                    return;
-                case TypedDocumentExpression document:
-                    Visit(document.Value);
-                    return;
-                case MapExpression map:
-                    for (var i = 0; i < map.Entries.Count; i++) Visit(map.Entries[i]);
-                    return;
-                case MapKeyValueExpression mapEntry:
-                    Visit(mapEntry.Value);
-                    return;
-                case TemplateStringExpression template:
-                    for (var i = 0; i < template.Parts.Count; i++) Visit(template.Parts[i].Expression);
-                    return;
-                case LambdaExpression lambda:
-                    Visit(lambda.Function);
-                    return;
-                case ReturnStatement returnStatement:
-                    Visit(returnStatement.Expression);
-                    return;
-                case ThrowStatement throwStatement:
-                    Visit(throwStatement.Expression);
-                    return;
-                case DeleteStatement deleteStatement:
-                    Visit(deleteStatement.Expression);
-                    return;
-                case IfStatement ifStatement:
-                    Visit(ifStatement.Condition);
-                    Visit(ifStatement.Body);
-                    Visit(ifStatement.Else);
-                    return;
-                case SwitchStatement selection:
-                    Visit(selection.Selector);
-                    foreach (var arm in selection.Arms)
-                    {
-                        foreach (var label in arm.Labels) Visit(label);
-                        Visit(arm.Body);
-                    }
-                    return;
-                case WhileStatement whileStatement:
-                    Visit(whileStatement.Condition);
-                    Visit(whileStatement.Body);
-                    return;
-                case ForStatement forStatement:
-                    Visit(forStatement.Initializer);
-                    Visit(forStatement.Condition);
-                    Visit(forStatement.Incrementor);
-                    Visit(forStatement.Body);
-                    return;
-                case ForInStatement forInStatement:
-                    Visit(forInStatement.Initializer);
-                    Visit(forInStatement.Iterator);
-                    Visit(forInStatement.Body);
-                    return;
-                case TryStatement tryStatement:
-                    Visit(tryStatement.Body);
-                    Visit(tryStatement.CatchBody);
-                    Visit(tryStatement.FinallyBody);
+                default:
+                    AstTraversal.VisitChildren(node, ref this);
                     return;
             }
         }
@@ -481,6 +445,7 @@ internal static class AuroraReferenceResolver
         {
             if (property.Object is NameExpression alias &&
                 property.Property is NameExpression member &&
+                !_localIndex.IsLocalReference(alias) &&
                 member.Identifier.Value == _target.Symbol.Name &&
                 _module.ImportsByAlias.TryGetValue(alias.Identifier.Value, out var import))
             {

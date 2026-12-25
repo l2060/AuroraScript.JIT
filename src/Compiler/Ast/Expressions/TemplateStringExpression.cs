@@ -7,14 +7,11 @@ namespace AuroraScript.Compiler.Ast.Expressions
     {
         private readonly TemplateStringPart[] _parts;
 
-        public TemplateStringExpression(IEnumerable<TemplateStringPart> parts)
+        public TemplateStringExpression(TemplateStringPart[] parts)
         {
             ArgumentNullException.ThrowIfNull(parts);
 
-            _parts = parts is TemplateStringPart[] array
-                ? array
-                : new List<TemplateStringPart>(parts).ToArray();
-
+            _parts = parts;
             for (var i = 0; i < _parts.Length; i++)
             {
                 if (_parts[i].Expression != null)

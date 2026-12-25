@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="AuroraScript.VisualStudio" Version="5.0.15" Language="en-US" Publisher="AuroraScript" />
+    <Identity Id="AuroraScript.VisualStudio" Version="5.0.17" Language="en-US" Publisher="AuroraScript" />
     <DisplayName>AuroraScript for Visual Studio</DisplayName>
     <Description xml:space="preserve">AuroraScript and TDoc language support for Visual Studio: syntax coloring, IntelliSense, diagnostics, definition, references, rename, built-in API navigation, typed keyword help and runnable examples.</Description>
     <License>Assets\LICENSE.txt</License>

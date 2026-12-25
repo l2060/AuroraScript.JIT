@@ -38,11 +38,9 @@ public sealed class AuroraWorkspaceSnapshot
                 continue;
             }
 
-            var normalized = NormalizePath(document.Path, BaseDirectory);
-            _documents[normalized] = new AuroraWorkspaceDocument(
-                normalized,
-                document.Text,
-                document.Version);
+            var normalized = document.IsNormalized ? document.Path : NormalizePath(document.Path, BaseDirectory);
+            _documents[normalized] = normalized == document.Path
+                ? document : new AuroraWorkspaceDocument(normalized, document.Text, document.Version);
         }
     }
 

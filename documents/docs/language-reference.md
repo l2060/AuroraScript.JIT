@@ -1067,7 +1067,7 @@ remain ordinary calls.
 - `new Object(prototype?: object): object`
 - `new Number(value?: any): number`
 - `new Date(value: number|string): date`
-- `new Error(message: string): Error`
+- `new Error(message: string): Error` — the instance exposes a read-only `message` string. Catch variables also receive an `Error` instance.
 - `new HashMap(capacity?: number): HashMap`
 - `new Regex(pattern: string|Regex, flags?: string): Regex`
 - `new Proxy(target: object, options: object): Proxy`

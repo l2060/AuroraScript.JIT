@@ -139,8 +139,9 @@ internal sealed class AuroraWorkspaceIndex
             var module = new AuroraModuleIndex(path, text, parseResult.Module);
             _modules.Add(path, module);
             CollectModule(module);
-            CollectImports(module, parseResult.Module.Imports);
-            _cache?.Store(path, text, module);
+            // A previously missing import may appear without the importing text changing.
+            if (CollectImports(module, parseResult.Module.Imports))
+                _cache?.Store(path, text, module);
             EnsureImportedModules(module);
 
             return module;
@@ -194,6 +195,16 @@ internal sealed class AuroraWorkspaceIndex
         {
             switch (declaration.Statements[i])
             {
+                case VariableDeclaration { Pattern: DestructuringPattern pattern } binding:
+                    for (var j = 0; j < pattern.Count; j++)
+                    {
+                        if (pattern.TargetAt(j) is not { } target) continue;
+                        module.AddSymbol(new AuroraSymbolInfo(target.Identifier.Value,
+                            binding.IsConst ? AuroraSymbolKind.Constant : AuroraSymbolKind.Variable,
+                            declaration.Source.ModulePath, module.Path, TextRange.FromSourceSpan(target.Identifier.Range),
+                            binding.Access == MemberAccess.Export));
+                    }
+                    break;
                 case VariableDeclaration variable when variable.Name != null:
                     module.AddSymbol(new AuroraSymbolInfo(
                         variable.Name.Value,
@@ -235,13 +246,15 @@ internal sealed class AuroraWorkspaceIndex
         }
     }
 
-    private void CollectImports(AuroraModuleIndex module, IReadOnlyList<ImportDeclaration> imports)
+    private bool CollectImports(AuroraModuleIndex module, IReadOnlyList<ImportDeclaration> imports)
     {
+        bool resolved = true;
         for (var i = 0; i < imports.Count; i++)
         {
             var import = imports[i];
             if (string.IsNullOrWhiteSpace(import.Reference.FullPath))
             {
+                resolved = false;
                 continue;
             }
 
@@ -254,6 +267,7 @@ internal sealed class AuroraWorkspaceIndex
                 TextRange.FromSourceSpan(import.File?.Range ?? import.Range),
                 import.Include));
         }
+        return resolved;
     }
 
     private void EnsureImportedModules(AuroraModuleIndex module)

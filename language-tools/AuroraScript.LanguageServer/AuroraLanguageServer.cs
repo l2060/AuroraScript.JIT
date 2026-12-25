@@ -60,6 +60,8 @@ public sealed class AuroraLanguageServer : IDisposable
                 return Respond(id, HandleSignatureHelp(parameters));
             case "textDocument/definition":
                 return Respond(id, HandleDefinition(parameters));
+            case "textDocument/documentHighlight":
+                return Respond(id, HandleDocumentHighlights(parameters));
             case "textDocument/references":
                 return Respond(id, HandleReferences(parameters));
             case "textDocument/rename":
@@ -179,6 +181,16 @@ public sealed class AuroraLanguageServer : IDisposable
             }
         }
         return LspMapper.Location(definition);
+    }
+
+    private JsonArray HandleDocumentHighlights(JsonObject parameters)
+    {
+        var path = SourceName(LspMapper.ReadTextDocumentUri(parameters));
+        var locations = _languageService.GetDocumentHighlights(path, LspMapper.ReadPosition(parameters));
+        var highlights = new JsonArray();
+        foreach (var location in locations)
+            highlights.Add(new JsonObject { ["range"] = LspMapper.Range(location.Range) });
+        return highlights;
     }
 
     private JsonNode HandleReferences(JsonObject parameters)
@@ -382,7 +394,8 @@ public sealed class AuroraLanguageServer : IDisposable
 
         foreach (var document in _languageService.Workspace.Documents)
         {
-            var diagnostics = _languageService.GetDiagnostics(document.Path);
+            if (!_languageService.NeedsDiagnostics(document)) continue;
+            var diagnostics = _languageService.GetDiagnostics(document);
             notifications.Add(new LspNotification("textDocument/publishDiagnostics", new JsonObject
             {
                 ["uri"] = UriFromSourceName(document.Path),
@@ -421,6 +434,7 @@ public sealed class AuroraLanguageServer : IDisposable
                     ["triggerCharacters"] = new JsonArray("(", ",")
                 },
                 ["definitionProvider"] = true,
+                ["documentHighlightProvider"] = true,
                 ["referencesProvider"] = true,
                 ["renameProvider"] = true,
                 ["documentFormattingProvider"] = true,

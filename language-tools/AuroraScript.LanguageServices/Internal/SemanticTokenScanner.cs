@@ -44,7 +44,7 @@ internal static class SemanticTokenScanner
 
             var builder = new SemanticTokenBuilder(sourceText, tokenInfos.Length - 1);
             AddLexerTokens(sourceText, tokenInfos, builder);
-            AddAstTokens(baseDirectory, fullPath, sourceText, builtins, externalSymbols, builder);
+            AddAstTokens(lexer, fullPath, builtins, externalSymbols, builder);
 
             return new SemanticTokensResult(builder.ToSemanticTokens());
         }
@@ -332,14 +332,12 @@ internal static class SemanticTokenScanner
     }
 
     private static void AddAstTokens(
-        string baseDirectory,
+        AuroraLexer lexer,
         string fullPath,
-        string sourceText,
         BuiltinApiCatalog builtins,
         SemanticExternalSymbols? externalSymbols,
         SemanticTokenBuilder builder)
     {
-        using var lexer = new AuroraLexer(baseDirectory, new MemorySource(baseDirectory, fullPath, sourceText));
         var parser = new AuroraParser(lexer, EngineOptions.Default)
         {
             ReportTDocMemberError = static _ => { },
@@ -630,6 +628,43 @@ internal static class SemanticTokenScanner
             {
                 PopScope();
             }
+        }
+
+        protected override void VisitForInStatement(ForInStatement node)
+        {
+            PushScope();
+            try
+            {
+                node.Iterator.Right.Accept(this);
+                if (node.Initializer != null)
+                {
+                    Predeclare(node.Initializer);
+                    node.Initializer.Accept(this);
+                }
+                else node.Iterator.Left.Accept(this);
+                node.Body.Accept(this);
+            }
+            finally { PopScope(); }
+        }
+
+        protected override void VisitTryStatement(TryStatement node)
+        {
+            node.Body.Accept(this);
+            if (node.CatchBody != null)
+            {
+                PushScope();
+                try
+                {
+                    if (node.CatchIdentifier != null)
+                    {
+                        Declare(node.CatchVariable, AuroraSemanticTokenTypes.Variable);
+                        _builder.AddToken(node.CatchIdentifier, AuroraSemanticTokenTypes.Variable, SemanticTokenPriority.Declaration);
+                    }
+                    node.CatchBody.Accept(this);
+                }
+                finally { PopScope(); }
+            }
+            node.FinallyBody?.Accept(this);
         }
 
         protected override void VisitBlock(BlockStatement node)

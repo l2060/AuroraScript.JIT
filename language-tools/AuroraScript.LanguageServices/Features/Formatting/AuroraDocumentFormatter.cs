@@ -180,22 +180,6 @@ internal static class AuroraDocumentFormatter
         bool[] protectedLines,
         List<FormatToken> tokens)
     {
-        var firstToken = new int[lineCount];
-        Array.Fill(firstToken, -1);
-        for (var i = 0; i < tokens.Count; i++)
-        {
-            var token = tokens[i];
-            if ((uint)token.Line >= (uint)lineCount || protectedLines[token.Line])
-            {
-                continue;
-            }
-
-            if (firstToken[token.Line] < 0 && token.SymbolId >= 0)
-            {
-                firstToken[token.Line] = token.SymbolId;
-            }
-        }
-
         var indents = new int[lineCount];
         var depth = 0;
         var tokenIndex = 0;
@@ -211,16 +195,16 @@ internal static class AuroraDocumentFormatter
                 continue;
             }
 
-            var lineDepth = depth;
-            if (IsClosingSymbol(firstToken[line]))
-            {
-                lineDepth = Math.Max(0, lineDepth - 1);
-            }
-
-            indents[line] = lineDepth;
+            indents[line] = depth;
+            bool first = true;
             while (tokenIndex < tokens.Count && tokens[tokenIndex].Line == line)
             {
                 var symbolId = tokens[tokenIndex].SymbolId;
+                if (first && symbolId >= 0)
+                {
+                    first = false;
+                    if (IsClosingSymbol(symbolId)) indents[line] = Math.Max(0, depth - 1);
+                }
                 if (symbolId >= 0 && IsClosingSymbol(symbolId))
                 {
                     depth = Math.Max(0, depth - 1);
@@ -490,6 +474,10 @@ internal static class AuroraDocumentFormatter
         {
             return true;
         }
+        // A dot touching an integer can become part of the numeric literal.
+        if (previous.Kind == SyntaxTokenKind.Number && current.SymbolId == Symbols.PT_DOT.Id)
+            return false;
+
         if (previous.SymbolId == Symbols.PT_DOT.Id ||
             current.SymbolId == Symbols.PT_DOT.Id)
         {

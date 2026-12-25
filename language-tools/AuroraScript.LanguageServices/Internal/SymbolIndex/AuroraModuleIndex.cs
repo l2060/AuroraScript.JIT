@@ -17,6 +17,14 @@ internal sealed class AuroraModuleIndex
         Module = module;
     }
 
+    private SourceBindings? _bindings;
+    public SourceBindings Bindings => _bindings ??= new SourceBindings(Module);
+    private AuroraLocalSymbolIndex? _locals;
+    public AuroraLocalSymbolIndex Locals => _locals ??= AuroraLocalSymbolIndex.Build(this);
+
+    public bool IsLocalReceiver(Compiler.Ast.Expressions.PropertyAccessExpression access) =>
+        access.Object is Compiler.Ast.Expressions.NameExpression name && Locals.IsLocalReference(name);
+
     public string Path { get; }
     public string Text { get; }
     private string[]? _documentationLines;

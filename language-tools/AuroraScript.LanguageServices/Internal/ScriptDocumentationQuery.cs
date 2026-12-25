@@ -10,9 +10,9 @@ using System.Text;
 
 namespace AuroraScript.LanguageServices.Internal;
 
-internal static class ScriptDocumentationQuery
+internal readonly struct ScriptDocumentationQuery(ExpressionTypeResolver? types, string? locale)
 {
-    public static bool TryGetHover(ModuleDeclaration module, string sourceName, string sourceText, TextPosition position, out HoverResult hover)
+    public bool TryGetHover(ModuleDeclaration module, string sourceName, string sourceText, TextPosition position, out HoverResult hover)
     {
         hover = null!;
         if (TryGetModuleHover(sourceText, position, out hover))
@@ -85,7 +85,7 @@ internal static class ScriptDocumentationQuery
         return false;
     }
 
-    public static bool TryGetHoverAtDefinition(
+    public bool TryGetHoverAtDefinition(
         ModuleDeclaration module,
         string sourceName,
         string sourceText,
@@ -121,7 +121,7 @@ internal static class ScriptDocumentationQuery
         return false;
     }
 
-    private static bool TryGetStatementHover(
+    private bool TryGetStatementHover(
         string sourceName,
         string sourceText,
         Compiler.Ast.Statements.Statement? statement,
@@ -138,20 +138,14 @@ internal static class ScriptDocumentationQuery
         {
             case FunctionDeclaration function:
                 return TryGetFunctionHover(sourceName, sourceText, function, position, out hover);
-            case VariableDeclaration variable when variable.Name != null:
-                if (!Contains(TextRange.FromSourceSpan(variable.Name.Range), position))
-                {
-                    return false;
-                }
-
-                return TryBuildDeclarationHover(
-                    sourceName,
-                    sourceText,
-                    variable.Name.Value,
-                    VariableDeclarationPrefix(variable),
-                    variable.Name.Range.StartLine,
-                    TextRange.FromSourceSpan(variable.Name.Range),
-                    out hover);
+            case VariableDeclaration variable:
+                if (variable.Name is { } name && name.Range.Contains(position))
+                    return VariableHover(sourceText, variable, name, TextRange.FromSourceSpan(name.Range), out hover);
+                if (variable.Pattern is DestructuringPattern pattern)
+                    for (var i = 0; i < pattern.Count; i++)
+                        if (pattern.TargetAt(i)?.Identifier is { } target && target.Range.Contains(position))
+                            return VariableHover(sourceText, variable, target, TextRange.FromSourceSpan(target.Range), out hover);
+                return false;
             case EnumDeclaration enumDeclaration when enumDeclaration.Identifier != null:
                 if (!Contains(TextRange.FromSourceSpan(enumDeclaration.Identifier.Range), position))
                 {
@@ -182,6 +176,8 @@ internal static class ScriptDocumentationQuery
             case WhileStatement loop:
                 return TryGetStatementHover(sourceName, sourceText, loop.Body, position, out hover);
             case TryStatement guarded:
+                if (guarded.CatchIdentifier is { } caught && caught.Range.Contains(position))
+                    return CatchHover(sourceText, caught, TextRange.FromSourceSpan(caught.Range), out hover);
                 return TryGetStatementHover(sourceName, sourceText, guarded.Body, position, out hover) ||
                     TryGetStatementHover(sourceName, sourceText, guarded.CatchBody, position, out hover) ||
                     TryGetStatementHover(sourceName, sourceText, guarded.FinallyBody, position, out hover);
@@ -207,7 +203,7 @@ internal static class ScriptDocumentationQuery
         }
     }
 
-    private static bool TryGetFunctionHover(
+    private bool TryGetFunctionHover(
         string sourceName,
         string sourceText,
         FunctionDeclaration function,
@@ -341,7 +337,7 @@ internal static class ScriptDocumentationQuery
         return false;
     }
 
-    private static bool TryFindMemberDeclaration(
+    private bool TryFindMemberDeclaration(
         ModuleDeclaration module,
         string sourceName,
         string sourceText,
@@ -369,7 +365,7 @@ internal static class ScriptDocumentationQuery
         return false;
     }
 
-    private static bool TryFindMemberDeclaration(
+    private bool TryFindMemberDeclaration(
         Compiler.Ast.AstNode? node,
         string sourceName,
         string sourceText,
@@ -407,14 +403,15 @@ internal static class ScriptDocumentationQuery
                     TryFindMemberDeclaration(setProperty.Value, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case VariableDeclaration variable when variable.Name != null &&
                 SameRange(TextRange.FromSourceSpan(variable.Name.Range), definitionRange):
-                return TryBuildDeclarationHover(
-                    definitionRange.FileName,
-                    sourceText,
-                    variable.Name.Value,
-                    VariableDeclarationPrefix(variable),
-                    variable.Name.Range.StartLine,
-                    hoverRange,
-                    out hover);
+                return VariableHover(sourceText, variable, variable.Name, hoverRange, out hover);
+            case VariableDeclaration { Pattern: DestructuringPattern pattern } binding:
+                for (var i = 0; i < pattern.Count; i++)
+                {
+                    if (pattern.TargetAt(i)?.Identifier is { } token &&
+                        SameRange(TextRange.FromSourceSpan(token.Range), definitionRange))
+                        return VariableHover(sourceText, binding, token, hoverRange, out hover);
+                }
+                return TryFindMemberDeclaration(binding.Initializer, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case VariableDeclaration variable:
                 return TryFindMemberDeclaration(variable.Initializer, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case FunctionDeclaration function:
@@ -468,6 +465,9 @@ internal static class ScriptDocumentationQuery
                 return TryFindMemberDeclaration(forInStatement.Initializer, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(forInStatement.Iterator, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(forInStatement.Body, sourceName, sourceText, definitionRange, hoverRange, out hover);
+            case TryStatement { CatchIdentifier: { } token } when
+                SameRange(TextRange.FromSourceSpan(token.Range), definitionRange):
+                return CatchHover(sourceText, token, hoverRange, out hover);
             case TryStatement tryStatement:
                 return TryFindMemberDeclaration(tryStatement.Body, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(tryStatement.CatchBody, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
@@ -677,11 +677,19 @@ internal static class ScriptDocumentationQuery
         }
     }
 
-    private static string VariableDeclarationPrefix(VariableDeclaration variable)
+    private bool VariableHover(string text, VariableDeclaration variable, Compiler.Token name,
+        TextRange range, out HoverResult hover)
     {
         var keyword = variable.IsConst ? "const" : "var";
-        return variable.DeclaredType == null ? keyword : $"{keyword} {variable.DeclaredType.DisplayName}";
+        var prefix = variable.DeclaredType == null ? keyword : $"{keyword} {variable.DeclaredType.DisplayName}";
+        var inferred = variable.DeclaredType == null ? types?.InitialType(variable, name.Value) : null;
+        return TryBuildDeclarationHover(name.Range.FileName, text, name.Value, prefix, name.Range.StartLine,
+            range, out hover, inferred, locale, !variable.IsConst && variable.Initializer != null);
     }
+
+    private bool CatchHover(string text, Compiler.Token token, TextRange range, out HoverResult hover) =>
+        TryBuildDeclarationHover(token.Range.FileName, text, token.Value, "catch", token.Range.StartLine,
+            range, out hover, "Error", locale);
 
     private static bool TryBuildDeclarationHover(
         string sourceName,
@@ -690,12 +698,22 @@ internal static class ScriptDocumentationQuery
         string kind,
         int declarationStartLine,
         TextRange range,
-        out HoverResult hover)
+        out HoverResult hover,
+        string? inferredType = null,
+        string? locale = null,
+        bool initial = false)
     {
         hover = null!;
         var comments = ReadLeadingComments(sourceText, declarationStartLine);
         var builder = new StringBuilder();
         builder.Append("```").Append(BuiltinTypeFormatter.MarkdownLanguageId).Append('\n').Append(kind).Append(' ').Append(name).Append("\n```");
+        if (inferredType != null)
+        {
+            var label = locale == "zh-CN"
+                ? (initial ? "初始类型" : "类型")
+                : (initial ? "Initial type" : "Type");
+            builder.Append("\n\n**").Append(label).Append("** `").Append(inferredType).Append('`');
+        }
         AppendComments(builder, comments);
         hover = new HoverResult(builder.ToString(), range);
         return true;
@@ -735,6 +753,7 @@ internal static class ScriptDocumentationQuery
 
     private static IReadOnlyList<string> ReadLeadingComments(string sourceText, int declarationStartLine)
     {
+        if (declarationStartLine < 2 || !sourceText.Contains('/')) return Array.Empty<string>();
         var lines = SplitLines(sourceText);
         var lineIndex = declarationStartLine - 2;
         while (lineIndex >= 0 && string.IsNullOrWhiteSpace(lines[lineIndex]))
@@ -856,6 +875,7 @@ internal static class ScriptDocumentationQuery
 
     private static ModuleAnnotation? FindModuleAnnotation(string sourceText)
     {
+        if (!sourceText.Contains("@module", StringComparison.Ordinal)) return null;
         var offset = 0;
         var line = 0;
         foreach (var textLine in SplitLines(sourceText))

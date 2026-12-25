@@ -876,6 +876,33 @@ public sealed class AuroraLanguageServerTests
         }
     }
 
+    [Theory]
+    [InlineData("func f(o){var {x:item}=o;return item;} func g(item){return item;}", "item", 2)]
+    [InlineData("func f(o){var [item]=o;return item;}", "item", 2)]
+    [InlineData("var {item}={item:1}; func f(){return item;}", "item", 2)]
+    [InlineData("type P{Number item;} func f(){var p=new P{item:1};return p.item;}", "item", 3)]
+    public async Task DocumentHighlightUsesBindings(string text, string symbol, int expected)
+    {
+        var server = CreateServer();
+        var uri = new Uri(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".as")).AbsoluteUri;
+        await DidOpen(server, uri, text);
+        var response = await Request(server, 12, "textDocument/documentHighlight", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = uri },
+            ["position"] = Position(text, symbol)
+        });
+        var highlights = response.Response!.Result!.AsArray();
+        Assert.Equal(expected, highlights.Count);
+        foreach (var item in highlights)
+        {
+            var range = item!["range"]!;
+            int start = range["start"]!["character"]!.GetValue<int>();
+            int end = range["end"]!["character"]!.GetValue<int>();
+            Assert.Equal(symbol, text[start..end]);
+            Assert.True(!text.Contains("func g") || start < text.IndexOf("func g", StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task ReferencesReturnsImportedExportLocations()
     {
@@ -915,6 +942,12 @@ public sealed class AuroraLanguageServerTests
                 ["context"] = new JsonObject { ["includeDeclaration"] = true }
             });
 
+            var highlights = await Request(server, 7, "textDocument/documentHighlight", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = mainUri },
+                ["position"] = Position(main, "value")
+            });
+            Assert.Single(highlights.Response!.Result!.AsArray());
             var locations = result.Response!.Result!.AsArray();
             Assert.Equal(3, locations.Count);
             Assert.Contains(locations, node => node!.AsObject()["uri"]!.GetValue<string>() == libUri);
@@ -1253,6 +1286,28 @@ public sealed class AuroraLanguageServerTests
         var text = edit!.AsObject()["newText"]!.GetValue<string>();
         Assert.Contains("  return 1;", text, StringComparison.Ordinal);
         Assert.DoesNotContain("1;   ", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EditsRefreshOnlyChangedBuffersAndTheirDependents()
+    {
+        using var server = CreateServer();
+        var root = new Uri(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "main.as"));
+        string File(string path) => new Uri(root, path).AbsoluteUri;
+        await DidOpen(server, File("lib.as"), "export const x=1;");
+        await DidOpen(server, File("mid.as"), "import lib from './lib'; export const y=lib.x;");
+        await DidOpen(server, File("client.as"), "import mid from './mid'; var z=mid.y;");
+        await DidOpen(server, File("other.as"), "var n=2;");
+        var update = await DidChange(server, File("lib.as"), "export const x=2;", 2);
+        Assert.Equal(3, update.Notifications.Count);
+        foreach (var file in new[] { "lib.as", "mid.as", "client.as" })
+            Assert.Empty(PublishedDiagnostics(update, File(file)));
+        var error = await DidChange(server, File("other.as"), "const n=1; n++;", 2);
+        Assert.Single(error.Notifications);
+        Assert.Equal("AS2202", Assert.Single(PublishedDiagnostics(error, File("other.as")))!.AsObject()["code"]!.GetValue<string>());
+        var clean = await DidChange(server, File("other.as"), "var n=1; n++;", 3);
+        Assert.Single(clean.Notifications);
+        Assert.Empty(PublishedDiagnostics(clean, File("other.as")));
     }
 
     private static AuroraLanguageServer CreateServer()

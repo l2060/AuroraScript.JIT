@@ -108,7 +108,7 @@ public sealed class TypedDocumentLanguageFeatureTests
             "}\n" +
             "// Creates a point.\n" +
             "export func make(Number x, Number y) Point {\n" +
-            "    return { x: x, y: y };\n" +
+            "    return new Point { x: x, y: y };\n" +
             "}\n" +
             "export func accept(Point value) {\n" +
             "    return value as Point;\n" +

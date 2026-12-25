@@ -2,10 +2,10 @@ namespace AuroraScript.Compiler.Ast.Statements
 {
     internal class TryStatement : Statement
     {
-        internal TryStatement(Statement body, string catchVariable, Statement catchBody, Statement finallyBody, bool hasRethrow)
+        internal TryStatement(Statement body, Token catchVariable, Statement catchBody, Statement finallyBody, bool hasRethrow)
         {
             Body = body;
-            CatchVariable = catchVariable;
+            CatchIdentifier = catchVariable;
             CatchBody = catchBody;
             FinallyBody = finallyBody;
             HasRethrow = hasRethrow;
@@ -15,7 +15,8 @@ namespace AuroraScript.Compiler.Ast.Statements
         }
 
         public readonly Statement Body;
-        public readonly string CatchVariable;
+        public readonly Token CatchIdentifier;
+        public string CatchVariable => CatchIdentifier?.Value;
         public readonly Statement CatchBody;
         public readonly Statement FinallyBody;
         public readonly bool HasRethrow;

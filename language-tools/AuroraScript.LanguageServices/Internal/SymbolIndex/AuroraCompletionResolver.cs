@@ -41,7 +41,8 @@ internal static class AuroraCompletionResolver
                 members = Merge(
                     members,
                     AuroraDefinitionResolver.GetObjectMemberCompletions(index, module, ownerName, position),
-                    GetImportMemberCompletions(index, module, ownerName));
+                    module.IsLocalReceiver(context.PropertyAccess) ? new CompletionResult(Array.Empty<CompletionItem>()) :
+                        GetImportMemberCompletions(index, module, ownerName));
             }
 
             if (members.Items.Count != 0 || context.IsAfterMemberAccessDot || context.IsOnPropertyName)
@@ -63,7 +64,7 @@ internal static class AuroraCompletionResolver
         var items = new List<CompletionItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         foreach (var symbol in localIndex.GetVisibleSymbols(position))
         {
             Add(items, seen, ToLocalCompletion(symbol));
@@ -120,7 +121,7 @@ internal static class AuroraCompletionResolver
         TextPosition position,
         AmbientContractCatalog ambient)
     {
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         if (StringComparer.Ordinal.Equals(ownerName, "global"))
         {
             return AmbientDeclarationQuery.IsShadowed(module, localIndex, position, "global")
@@ -151,7 +152,7 @@ internal static class AuroraCompletionResolver
         TextPosition position,
         AmbientContractCatalog ambient)
     {
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         var items = new List<CompletionItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in AmbientDeclarationQuery.GetRootCompletions(ambient).Items)

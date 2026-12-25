@@ -400,7 +400,7 @@ internal static class AmbientDeclarationQuery
         out string className)
     {
         className = string.Empty;
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         foreach (var symbol in localIndex.GetVisibleSymbols(position))
         {
             if (!StringComparer.Ordinal.Equals(symbol.Name, ownerName) ||
@@ -440,7 +440,7 @@ internal static class AmbientDeclarationQuery
         name = string.Empty;
         instanceMembers = false;
         range = default;
-        var localIndex = AuroraLocalSymbolIndex.Build(module);
+        var localIndex = module.Locals;
         if (context.TypeReference != null)
         {
             name = context.TypeReference.Value;

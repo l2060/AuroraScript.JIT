@@ -35,6 +35,36 @@ internal sealed class AuroraObjectMemberIndex
         return index;
     }
 
+    // A literal has no nominal type. Match the actual initializer node, never
+    // the spelling of a receiver shared by multiple functions or nested scopes.
+    internal static MapKeyValueExpression? LiteralMember(AuroraModuleIndex module, AstQueryContext context)
+    {
+        if (context.Expression is MapKeyValueExpression { Parent: MapExpression
+            { ConstructedType: null, Parent: not TypedDocumentExpression } } entry)
+            return entry;
+
+        var access = context.IsOnPropertyName ? context.PropertyAccess : null;
+        var key = context.DestructuredKey ?? (access?.Property as NameExpression)?.Identifier;
+        if (key == null) return null;
+
+        var source = context.DestructuredSource ?? access?.Object;
+        if (source is NameExpression owner)
+        {
+            if (module.Locals.TryGetDeclaration(owner, out var declaration))
+                source = (declaration as VariableDeclaration)?.Initializer;
+            else
+                foreach (var statement in module.Module.Statements)
+                    if (statement is VariableDeclaration variable && variable.Name?.Value == owner.Identifier.Value)
+                        source = variable.Initializer;
+        }
+
+        if (source is MapExpression { ConstructedType: null, Parent: not TypedDocumentExpression } map)
+            foreach (var member in map.Entries)
+                if (member is MapKeyValueExpression item && item.Key.Value == key.Value)
+                    return item;
+        return null;
+    }
+
     public bool TryGetDefinition(PropertyAccessExpression propertyAccess, out DefinitionLocation definition)
     {
         definition = null!;
