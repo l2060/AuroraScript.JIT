@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+            11.0.x
+
+      - name: Build all engine target frameworks
+        run: dotnet build src/AuroraScript.csproj -c Release -p:GeneratePackageOnBuild=false
+
+      - name: Run engine and language tooling tests
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($project in 'AuroraScript.Tests', 'AuroraScript.Mcp.Tests', 'AuroraScript.LanguageServices.Tests', 'AuroraScript.LanguageServer.Tests') {
+            Write-Host "::group::$project"
+            dotnet test "tests/$project" -c Release -p:GeneratePackageOnBuild=false -p:AuroraSkipPackToolAfterBuild=true `
+              --logger trx --results-directory "artifacts/test-results/$project"
+            if ($LASTEXITCODE) { $failed += $project }
+            Write-Host '::endgroup::'
+          }
+          if ($failed) { throw "Failed test projects: $failed" }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results
+          path: artifacts/test-results/**/*.trx
+          if-no-files-found: warn
+          retention-days: 7

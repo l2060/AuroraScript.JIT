@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'jit-v*'
+      - 'mcp-v*'
+      - 'nuget-v*'
+      - 'vs-v*'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'nuget = engine + MCP, all = nuget + VSIX'
+        type: choice
+        options: [nuget, engine, mcp, vsix, all]
+        default: nuget
+        required: true
+      engine_version:
+        description: 'Engine version (defaults to the project version)'
+        type: string
+      mcp_version:
+        description: 'MCP version (defaults to the project version)'
+        type: string
+      vsix_version:
+        description: 'VSIX version (defaults to the manifest version)'
+        type: string
+      publish:
+        description: 'Publish selected artifacts from develop'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  pack:
+    if: github.event.deleted != true
+    runs-on: windows-2025
+    timeout-minutes: 30
+    outputs:
+      packages: ${{ steps.pack.outputs.packages }}
+      vsix: ${{ steps.pack.outputs.vsix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+        if: inputs.target == 'vsix' || inputs.target == 'all' || startsWith(github.ref, 'refs/tags/vs-v')
+        with:
+          msbuild-architecture: x64
+      - name: Build and verify release artifacts
+        id: pack
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.target }}
+          ENGINE_VERSION: ${{ inputs.engine_version }}
+          MCP_VERSION: ${{ inputs.mcp_version }}
+          VSIX_VERSION: ${{ inputs.vsix_version }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            ./.github/scripts/Pack-Release.ps1 -Tag $env:GITHUB_REF_NAME
+          } else {
+            if ($env:PUBLISH -eq 'true' -and $env:GITHUB_REF -ne 'refs/heads/develop') {
+              throw 'Manual publishing requires the develop branch.'
+            }
+            ./.github/scripts/Pack-Release.ps1 -Target $env:TARGET -EngineVersion $env:ENGINE_VERSION `
+              -McpVersion $env:MCP_VERSION -VsixVersion $env:VSIX_VERSION
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pack.outputs.packages != ''
+        with:
+          name: nuget
+          path: artifacts/nuget/
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pack.outputs.vsix == 'true'
+        with:
+          name: vsix
+          path: artifacts/vsix/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish-nuget:
+    needs: [ci, pack]
+    if: needs.pack.outputs.packages != '' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nuget
+          path: packages
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: l2060
+      - name: Push packages in verified order
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          PACKAGES: ${{ needs.pack.outputs.packages }}
+        run: |
+          foreach ($file in (ConvertFrom-Json $env:PACKAGES)) {
+            dotnet nuget push "packages/$file" --source https://api.nuget.org/v3/index.json `
+              --api-key $env:NUGET_API_KEY --skip-duplicate
+            if ($LASTEXITCODE) { throw "Push failed for $file" }
+          }
+
+  publish-marketplace:
+    needs: [ci, pack]
+    if: needs.pack.outputs.vsix == 'true' && (github.event_name == 'push' || inputs.publish)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix
+          path: vsix
+      - name: Publish Visual Studio extension with OIDC
+        shell: pwsh
+        working-directory: vsix
+        run: |
+          # The VSIX project's older build tools do not support trusted publishing.
+          $version = '18.13.1091'
+          $package = "$env:RUNNER_TEMP/buildtools.nupkg"
+          $tools = "$env:RUNNER_TEMP/buildtools"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$version/microsoft.vssdk.buildtools.$version.nupkg" -OutFile $package -MaximumRetryCount 3
+          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne 'F6C274341770A5B1AE8AB12122157C37B6DF5D6E03CC44E28E9EFDB7AA737207') {
+            throw 'Unexpected Microsoft.VSSDK.BuildTools package hash.'
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory($package, $tools)
+          & "$tools/tools/VSSDK/bin/VsixPublisher.exe" publish -payload AuroraScript.VisualStudio.vsix -publishManifest vs-publish.json -oidc

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json.schemastore.org/vsix-publish",
+  "publisher": "AuroraScript",
+  "identity": {
+    "internalName": "AuroraScript"
+  },
+  "categories": ["coding"],
+  "overview": "overview.md",
+  "priceCategory": "free",
+  "repo": "https://github.com/l2060/AuroraScript.JIT"
+}
