@@ -18,6 +18,104 @@ public sealed class IntegerRangeOptimizationTests
 #if NET9_0_OR_GREATER
     [InlineData(CompilationMode.Persistence)]
 #endif
+    public async Task SignedAccumulatorsUseBoundsFromEveryWrite(CompilationMode mode)
+    {
+        using var workspace = new TestWorkspace();
+        var (_, domain) = await workspace.CompileModuleAsync("""
+            @module(TEST);
+            export func totals() {
+                var p = 0;
+                var size = 15;
+                var left = (int32)Math.floor(size / 2);
+                var right = left;
+                var delta = 3;
+                for (p = 2; p < size; p += 2) {
+                    if (p == 6) delta = -delta;
+                    left -= delta;
+                    right += delta;
+                }
+                return [left, right, delta, p];
+            }
+            export func steps() {
+                var end = (int32)Math.round(13 / 2);
+                var pos = 0;
+                var distance = -4;
+                for (var m = 0; m < 4; m++) {
+                    end += distance;
+                    if (m == 0) distance = -distance;
+                    while (pos <= end) pos++;
+                }
+                return [end, pos];
+            }
+            export func outside(int32 start) {
+                var a = start;
+                var b = start;
+                var turn = 2;
+                var pos = 0;
+                for (pos = 0; pos < 3; pos++) {
+                    if (pos == 2) turn = -turn;
+                    a -= turn;
+                    b += turn;
+                }
+                return [a,b];
+            }
+            export func negativeZero() {
+                var value = 0;
+                value = -value;
+                return value;
+            }
+            export func extremes() {
+                var value = -2147483648;
+                value = -value;
+                var high = 2147483647;
+                var low = -2147483648;
+                for (var i = 0; i < 2; i++) {
+                    high -= -2;
+                    low += -3;
+                }
+                return [value, high, low];
+            }
+            export func varying() {
+                var i = 0;
+                var value = 2147483644;
+                for (i = 0; i < 2; i++) {
+                    for (var j = 0; j < 4; ++j) value += 1;
+                }
+                return value;
+            }
+            """, mode);
+        using var scope = domain;
+        ScriptAssert.Equal(new object[] { 16, -2, -3, 16 }, domain.Execute("TEST", "totals"));
+        ScriptAssert.Equal(new object[] { 14, 15 }, domain.Execute("TEST", "steps"));
+        foreach (var start in new[] { int.MinValue, 0, int.MaxValue })
+            ScriptAssert.Equal(new object[] { start - 2d, start + 2d },
+                domain.Execute("TEST", "outside", ScriptDatum.FromInt32(start)));
+        Assert.Equal(long.MinValue, BitConverter.DoubleToInt64Bits(domain.Execute("TEST", "negativeZero").Number));
+        ScriptAssert.Equal(new object[] { 2147483648d, 2147483651d, -2147483654d }, domain.Execute("TEST", "extremes"));
+        ScriptAssert.Equal(2147483652d, domain.Execute("TEST", "varying"));
+#if NET9_0_OR_GREATER
+        if (mode == CompilationMode.Persistence)
+        {
+            var methods = Assembly.Load(File.ReadAllBytes(Path.Combine(workspace.Root, "test-output.dll")))
+                .GetTypes().SelectMany(t => t.GetMethods()).ToArray();
+            foreach (var (name, count) in new[] { ("totals", 5), ("steps", 4) })
+            {
+                var method = methods.Single(m => m.Name == name + "$typed");
+                var locals = method.GetMethodBody()!.LocalVariables;
+                Assert.Equal(count, locals.Count(v => v.LocalType == typeof(int)));
+                Assert.DoesNotContain(locals, v => v.LocalType == typeof(double));
+                Assert.DoesNotContain(IlReader.GetCalls(method), m => m.Name == "ToInt32Bits");
+            }
+        }
+#endif
+    }
+
+    [Theory]
+    [InlineData(CompilationMode.Dynamic)]
+    [InlineData(CompilationMode.OnlyRun)]
+#if NET9_0_OR_GREATER
+    [InlineData(CompilationMode.Persistence)]
+#endif
     public async Task InductionAccountsForBodyWritesAndTheFinalIncrement(CompilationMode mode)
     {
         using var workspace = new TestWorkspace();

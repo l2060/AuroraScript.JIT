@@ -170,6 +170,10 @@ namespace AuroraScript.Compiler.Backend
                 owner.Plain?.AddField(attribute, field);
             }
 
+            // The generator groups overloads by owner. Keep the reflection
+            // snapshot local to this pass, including when a type occurs again.
+            HostNativeObjectDescriptor lastOwner = null;
+            MethodInfo[] methods = null;
             foreach (var attribute in
                 assembly.GetCustomAttributes<AuroraGeneratedNativeMethodAttribute>())
             {
@@ -184,7 +188,13 @@ namespace AuroraScript.Compiler.Backend
                     continue;
                 }
 
-                var method = ResolveInstanceMethod(attribute, owner);
+                if (owner != lastOwner)
+                {
+                    lastOwner = owner;
+                    methods = owner.DeclaringType.GetMethods(BindingFlags.Public | BindingFlags.DeclaredOnly |
+                        (owner.IsValueReceiver ? BindingFlags.Static : BindingFlags.Instance));
+                }
+                var method = ResolveInstanceMethod(attribute, owner, methods);
                 if (method == null)
                 {
                     throw new InvalidOperationException(
@@ -244,12 +254,10 @@ namespace AuroraScript.Compiler.Backend
         }
 
         private static MethodInfo ResolveInstanceMethod(
-            AuroraGeneratedNativeMethodAttribute attribute, HostNativeObjectDescriptor owner)
+            AuroraGeneratedNativeMethodAttribute attribute, HostNativeObjectDescriptor owner, MethodInfo[] methods)
         {
             MethodInfo selected = null;
-            foreach (var method in attribute.DeclaringType.GetMethods(
-                BindingFlags.Public | BindingFlags.DeclaredOnly |
-                (owner.IsValueReceiver ? BindingFlags.Static : BindingFlags.Instance)))
+            foreach (var method in methods)
             {
                 if (!StringComparer.Ordinal.Equals(method.Name, attribute.MethodName) ||
                     !MatchesClrType(attribute.ReturnKind, method.ReturnType))
@@ -495,8 +503,7 @@ namespace AuroraScript.Compiler.Backend
 
         /// <summary>Bind exact-arity value members; ambiguous or coercive calls retain the dynamic adapter.</summary>
         public HostNativeMethodDescriptor BindValueMethod(string name, IReadOnlyList<Expression> arguments,
-            Func<Expression, FlowValueType> getType, FlowValueType receiver,
-            Func<Expression, Type> getClrType)
+            IExpressionTypes types, FlowValueType receiver)
         {
             if (!IsValueReceiver || !TryGetMethod(name, out var first)) return null;
             HostNativeMethodDescriptor best = null;
@@ -511,10 +518,10 @@ namespace AuroraScript.Compiler.Backend
                 var matches = true;
                 for (var i = 0; i < arguments.Count; i++)
                 {
-                    var type = getType(arguments[i]);
+                    var type = types.GetExpressionType(arguments[i]);
                     if (arguments[i] is SpreadExpression ||
                         !HostExportArgumentFacts.CanPass(candidate.ParameterKinds[i], candidate.GetScriptParameterType(i), type,
-                            getClrType(arguments[i])))
+                            types, arguments[i]))
                     {
                         matches = false;
                         break;

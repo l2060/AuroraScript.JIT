@@ -217,7 +217,7 @@ namespace AuroraScript.Compiler.Backend.Emission
             {
                 if (owner.TryGetMethod(memberName, out var candidate))
                     method = HostExportArgumentFacts.SelectNativeOverload(
-                        candidate, call.Arguments, _code.HostArgumentType, _code.HostArgumentClrType);
+                        candidate, call.Arguments, _code);
                 _code.SetNativeCall(call, method);
             }
             return method != null;

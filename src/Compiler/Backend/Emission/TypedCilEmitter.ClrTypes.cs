@@ -245,6 +245,11 @@ namespace AuroraScript.Compiler.Backend.Emission
         private void EmitProvenClrValue(Expression expression, Type target)
         {
             var source = _code.GetExpressionType(expression);
+            if (target == typeof(int) && source == FlowValueType.Int32)
+            {
+                EmitInt32Value(expression);
+                return;
+            }
             if (target == typeof(string))
             {
                 EmitString(expression);

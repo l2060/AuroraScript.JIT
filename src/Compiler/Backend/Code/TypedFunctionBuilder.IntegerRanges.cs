@@ -147,28 +147,41 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
                 if (loop == null || declaration.Parent is not BlockStatement block || !ReferenceEquals(loop.Parent, block) ||
                     StatementIndex(block, declaration) >= StatementIndex(block, loop) ||
-                    loop.Initializer is not VariableDeclaration iterator ||
-                    !_declarations.TryGetValue(iterator, out var induction) ||
-                    !_slotStates[induction.Value].IsBoundedCounter ||
-                    !_expressions.TryGetRange(iterator.Initializer, out var start) ||
-                    !_expressions.TryGetRange(((BinaryExpression)loop.Condition).Right, out var end) ||
+                    loop.Condition is not BinaryExpression { Left: NameExpression counter } condition ||
+                    condition.Operator != Operator.LessThan && condition.Operator != Operator.LessThanOrEqual ||
+                    !_names.TryGetValue(counter, out var binding) || !binding.IsLocal || IsCaptured(binding.Local) ||
+                    !_expressions.TryGetRange(condition.Right, out var end) ||
                     WritesLocal(loop.Initializer, new LocalSlotId(slot)) ||
                     WritesLocal(loop.Condition, new LocalSlotId(slot))) return false;
+                var induction = binding.Local;
+                Expression initializer;
+                if (loop.Initializer is VariableDeclaration iterator &&
+                    _declarations.TryGetValue(iterator, out var declared) && declared.Equals(induction) &&
+                    _slotStates[induction.Value].IsBoundedCounter)
+                    initializer = iterator.Initializer;
+                else if (loop.Initializer is AssignmentExpression assignment && IsLocalName(assignment.Left, induction) &&
+                    TryGetSafeInt32Induction(loop, induction, out _))
+                    initializer = assignment.Right;
+                else return false;
                 // Require an unconditional positive step; body increments may
                 // shorten the loop, but cannot increase this iteration bound.
-                if (!IsLocalName(WriteTargetOf(loop.Incrementor), induction) ||
+                if (!_expressions.TryGetRange(initializer, out var start) || !FitsInt32(start.Min, start.Max) ||
+                    !IsLocalName(WriteTargetOf(loop.Incrementor), induction) ||
                     !TryGetPositiveStep(loop.Incrementor, out var step)) return false;
-                var writes = new Int32InductionWriteAnalyzer(this, new LocalSlotId(slot));
+                var writes = new Int32InductionWriteAnalyzer(this, new LocalSlotId(slot), allowSignedSteps: true);
                 writes.Analyze(loop.Body, rejectNestedLoops: true);
                 writes.Analyze(loop.Incrementor, rejectNestedLoops: true);
-                if (!writes.IsValid || writes.MaximumDelta <= 0) return false;
-                var distance = Math.Max(0, end.Max - start.Min + (((BinaryExpression)loop.Condition).Operator == Operator.LessThanOrEqual ? 1 : 0));
+                if (!writes.IsValid) return false;
+                var increase = writes.MaximumDelta;
+                var decrease = -writes.MinimumDelta;
+                var distance = Math.Max(0, end.Max - start.Min + (condition.Operator == Operator.LessThanOrEqual ? 1 : 0));
                 var iterations = (distance + step - 1) / step;
                 const long exactLimit = TypeCheckOps.MaxSafeInteger;
-                if (initial.Min < 0 || initial.Max > exactLimit ||
-                    iterations > (exactLimit - initial.Max) / writes.MaximumDelta) return false;
-                min = initial.Min;
-                max = initial.Max + iterations * writes.MaximumDelta;
+                if (initial.Min < -exactLimit || initial.Max > exactLimit ||
+                    increase > 0 && iterations > (exactLimit - initial.Max) / increase ||
+                    decrease > 0 && iterations > (exactLimit + initial.Min) / decrease) return false;
+                min = initial.Min - iterations * decrease;
+                max = initial.Max + iterations * increase;
                 return true;
             }
 
@@ -322,8 +335,31 @@ namespace AuroraScript.Compiler.Backend.Code
                 else _guardedIntegerRanges?.Remove(slot.Value);
             }
 
+            // Constant definitions closed under self-negation have a fixed
+            // magnitude bound before the first flow pass. Exclude zero (negating
+            // it produces -0) and MinValue (its opposite does not fit in Int32).
+            private bool TryGetSignInvariant(int slot, out int magnitude)
+            {
+                magnitude = 0;
+                var negated = false;
+                foreach (var definition in _localDefinitions[slot])
+                {
+                    if (definition.Write is AssignmentExpression && definition.Value is UnaryExpression unary &&
+                        unary.Operator == Operator.Negate && IsLocalName(unary.Expression, new LocalSlotId(slot)))
+                    {
+                        negated = true;
+                        continue;
+                    }
+                    if (!TryEvaluateInt32Constant(definition.Value, out var value) || value is 0 or int.MinValue)
+                        return false;
+                    magnitude = Math.Max(magnitude, Math.Abs(value));
+                }
+                return negated && magnitude > 0;
+            }
+
             private bool NeedsRange(int slot) =>
-                _definitionCandidates[slot] && FlowValueTypeFacts.IsNumberCompatible(_locals[slot]) && !RoundsToSingle(slot) &&
+                _definitionCandidates[slot] && !_slotStates[slot].ExcludesZero &&
+                FlowValueTypeFacts.IsNumberCompatible(_locals[slot]) && !RoundsToSingle(slot) &&
                 (_slotStates[slot].Dependency == ReadDependency.Range || _locals[slot] == FlowValueType.Number);
 
             private bool ApplyProvenIntegerRanges()
@@ -606,8 +642,50 @@ namespace AuroraScript.Compiler.Backend.Code
                 return false;
             }
 
+            // A division may have a fractional result even if both operands
+            // have singleton integer ranges. Keep it in Number until the cast.
+            private bool TryGetKnownNumber(Expression expression, out double value)
+            {
+                expression = UnwrapGroups(expression);
+                if (TryGetIntegerRange(expression, out var low, out var high) && low == high)
+                {
+                    value = low;
+                    return true;
+                }
+                if (expression is LiteralExpression { Token: NumberToken literal } &&
+                    _expressions.TryGetType(expression, out var type) && FlowValueTypeFacts.IsNumberCompatible(type))
+                {
+                    value = literal.NumberValue;
+                    return true;
+                }
+                if (expression is BinaryExpression binary && binary.Operator == Operator.Divide &&
+                    TryGetIntegerRange(binary.Left, out var a, out var b) && a == b &&
+                    TryGetIntegerRange(binary.Right, out var c, out var d) && c == d && c != 0)
+                {
+                    value = (double)a / c;
+                    return true;
+                }
+                value = default;
+                return false;
+            }
+
             private bool ComputeIntegerRange(Expression expression, FlowValueType type, out long min, out long max)
             {
+                if (expression is NumericCastExpression cast && type == FlowValueType.Int32 &&
+                    TryGetKnownNumber(cast.Value, out var input) && Math.Truncate(input) is >= int.MinValue and <= int.MaxValue)
+                {
+                    min = max = (int)input;
+                    return true;
+                }
+                if (expression is FunctionCallExpression { Arguments.Count: 1 } invocation &&
+                    _hostCalls?.GetValueOrDefault(invocation) is { } export &&
+                    TryGetKnownNumber(invocation.Arguments[0], out var argument) &&
+                    BuiltinBindings.TryEvaluate(export.Method, argument, out var result) &&
+                    TypeCheckOps.IsSafeInteger(result) && BitConverter.DoubleToInt64Bits(result) != long.MinValue)
+                {
+                    min = max = (long)result;
+                    return true;
+                }
                 if (expression is GroupExpression { Expressions.Count: 1 } group &&
                     TryGetIntegerRange(group.Expression, out min, out max)) return true;
                 if (expression is GetPropertyExpression length && IsStaticProperty(length.Property, "length") &&

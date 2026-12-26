@@ -17,7 +17,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static bool CanBindArguments(FunctionCallExpression call,
             AuroraExportValueKind[] kinds, int requiredCount,
             System.Reflection.ParameterInfo[] parameters, int prefix,
-            Func<Expression, FlowValueType> getType, Func<Expression, Type> getClrType,
+            IExpressionTypes types,
             bool useDynamicForExtraArguments = false)
         {
             var hasParams = HasParams(kinds);
@@ -30,20 +30,20 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 var argument = call.Arguments[i];
                 GetArgumentParameter(kinds, parameters, prefix, i, out var kind, out var type);
-                var flow = getType(argument);
+                var flow = types.GetExpressionType(argument);
                 // A single-precision parameter always checks its input before the call.
                 if (kind == AuroraExportValueKind.Float32 && flow == FlowValueType.Dynamic) continue;
-                if (!CanPass(kind, type, flow, getClrType(argument))) return false;
+                if (!CanPass(kind, type, flow, types, argument)) return false;
             }
             return true;
         }
 
         public static HostNativeMethodDescriptor SelectNativeOverload(
             HostNativeMethodDescriptor first, IReadOnlyList<Expression> arguments,
-            Func<Expression, FlowValueType> getType, Func<Expression, Type> getClrType)
+            IExpressionTypes types)
         {
-            foreach (var argument in arguments)
-                if (argument is SpreadExpression) return null;
+            for (var i = 0; i < arguments.Count; i++)
+                if (arguments[i] is SpreadExpression) return null;
             HostNativeMethodDescriptor best = null;
             var bestCost = int.MaxValue;
             for (var candidate = first; candidate != null; candidate = candidate.NextOverload)
@@ -65,8 +65,8 @@ namespace AuroraScript.Compiler.Backend.Code
                         kind = ParamsElementKind(kind);
                         parameterType = parameterType.GetElementType();
                     }
-                    var type = getType(arguments[i]);
-                    if (!CanPass(kind, parameterType, type, getClrType(arguments[i])))
+                    var type = types.GetExpressionType(arguments[i]);
+                    if (!CanPass(kind, parameterType, type, types, arguments[i]))
                     {
                         matches = false;
                         break;
@@ -92,8 +92,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public static bool TrySelectOverload(
             HostExportDescriptor descriptor,
             IReadOnlyList<Expression> arguments,
-            Func<Expression, FlowValueType> getType,
-            Func<Expression, Type> getClrType,
+            IExpressionTypes types,
             out HostExportDescriptor selected)
         {
             selected = null;
@@ -123,12 +122,12 @@ namespace AuroraScript.Compiler.Backend.Code
                 var cost = 0;
                 for (var i = 0; i < provided; i++)
                 {
-                    var argumentType = getType(arguments[i]);
+                    var argumentType = types.GetExpressionType(arguments[i]);
                     if (CanPass(
                             candidate.ParameterKinds[i],
                             candidate.GetScriptParameterType(i),
                             argumentType,
-                            getClrType?.Invoke(arguments[i])) ||
+                            types, arguments[i]) ||
                         descriptor.NextOverload == null && CanCheckNumericArgument(candidate, i))
                     {
                         cost += ConversionCost(candidate.ParameterKinds[i], argumentType);
@@ -162,6 +161,11 @@ namespace AuroraScript.Compiler.Backend.Code
                 _ => false
             };
         }
+
+        internal static bool CanPass(AuroraExportValueKind kind, Type parameter, FlowValueType flow,
+            IExpressionTypes types, Expression argument) =>
+            CanPass(kind, parameter, flow, kind is AuroraExportValueKind.Object or AuroraExportValueKind.NativeObject
+                ? types.GetNativeArgumentType(argument) : null);
 
         /// <param name="parameterKind">Declared host representation of the parameter.</param>
         /// <param name="parameterType">CLR type of the parameter.</param>

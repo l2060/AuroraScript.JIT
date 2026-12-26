@@ -118,6 +118,7 @@ namespace AuroraScript.Compiler.Backend.Code
     internal interface IExpressionTypes
     {
         FlowValueType GetExpressionType(Expression expression);
+        Type GetNativeArgumentType(Expression expression);
     }
 
     internal static class FlowValueTypeFacts
@@ -695,6 +696,7 @@ namespace AuroraScript.Compiler.Backend.Code
         public FlowValueType[] LocalTypes { get; }
         public HostNativeObjectDescriptor[] LocalNativeObjectTypes { get; }
         internal LocalClosurePlan Closures { get; init; }
+        internal IReadOnlyList<FunctionCallExpression> Calls { get; init; }
         internal Dictionary<int, Dictionary<string, Expression>> ScalarFields { get; init; }
         internal Dictionary<Expression, ScriptDatum> Constants { get; init; }
         internal HashSet<AstNode> UnusedStores { get; init; }
@@ -839,6 +841,7 @@ namespace AuroraScript.Compiler.Backend.Code
             // Call selections belong to the operand types that selected them.
             // Resolve guarded calls afresh instead of inheriting the ordinary target.
             Closures = original.Closures;
+            Calls = original.Calls;
             ScalarFields = original.ScalarFields;
             Constants = original.Constants;
             UnusedStores = original.UnusedStores;
@@ -932,19 +935,12 @@ namespace AuroraScript.Compiler.Backend.Code
         /// The host native object type an expression was proven to hold, or null when
         /// the value is only known to be a dynamic script object.
         /// </summary>
-        private Func<Expression, FlowValueType> _hostArgumentType;
-        private Func<Expression, Type> _hostArgumentClrType;
-        internal Func<Expression, FlowValueType> HostArgumentType => _hostArgumentType ??= GetExpressionType;
-        internal Func<Expression, Type> HostArgumentClrType => _hostArgumentClrType ??=
-            argument => GetNativeObjectType(argument)?.ClrType;
+        Type IExpressionTypes.GetNativeArgumentType(Expression expression) => GetNativeObjectType(expression)?.ClrType;
 
         // Only the analyzer's unconditional binding authorizes newobj. A guarded
         // prediction about the result must not change the constructor we call.
-        internal HostNativeObjectDescriptor GetBoundConstructor(NewExpression expression)
-        {
-            var owner = _nativeObjectTypes?.GetValueOrDefault(expression);
-            return owner?.Constructor != null ? owner : null;
-        }
+        internal HostNativeObjectDescriptor GetBoundConstructor(NewExpression expression) =>
+            _nativeObjectTypes?.GetValueOrDefault(expression);
 
         public HostNativeObjectDescriptor GetNativeObjectType(Expression expression)
         {

@@ -164,9 +164,7 @@ namespace AuroraScript
             ScriptDate.Register(Global);
             // register advanced type
             ScriptError.Register(Global);
-            ScriptHashMap.Register(Global);
-            ScriptRegex.Register(Global);
-            StringBuffer.Register(Global);
+            BuiltinBindings.Register(Global);
             ScriptPathValue.Register(Global);
             // Built-in infrastructure
             ConsoleSupport.Register(Global);

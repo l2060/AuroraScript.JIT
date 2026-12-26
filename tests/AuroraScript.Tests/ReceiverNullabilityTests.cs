@@ -24,6 +24,14 @@ public sealed class ReceiverNullabilityTests
             copy.set(3, 4);
             return [map.size, copy.get(3), copy != null];
         }
+        export func adapted(capacity) {
+            var map = new HashMap(capacity);
+            map.set(1, true);
+            map.set("AAA", "AAA");
+            const copy = map;
+            copy.set(3, 4);
+            return [map.size, copy.get(3), copy != null];
+        }
         export func write() {
             var Vec2 p = new Vec2(3,4);
             p.x = 4;
@@ -133,6 +141,7 @@ public sealed class ReceiverNullabilityTests
         }
 
         ScriptAssert.Equal(new object[] { 3, 4, true }, Run("build"));
+        ScriptAssert.Equal(new object[] { 3, 4, true }, Run("adapted", ScriptDatum.FromNumber(4)));
         ScriptAssert.Equal(new object[] { 4, 5, 6, 3 }, Run("write"));
         var point = ScriptDatum.FromObject(new Vec2(3,4));
         ScriptAssert.Equal(12, Run("use", point));
@@ -164,12 +173,17 @@ public sealed class ReceiverNullabilityTests
         MethodBase[] Calls(string name) => IlReader.GetCalls(methods.Single(m => m.Name == name + "$typed")).ToArray();
         foreach (var name in new[] { "write", "guarded", "choose", "fieldAlias" })
             Assert.DoesNotContain(Calls(name), m => m.Name is "CheckNativeReceiver" or "CheckNativeWrite" or "CheckNativeIndex");
-        // HashMap goes through a replaceable constructor adapter. Only its
-        // first call needs the null guard. The copied reference is proven too.
         var build = Calls("build");
         Assert.Equal(3, build.Count(m => m.Name == "Put"));
-        Assert.Single(build, m => m.Name == "CheckNativeReceiver");
+        Assert.Single(build, m => m.IsConstructor && m.DeclaringType == typeof(ScriptHashMap));
+        Assert.DoesNotContain(build, m => m.Name == "CheckNativeReceiver");
         Assert.DoesNotContain(build, m => m.Name is "NotEqual" or "NotEqualBoolean");
+        // With a dynamic argument the adapter still needs the first guard.
+        var adapted = Calls("adapted");
+        Assert.Equal(3, adapted.Count(m => m.Name == "Put"));
+        Assert.Single(adapted, m => m.Name == "New1");
+        Assert.Single(adapted, m => m.Name == "CheckNativeReceiver");
+        Assert.DoesNotContain(adapted, m => m.Name is "NotEqual" or "NotEqualBoolean");
         Assert.Single(Calls("change"), m => m.Name == "CheckNativeWrite");
         Assert.Single(Calls("change"), m => m.Name == "EnsureWritable");
         Assert.Single(Calls("update"), m => m.Name == "CheckNativeIndex");

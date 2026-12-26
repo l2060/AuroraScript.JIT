@@ -20,34 +20,40 @@ namespace AuroraScript.Tests;
 
 public sealed class HostExportGeneratorTests
 {
+    private sealed class NumberArgumentTypes : IExpressionTypes
+    {
+        public int Reads;
+        public FlowValueType GetExpressionType(Expression expression)
+        {
+            Reads++;
+            return FlowValueType.Number;
+        }
+        public Type? GetNativeArgumentType(Expression expression) => null;
+    }
+
     [Fact]
     public void HostOverloadSelectionReadsArgumentFactsOnceAndRejectsSpreadAndAmbiguity()
     {
         var catalog = new HostExportCatalog([]);
         Assert.True(catalog.TryGetGlobal("Math", "abs", out var descriptor));
         var argument = new NameExpression(null);
-        var reads = 0;
-        FlowValueType GetType(Expression expression)
-        {
-            reads++;
-            return FlowValueType.Number;
-        }
+        var types = new NumberArgumentTypes();
 
         Assert.True(HostExportArgumentFacts.TrySelectOverload(
-            descriptor, [argument], GetType, null, out var selected));
+            descriptor, [argument], types, out var selected));
         Assert.Same(descriptor, selected);
-        Assert.Equal(1, reads);
+        Assert.Equal(1, types.Reads);
 
-        reads = 0;
+        types.Reads = 0;
         Assert.False(HostExportArgumentFacts.TrySelectOverload(
-            descriptor, [new SpreadExpression(argument)], GetType, null, out selected));
+            descriptor, [new SpreadExpression(argument)], types, out selected));
         Assert.Null(selected);
-        Assert.Equal(0, reads);
+        Assert.Equal(0, types.Reads);
 
         descriptor.NextOverload = new HostExportDescriptor(
             descriptor.Method, descriptor.ReturnKind, descriptor.ParameterKinds);
         Assert.False(HostExportArgumentFacts.TrySelectOverload(
-            descriptor, [argument], GetType, null, out selected));
+            descriptor, [argument], types, out selected));
         Assert.Null(selected);
     }
 

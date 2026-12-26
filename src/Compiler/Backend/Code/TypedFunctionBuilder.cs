@@ -662,11 +662,10 @@ namespace AuroraScript.Compiler.Backend.Code
             private Dictionary<FunctionCallExpression, HostNativeMethodDescriptor> _nativeCalls;
             private Dictionary<FunctionCallExpression, HostExportDescriptor> _hostCalls;
             private Func<Expression, FlowValueType> _hostArgumentType;
-            private Func<Expression, Type> _hostArgumentClrType;
             private Func<Expression, FlowValueType> HostArgumentType => _hostArgumentType ??= GetExpressionType;
             private Func<Expression, Type> _clrArgumentType;
-            private Func<Expression, Type> HostArgumentClrType => _hostArgumentClrType ??=
-                argument => _nativeObjectTypes?.GetValueOrDefault(argument)?.ClrType;
+            Type IExpressionTypes.GetNativeArgumentType(Expression expression) =>
+                _nativeObjectTypes?.GetValueOrDefault(expression)?.ClrType;
             private Dictionary<Expression, TypeDeclaration> _structuralTypes;
             private Dictionary<Expression, HostNativeObjectDescriptor> _nativeObjectTypes;
             private readonly FlowValueType[] _locals;
@@ -685,6 +684,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 public bool CannotCoerce;
                 public ReadDependency Dependency;
                 public bool IsBoundedCounter;
+                public bool ExcludesZero;
             }
 
             private readonly LocalState[] _slotStates;
@@ -842,7 +842,12 @@ namespace AuroraScript.Compiler.Backend.Code
                     {
                         _locals[i] = FlowValueType.Dynamic;
                     }
-
+                    else if (_localDefinitions[i].Count > 1 && TryGetSignInvariant(i, out var magnitude))
+                    {
+                        _slotStates[i].ExcludesZero = true;
+                        _slotStates[i].FixedStorage = _locals[i] = FlowValueType.Int32;
+                        (_invariantIntegerRanges ??= new())[i] = (-magnitude, magnitude);
+                    }
                 }
                 // The last assignment of a pass cannot seed the next pass.
                 _entryShapes = _localShapes;
@@ -916,6 +921,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     _clrMembers)
                 {
                     Constants = _binding.LocalDefinitions.Constants,
+                    Calls = _binding.Calls,
                     UnusedStores = _binding.LocalDefinitions.UnusedStores,
                     NumericArrays = _numericArrays,
                     Closures = _binding.Closures,
@@ -1621,6 +1627,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     nonNull |= expression switch
                     {
                         NewExpression creation => native?.Constructor != null ||
+                            BuiltinBindings.Find(native)?.Resolve(creation.Expression, _expressions, out _) != null ||
                             FlowValueTypeFacts.IsPackedArray(type) && !creation.Expression.HasSpread && creation.Expression.Arguments.Count <= 1,
                         ArrayLiteralExpression or MapExpression or LambdaExpression or TemplateStringExpression => true,
                         FunctionCallExpression call =>
@@ -1956,11 +1963,14 @@ namespace AuroraScript.Compiler.Backend.Code
                     !_hostExports.TryGetNativeObject(
                         target.Identifier?.Value,
                         out var candidate) ||
+                    // A declared variable can impose a check on the global read
+                    // before any constructor arguments are evaluated.
+                    binding.IsDeclaredOnly && TypeReferenceFacts.GetBindingContract(_module, _function, binding) != null ||
                     candidate.Constructor != null && !HostExportArgumentFacts.CanBindArguments(
                         call,
                         candidate.ConstructorParameterKinds,
                         candidate.RequiredConstructorParameterCount,
-                        candidate.ConstructorParameters, 0, HostArgumentType, HostArgumentClrType))
+                        candidate.ConstructorParameters, 0, this))
                 {
                     return false;
                 }
@@ -1992,7 +2002,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 if (_nativeCalls == null || !_nativeCalls.TryGetValue(call, out method))
                 {
                     method = HostExportArgumentFacts.SelectNativeOverload(
-                        candidate, call.Arguments, HostArgumentType, HostArgumentClrType);
+                        candidate, call.Arguments, this);
                     (_nativeCalls ??= new())[call] = method;
                 }
                 if (method != null) return true;
@@ -2474,7 +2484,7 @@ namespace AuroraScript.Compiler.Backend.Code
                 return call?.Target is NameExpression name && _names.TryGetValue(name, out var binding) &&
                     binding.IsUnshadowedGlobal && _hostExports.TryGetValueFactory(binding.Name, out factory) &&
                     HostExportArgumentFacts.CanBindArguments(call, factory.ParameterKinds, factory.RequiredScriptParameterCount,
-                        factory.Parameters, factory.TakesContext ? 1 : 0, HostArgumentType, HostArgumentClrType,
+                        factory.Parameters, factory.TakesContext ? 1 : 0, this,
                         factory.UseDynamicForExtraArguments);
             }
 
@@ -2495,7 +2505,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (descriptor != null)
                     {
                         HostExportArgumentFacts.TrySelectOverload(descriptor, call.Arguments,
-                            HostArgumentType, HostArgumentClrType, out descriptor);
+                            this, out descriptor);
                     }
                 }
                 (_hostCalls ??= new())[call] = descriptor;
@@ -2623,7 +2633,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     !_expressions.TryGetType(property.Object, out var receiver))
                     return false;
                 if (!_hostExports.TryGetNativeValue(receiver, out var owner)) return false;
-                var binding = owner.BindValueMethod(name, call.Arguments, HostArgumentType, receiver, HostArgumentClrType);
+                var binding = owner.BindValueMethod(name, call.Arguments, this, receiver);
                 (_nativeCalls ??= new Dictionary<FunctionCallExpression, HostNativeMethodDescriptor>())[call] = binding;
                 if (binding == null) return false;
                 type = GetNativeFlowType(binding.ReturnKind);
@@ -2831,6 +2841,9 @@ namespace AuroraScript.Compiler.Backend.Code
                 // The condition bounds every iteration, including paths that continue.
                 // Use an upper bound independent of the counter's previous inferred range.
                 long bound = TryEvaluateInt32Constant(condition.Right, out var constant) ? constant :
+                    condition.Right is NameExpression name && _names.TryGetValue(name, out var binding) &&
+                    binding.IsLocal && !IsCaptured(binding.Local) && !WritesLocal(statement, binding.Local) &&
+                    _expressions.TryGetRange(name, out var range) ? range.Max :
                     IsNativeLengthBound(condition.Right) ? MaxNativeLength : int.MaxValue;
                 var bodyMax = condition.Operator == Operator.LessThan ? bound - 1 : bound;
                 if (bodyMax + writes.MaximumDelta > int.MaxValue) return false;
@@ -2871,19 +2884,22 @@ namespace AuroraScript.Compiler.Backend.Code
             {
                 private readonly TypeAnalyzer _owner;
                 private readonly LocalSlotId _slot;
+                private readonly bool _allowSignedSteps;
                 private bool _rejectNestedLoops;
 
                 public Int32InductionWriteAnalyzer(
                     TypeAnalyzer owner,
-                    LocalSlotId slot)
+                    LocalSlotId slot, bool allowSignedSteps = false)
                 {
                     _owner = owner;
                     _slot = slot;
+                    _allowSignedSteps = allowSignedSteps;
                     IsValid = true;
                 }
 
                 public bool IsValid { get; private set; }
-                public int MaximumDelta { get; private set; }
+                public long MinimumDelta { get; private set; }
+                public long MaximumDelta { get; private set; }
 
                 public void Analyze(AstNode node, bool rejectNestedLoops)
                 {
@@ -2906,12 +2922,13 @@ namespace AuroraScript.Compiler.Backend.Code
                     if (node is IfStatement conditional)
                     {
                         Visit(conditional.Condition);
-                        var before = MaximumDelta;
+                        var before = (MinimumDelta, MaximumDelta);
                         Visit(conditional.Body);
-                        var then = MaximumDelta;
-                        MaximumDelta = before;
+                        var then = (MinimumDelta, MaximumDelta);
+                        (MinimumDelta, MaximumDelta) = before;
                         Visit(conditional.Else);
-                        MaximumDelta = Math.Max(then, MaximumDelta);
+                        MinimumDelta = Math.Min(then.MinimumDelta, MinimumDelta);
+                        MaximumDelta = Math.Max(then.MaximumDelta, MaximumDelta);
                         return;
                     }
 
@@ -2922,9 +2939,22 @@ namespace AuroraScript.Compiler.Backend.Code
                     }
                     if (_owner.IsLocalName(WriteTargetOf(node), _slot))
                     {
-                        if (!TryGetPositiveStep(node, out var delta) || delta > int.MaxValue - MaximumDelta)
-                            IsValid = false;
-                        else MaximumDelta += delta;
+                        if (TryGetPositiveStep(node, out var delta))
+                            MaximumDelta += delta;
+                        else if (!_allowSignedSteps) IsValid = false;
+                        else if (node is UnaryExpression) MinimumDelta--;
+                        else if (node is CompoundExpression compound && !_owner.WritesLocal(compound.Right, _slot) &&
+                            _owner.TryGetIntegerRange(compound.Right, out var low, out var high) && FitsInt32(low, high))
+                        {
+                            if (compound.Operator.SimplerOperator == Operator.Subtract) (low, high) = (-high, -low);
+                            else if (compound.Operator.SimplerOperator != Operator.Add) IsValid = false;
+                            // Include intermediate values even if later writes
+                            // cancel this step or a continue skips the next one.
+                            MinimumDelta += Math.Min(0, low);
+                            MaximumDelta += Math.Max(0, high);
+                        }
+                        else IsValid = false;
+                        if (!_allowSignedSteps && MaximumDelta > int.MaxValue) IsValid = false;
                         return;
                     }
                     AstTraversal.VisitChildren(node, ref this);
@@ -3055,7 +3085,10 @@ namespace AuroraScript.Compiler.Backend.Code
                     // particular, the operand of -2147483648 must stay wide.
                     if (operand == FlowValueType.Int32 &&
                         TryGetIntegerRange(expression.Expression, out var min, out var max) &&
-                        min > int.MinValue && (min > 0 || max < 0)) return FlowValueType.Int32;
+                        min > int.MinValue && (min > 0 || max < 0 ||
+                            expression.Expression is NameExpression name &&
+                            _names.TryGetValue(name, out var binding) && binding.IsLocal &&
+                            _slotStates[binding.Local.Value].ExcludesZero)) return FlowValueType.Int32;
                     if (expression.Expression is LiteralExpression
                         {
                             Token: NumberToken
@@ -3147,7 +3180,7 @@ namespace AuroraScript.Compiler.Backend.Code
                     ? FlowValueType.Int32 : FlowValueType.None;
 
             /// <summary>Collects storage demands from the already bound local uses.</summary>
-            private sealed class LocalCoercionAnalyzer
+            private struct LocalCoercionAnalyzer
             {
                 private readonly ModulePlan _module;
                 private readonly Dictionary<NameExpression, BoundName> _names;

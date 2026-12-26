@@ -39,9 +39,11 @@ namespace AuroraScript.Compiler.Backend.Builders
         {
             var typeBuilder = _moduleBuilder.DefineType(ConfuseTypeName(module.Source.ModulePath, ConfuseTarget.Class), TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.Sealed);
             var methodBuilder = typeBuilder.DefineMethod(ConfuseTypeName("Initialize", ConfuseTarget.Method), MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, typeof(void), ScriptParameters);
-            ISymbolDocumentWriter symbolDoc = null;
-            symbolDoc = _moduleBuilder.DefineDocument(module.Source.FullPath, AuroraScriptLanguageId, MicrosoftVendorId, TextDocumentType);
-            _sourceDocumentMap.Add(module.Source.FullPath, symbolDoc);
+            if (IsDebugMode)
+            {
+                var document = _moduleBuilder.DefineDocument(module.Source.FullPath, AuroraScriptLanguageId, MicrosoftVendorId, TextDocumentType);
+                _sourceDocumentMap.Add(module.Source.FullPath, document);
+            }
             RegisterType(module.Source.FullPath, typeBuilder);
             return (methodBuilder, methodBuilder.GetILGenerator());
         }
