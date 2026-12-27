@@ -24,6 +24,10 @@ on:
       vsix_version:
         description: 'VSIX version (defaults to the manifest version)'
         type: string
+      check_auth:
+        description: 'Verify trusted publishing from develop without uploading to either registry'
+        type: boolean
+        default: false
       publish:
         description: 'Publish selected artifacts from develop'
         type: boolean
@@ -62,13 +66,17 @@ jobs:
           ENGINE_VERSION: ${{ inputs.engine_version }}
           MCP_VERSION: ${{ inputs.mcp_version }}
           VSIX_VERSION: ${{ inputs.vsix_version }}
+          CHECK_AUTH: ${{ inputs.check_auth }}
           PUBLISH: ${{ inputs.publish }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             ./.github/scripts/Pack-Release.ps1 -Tag $env:GITHUB_REF_NAME
           } else {
-            if ($env:PUBLISH -eq 'true' -and $env:GITHUB_REF -ne 'refs/heads/develop') {
-              throw 'Manual publishing requires the develop branch.'
+            if ($env:PUBLISH -eq 'true' -and $env:CHECK_AUTH -eq 'true') {
+              throw 'Choose either check_auth or publish, not both.'
+            }
+            if (($env:PUBLISH -eq 'true' -or $env:CHECK_AUTH -eq 'true') -and $env:GITHUB_REF -ne 'refs/heads/develop') {
+              throw 'Manual publishing and authentication checks require the develop branch.'
             }
             ./.github/scripts/Pack-Release.ps1 -Target $env:TARGET -EngineVersion $env:ENGINE_VERSION `
               -McpVersion $env:MCP_VERSION -VsixVersion $env:VSIX_VERSION
@@ -91,7 +99,7 @@ jobs:
 
   publish-nuget:
     needs: [ci, pack]
-    if: needs.pack.outputs.packages != '' && (github.event_name == 'push' || inputs.publish)
+    if: needs.pack.outputs.packages != '' && (github.event_name == 'push' || inputs.publish || inputs.check_auth)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: nuget
@@ -109,8 +117,18 @@ jobs:
       - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         id: login
         with:
-          user: l2060
+          # NuGet authenticates the policy creator. The package owner is l2060.
+          user: vblegend
+      - name: Check NuGet credential
+        if: inputs.check_auth
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) { throw 'NuGet returned no API key.' }
+          Write-Host 'NuGet trusted publishing verified. No packages will be pushed.'
       - name: Push packages in verified order
+        if: github.event_name == 'push' || (inputs.publish && !inputs.check_auth)
         shell: pwsh
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
@@ -124,7 +142,7 @@ jobs:
 
   publish-marketplace:
     needs: [ci, pack]
-    if: needs.pack.outputs.vsix == 'true' && (github.event_name == 'push' || inputs.publish)
+    if: needs.pack.outputs.vsix == 'true' && (github.event_name == 'push' || inputs.publish || inputs.check_auth)
     runs-on: windows-2025
     timeout-minutes: 15
     environment: marketplace
@@ -136,17 +154,82 @@ jobs:
         with:
           name: vsix
           path: vsix
-      - name: Publish Visual Studio extension with OIDC
+      - name: Prepare Visual Studio publisher
         shell: pwsh
-        working-directory: vsix
         run: |
-          # The VSIX project's older build tools do not support trusted publishing.
-          $version = '18.13.1091'
+          # 18.13.1091 rejects uploads with VS30063. See madskristensen/publish-marketplace#4.
+          $version = '18.12.1606'
           $package = "$env:RUNNER_TEMP/buildtools.nupkg"
           $tools = "$env:RUNNER_TEMP/buildtools"
           Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$version/microsoft.vssdk.buildtools.$version.nupkg" -OutFile $package -MaximumRetryCount 3
-          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne 'F6C274341770A5B1AE8AB12122157C37B6DF5D6E03CC44E28E9EFDB7AA737207') {
+          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne 'E0E10656AE1C838D82E1ED68B71C880FB7B9F314698607E581E355A0772EAA6E') {
             throw 'Unexpected Microsoft.VSSDK.BuildTools package hash.'
           }
           [IO.Compression.ZipFile]::ExtractToDirectory($package, $tools)
-          & "$tools/tools/VSSDK/bin/VsixPublisher.exe" publish -payload AuroraScript.VisualStudio.vsix -publishManifest vs-publish.json -oidc
+          $bin = "$tools/tools/VSSDK/bin"
+          if (!(Test-Path "$bin/VsixPublisher.exe")) { throw 'VsixPublisher not found.' }
+          # The bundled Visual Studio client references MSAL 4.85.2 but ships with 4.87.
+          $msal = [Reflection.AssemblyName]::GetAssemblyName("$bin/lib/Microsoft.Identity.Client.dll")
+          $config = [xml](Get-Content "$bin/VsixPublisher.exe.config" -Raw)
+          $binding = $config.configuration.runtime.assemblyBinding[0]
+          $dependency = $config.CreateElement('dependentAssembly', $binding.NamespaceURI)
+          $dependency.InnerXml = @"
+          <assemblyIdentity xmlns="$($binding.NamespaceURI)" name="Microsoft.Identity.Client" publicKeyToken="0a613f4dd989e8ae" culture="neutral" />
+          <bindingRedirect xmlns="$($binding.NamespaceURI)" oldVersion="0.0.0.0-$($msal.Version)" newVersion="$($msal.Version)" />
+          "@
+          [void]$binding.AppendChild($dependency)
+          $config.Save("$bin/VsixPublisher.exe.config")
+      - name: Exchange GitHub OIDC token for a Marketplace credential
+        id: login
+        shell: pwsh
+        working-directory: vsix
+        run: |
+          # Use the Marketplace exchange contract directly. The 18.12 CLI omits the API version.
+          # https://github.com/microsoft/vsmarketplace/issues/2310
+          $listing = Get-Content vs-publish.json -Raw | ConvertFrom-Json
+          if (!$env:ACTIONS_ID_TOKEN_REQUEST_URL -or !$env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+            throw 'GitHub OIDC is unavailable. Check id-token: write.'
+          }
+          $uri = [UriBuilder]::new($env:ACTIONS_ID_TOKEN_REQUEST_URL)
+          $query = [Web.HttpUtility]::ParseQueryString($uri.Query)
+          $query['audience'] = 'marketplace.visualstudio.com'
+          $uri.Query = $query.ToString()
+          try {
+            $oidc = Invoke-RestMethod -Uri $uri.Uri -MaximumRedirection 0 -Headers @{
+              Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+              Accept = 'application/json'
+            }
+          } catch {
+            throw "GitHub OIDC request failed. HTTP $([int]$_.Exception.Response.StatusCode)"
+          }
+          if ([string]::IsNullOrWhiteSpace($oidc.value)) { throw 'GitHub returned no OIDC token.' }
+          Write-Host "::add-mask::$($oidc.value)"
+          try {
+            $session = Invoke-RestMethod -Method Post -MaximumRedirection 0 `
+              -Uri 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
+              -ContentType 'application/json' -Body (@{ publisherName = $listing.publisher } | ConvertTo-Json -Compress) `
+              -Headers @{
+                Authorization = "FederatedToken $($oidc.value)"
+                Accept = 'application/json'
+                'X-Market-CI-Provider' = 'github-actions'
+              }
+          } catch {
+            throw "Marketplace OIDC exchange failed for $($listing.publisher). HTTP $([int]$_.Exception.Response.StatusCode)"
+          }
+          if ($session.credential -isnot [string] -or $session.credential -notmatch '\A\S+\z') {
+            throw 'Marketplace returned no valid credential.'
+          }
+          Write-Host "::add-mask::$($session.credential)"
+          "credential=$($session.credential)" >> $env:GITHUB_OUTPUT
+          Write-Host 'Marketplace trusted publishing verified.'
+      - name: Upload Visual Studio extension
+        if: github.event_name == 'push' || (inputs.publish && !inputs.check_auth)
+        shell: pwsh
+        working-directory: vsix
+        env:
+          MARKETPLACE_CREDENTIAL: ${{ steps.login.outputs.credential }}
+        run: |
+          if (!$env:MARKETPLACE_CREDENTIAL) { throw 'Missing Marketplace credential.' }
+          & "$env:RUNNER_TEMP/buildtools/tools/VSSDK/bin/VsixPublisher.exe" publish `
+            -payload AuroraScript.VisualStudio.vsix -publishManifest vs-publish.json `
+            -personalAccessToken $env:MARKETPLACE_CREDENTIAL
