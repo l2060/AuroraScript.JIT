@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <Commands package="AuroraPackage">
+    <Menus>
+      <Menu guid="AuroraCommands" id="AuroraMenu" priority="0x0100" type="Menu">
+        <Parent guid="AuroraCommands" id="AuroraProjectGroup" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings><ButtonText>AuroraScript</ButtonText></Strings>
+      </Menu>
+    </Menus>
+    <Groups>
+      <Group guid="AuroraCommands" id="AuroraProjectGroup" priority="0x0500">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_PROJNODE" />
+      </Group>
+      <Group guid="AuroraCommands" id="AuroraItems" priority="0x0100">
+        <Parent guid="AuroraCommands" id="AuroraMenu" />
+      </Group>
+    </Groups>
+    <Buttons>
+      <Button guid="AuroraCommands" id="Generate" priority="0x0100" type="Button">
+        <Parent guid="AuroraCommands" id="AuroraItems" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DontCache</CommandFlag>
+        <Strings><ButtonText>Generate native.global.as</ButtonText></Strings>
+      </Button>
+      <Button guid="AuroraCommands" id="ChooseFolder" priority="0x0200" type="Button">
+        <Parent guid="AuroraCommands" id="AuroraItems" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DontCache</CommandFlag>
+        <Strings><ButtonText>Set Declaration Directory...</ButtonText></Strings>
+      </Button>
+      <Button guid="AuroraCommands" id="Open" priority="0x0300" type="Button">
+        <Parent guid="AuroraCommands" id="AuroraItems" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DontCache</CommandFlag>
+        <Strings><ButtonText>Open native.global.as</ButtonText></Strings>
+      </Button>
+      <Button guid="AuroraCommands" id="AutoGenerate" priority="0x0400" type="Button">
+        <Parent guid="AuroraCommands" id="AuroraItems" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DontCache</CommandFlag>
+        <Strings><ButtonText>Generate Before Build</ButtonText></Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="AuroraPackage" value="{8DDDA5BB-5F76-4291-B687-514DDD55E6AD}" />
+    <GuidSymbol name="AuroraCommands" value="{92D69088-154E-4A84-BA57-CE3F66E7C154}">
+      <IDSymbol name="AuroraProjectGroup" value="0x1000" />
+      <IDSymbol name="AuroraMenu" value="0x1001" />
+      <IDSymbol name="AuroraItems" value="0x1002" />
+      <IDSymbol name="Generate" value="0x0100" />
+      <IDSymbol name="ChooseFolder" value="0x0101" />
+      <IDSymbol name="Open" value="0x0102" />
+      <IDSymbol name="AutoGenerate" value="0x0103" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

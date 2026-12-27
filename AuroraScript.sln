@@ -39,6 +39,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AuroraScript.Hosting.Genera
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AuroraScript.Mcp.Tests", "tests\AuroraScript.Mcp.Tests\AuroraScript.Mcp.Tests.csproj", "{38D2B315-3F71-4787-A22D-FD3E827FC0BF}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AuroraScript.NativeDeclarations", "language-tools\AuroraScript.NativeDeclarations\AuroraScript.NativeDeclarations.csproj", "{07EAF072-0291-4E72-8EE3-B37D5810A3A8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -93,6 +95,10 @@ Global
 		{38D2B315-3F71-4787-A22D-FD3E827FC0BF}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{38D2B315-3F71-4787-A22D-FD3E827FC0BF}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{38D2B315-3F71-4787-A22D-FD3E827FC0BF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{07EAF072-0291-4E72-8EE3-B37D5810A3A8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{07EAF072-0291-4E72-8EE3-B37D5810A3A8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{07EAF072-0291-4E72-8EE3-B37D5810A3A8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{07EAF072-0291-4E72-8EE3-B37D5810A3A8}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -107,6 +113,7 @@ Global
 		{5DBF9F0C-50D0-B6F4-C005-7E14C00335BA} = {522F6BE1-4848-0089-B03E-115641A6DC55}
 		{FC2514F3-63FE-4160-971D-C7878BB51F4B} = {522F6BE1-4848-0089-B03E-115641A6DC55}
 		{38D2B315-3F71-4787-A22D-FD3E827FC0BF} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{07EAF072-0291-4E72-8EE3-B37D5810A3A8} = {522F6BE1-4848-0089-B03E-115641A6DC55}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {D112A53E-2062-49D8-AE25-4F8B02BD956E}

@@ -30,6 +30,10 @@ jobs:
       - name: Build all engine target frameworks
         run: dotnet build src/AuroraScript.csproj -c Release -p:GeneratePackageOnBuild=false
 
+      - name: Test native declarations in a standalone NuGet consumer
+        shell: pwsh
+        run: ./tests/NativeDeclarations/Test-NativeDeclarations.ps1
+
       - name: Run engine and language tooling tests
         shell: pwsh
         run: |

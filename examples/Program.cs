@@ -64,7 +64,7 @@ namespace Examples
         })
         .WithOptimization(optimization =>
         {
-            optimization.StackTrace = false;
+            optimization.StackTrace = true;
             optimization.Level = OptimizeOptions.Release;
         });
 
@@ -333,7 +333,7 @@ namespace Examples
             BenchmarkScript(domain, ScriptSymbols.Unit.TestDeConstruct);
             BenchmarkScript(domain, ScriptSymbols.Unit.TestRegex);
             BenchmarkScript(domain, ScriptSymbols.Unit.TestJson);
-            BenchmarkScript(domain, ScriptSymbols.Unit.TestClrType, new StringValue("PI"), new NumberValue(Math.PI));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestClrType, ScriptDatum.FromString("PI"), ScriptDatum.FromNumber(Math.PI));
 
             BenchmarkScript(domain, ScriptSymbols.Builtin.TestFileSystem);
             BenchmarkScript(domain, ScriptSymbols.Builtin.TestHttpGet);
@@ -347,18 +347,18 @@ namespace Examples
             BenchmarkScript(domain, ScriptSymbols.Unit.TestClrFunc);
             BenchmarkScript(domain, ScriptSymbols.Unit.TestDeconstruction);
             BenchmarkScript(domain, ScriptSymbols.Unit.TestProxy);
-            BenchmarkScript(domain, ScriptSymbols.Unit.TestArray, new NumberValue(1_000_000));
-            BenchmarkScript(domain, ScriptSymbols.Unit.TestPeculiarity, new NumberValue(1_000_000), BooleanValue.True);
-            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkNumbers, NumberValue.Of(1_000_000));
-            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkArrays, NumberValue.Of(1_000_000));
-            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkClosure, NumberValue.Of(1_000_000));
-            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkObjects, NumberValue.Of(200_000));
-            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkStrings, NumberValue.Of(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestArray, ScriptDatum.FromInt32(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestPeculiarity, ScriptDatum.FromInt32(1_000_000), ScriptDatum.True);
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkNumbers, ScriptDatum.FromInt32(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkArrays, ScriptDatum.FromInt32(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkClosure, ScriptDatum.FromInt32(1_000_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkObjects, ScriptDatum.FromInt32(200_000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.BenchmarkStrings, ScriptDatum.FromInt32(1_000_000));
 
-            BenchmarkScript(domain, ScriptSymbols.Unit.TestFor, new NumberValue(10000_0000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestFor, ScriptDatum.FromInt32(10000_0000));
             BenchmarkScript(domain, ScriptSymbols.Unit.TestMd5Thousand);
             BenchmarkScript(domain, ScriptSymbols.Unit.TestDraw);
-            BenchmarkScript(domain, ScriptSymbols.Unit.TestFor, new NumberValue(10000_0000));
+            BenchmarkScript(domain, ScriptSymbols.Unit.TestFor, ScriptDatum.FromInt32(10000_0000));
 
             BenchmarkScript(domain, ScriptSymbols.RunAStarExample);
             BenchmarkScript(domain, ScriptSymbols.RunAStarExample);
@@ -404,7 +404,7 @@ return clamp(x, 0, 100) + PI;
             BenchmarkBlock(domain, block, "CompileBlockClamp", ScriptDatum.FromNumber(125));
         }
 
-        private static void BenchmarkScript(ScriptDomain domain, ScriptMethodSymbol symbol, params ReadOnlySpan<ScriptObject> args)
+        private static void BenchmarkScript(ScriptDomain domain, ScriptMethodSymbol symbol, params ReadOnlySpan<ScriptDatum> args)
         {
             var sample = new BenchmarkSample();
             try { domain.Execute(symbol, args); }

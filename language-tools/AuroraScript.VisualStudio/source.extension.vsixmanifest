@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="AuroraScript.VisualStudio" Version="5.0.17" Language="en-US" Publisher="AuroraScript" />
+    <Identity Id="AuroraScript.VisualStudio" Version="5.0.18" Language="en-US" Publisher="AuroraScript" />
     <DisplayName>AuroraScript for Visual Studio</DisplayName>
     <Description xml:space="preserve">AuroraScript and TDoc language support for Visual Studio: syntax coloring, IntelliSense, diagnostics, definition, references, rename, built-in API navigation, typed keyword help and runnable examples.</Description>
     <License>Assets\LICENSE.txt</License>
@@ -23,6 +23,7 @@
     <Dependency Id="Microsoft.Framework.NDP" DisplayName=".NET Framework" Version="[4.7.2,)" />
   </Dependencies>
   <Assets>
+    <Asset Type="Microsoft.VisualStudio.VsPackage" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" d:Source="Project" d:ProjectName="%CurrentProject%" />
     <Asset Type="Microsoft.VisualStudio.MefComponent" Path="AuroraScript.VisualStudio.dll" d:Source="File" />
     <Asset Type="Microsoft.VisualStudio.VsPackage" Path="AuroraScript.TextMate.pkgdef" d:Source="File" />
     <Asset Type="Microsoft.VisualStudio.VsPackage" Path="Debugger\AuroraScript.Debugger.pkgdef" d:Source="File" />

@@ -22,6 +22,7 @@
     <StartProgram>devenv.exe</StartProgram>
     <VSSDKBuildToolsAutoSetup>true</VSSDKBuildToolsAutoSetup>
     <CreateVsixContainer>true</CreateVsixContainer>
+    <GeneratePkgDefFile>true</GeneratePkgDefFile>
     <EnableContentIncludeInVsix>true</EnableContentIncludeInVsix>
     <NoWarn>$(NoWarn);0618;0649</NoWarn>
     <AuroraVsixManifest>$(MSBuildProjectDirectory)\source.extension.vsixmanifest</AuroraVsixManifest>
@@ -35,6 +36,10 @@
   <ItemGroup>
     <Compile Include="..\..\src\Compiler\Syntax\BlockStringSyntax.cs" Link="Language\BlockStringSyntax.cs" />
     <Reference Include="PresentationCore" />
+    <Reference Include="System.Windows.Forms" />
+    <VSCTCompile Include="NativeDeclarations.vsct">
+      <ResourceName>Menus.ctmenu</ResourceName>
+    </VSCTCompile>
     <Reference Include="System.ComponentModel.Composition" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net472" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NETCore.ILAsm" Version="5.0.0" GeneratePathProperty="true" />

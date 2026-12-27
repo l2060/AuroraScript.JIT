@@ -1,0 +1,71 @@
+<Project>
+  <PropertyGroup>
+    <AuroraAutoGenerate Condition="'$(AuroraAutoGenerate)' == ''">false</AuroraAutoGenerate>
+    <AuroraOverwrite Condition="'$(AuroraOverwrite)' == ''">false</AuroraOverwrite>
+    <_AuroraConfigured Condition="'$(AuroraNativeDeclarationDirectory)' != ''">true</_AuroraConfigured>
+    <AuroraNativeDeclarationDirectory Condition="'$(AuroraNativeDeclarationDirectory)' == ''">Scripts</AuroraNativeDeclarationDirectory>
+    <_AuroraDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(AuroraNativeDeclarationDirectory)'))</_AuroraDirectory>
+    <_AuroraFile>$(_AuroraDirectory)native.global.as</_AuroraFile>
+    <_AuroraTool Condition="'$(_AuroraTool)' == ''">$(MSBuildThisFileDirectory)../tools/aurora/AuroraScript.NativeDeclarations.dll</_AuroraTool>
+    <_AuroraRoslyn>$(NetCoreRoot)sdk/$(NETCoreSdkVersion)/Roslyn/bincore</_AuroraRoslyn>
+    <_AuroraFramework Condition="'$(TargetFrameworks)' != ''">$(TargetFrameworks.Split(';')[0])</_AuroraFramework>
+    <_AuroraFramework Condition="'$(AuroraNativeTargetFramework)' != ''">$(AuroraNativeTargetFramework)</_AuroraFramework>
+  </PropertyGroup>
+
+  <!-- Register the output before AssignTargetPaths, even when the file does not exist yet. -->
+  <ItemGroup Condition="'$(IsCrossTargetingBuild)' != 'true' and ('$(AuroraAutoGenerate)' == 'true' or ('$(_AuroraConfigured)' == 'true' and Exists('$(_AuroraFile)')))">
+    <None Remove="$(_AuroraFile)" />
+    <Content Remove="$(_AuroraFile)" />
+    <None Include="$(_AuroraFile)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Respect explicit copy policies on the project's other scripts. -->
+  <Target Name="_AuroraCopyScripts" BeforeTargets="AssignTargetPaths"
+          Condition="'$(AuroraAutoGenerate)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <None Update="$(AuroraNativeDeclarationDirectory)/**/*.as">
+        <CopyToOutputDirectory Condition="'%(None.CopyToOutputDirectory)' == ''">PreserveNewest</CopyToOutputDirectory>
+      </None>
+      <Content Update="$(AuroraNativeDeclarationDirectory)/**/*.as">
+        <CopyToOutputDirectory Condition="'%(Content.CopyToOutputDirectory)' == ''">PreserveNewest</CopyToOutputDirectory>
+      </Content>
+    </ItemGroup>
+  </Target>
+
+  <!-- A multi-targeted project has a single owner for the shared declaration file. -->
+  <Target Name="AuroraGenerateNativeDeclarations" Condition="'$(DesignTimeBuild)' != 'true'">
+    <MSBuild Condition="'$(_AuroraFramework)' != '' and '$(TargetFramework)' != '$(_AuroraFramework)'"
+             Projects="$(MSBuildProjectFullPath)" Targets="_AuroraGenerateForFramework"
+             Properties="TargetFramework=$(_AuroraFramework)" />
+    <CallTarget Condition="'$(_AuroraFramework)' == '' or '$(TargetFramework)' == '$(_AuroraFramework)'"
+                Targets="_AuroraGenerateForFramework" />
+  </Target>
+
+  <Target Name="_AuroraBeforeCompile" BeforeTargets="CoreCompile" DependsOnTargets="AuroraGenerateNativeDeclarations"
+          Condition="'$(AuroraAutoGenerate)' == 'true' and '$(DesignTimeBuild)' != 'true'" />
+
+  <Target Name="_AuroraPrepareInputs" DependsOnTargets="PrepareForBuild;ResolveReferences;GenerateGlobalUsings">
+    <Error Condition="!Exists('$(_AuroraTool)')" Text="AuroraScript declaration tool not found at $(_AuroraTool)." />
+    <Error Condition="!Exists('$(_AuroraRoslyn)/csc.runtimeconfig.json')" Text="AuroraScript requires the .NET SDK Roslyn compiler at $(_AuroraRoslyn)." />
+    <PropertyGroup>
+      <_AuroraInputs>$(IntermediateOutputPath)AuroraScript.inputs</_AuroraInputs>
+      <_AuroraStamp>$(IntermediateOutputPath)AuroraScript.generated</_AuroraStamp>
+    </PropertyGroup>
+    <ItemGroup>
+      <_AuroraDefines Include="$(DefineConstants)" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_AuroraInputs)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
+                      Lines="$(_AuroraFile);$(AuroraOverwrite);language=$(LangVersion);@(_AuroraDefines->'define=%(Identity)');@(Compile->'source=%(FullPath)');@(ReferencePath->'reference=%(FullPath)')" />
+    <Delete Files="$(_AuroraStamp)" Condition="!Exists('$(_AuroraFile)')" />
+  </Target>
+
+  <Target Name="_AuroraGenerateForFramework" DependsOnTargets="_AuroraPrepareInputs"
+          Inputs="$(_AuroraInputs);$(_AuroraTool);$(MSBuildAllProjects);@(Compile);@(ReferencePath);$(_AuroraFile)"
+          Outputs="$(_AuroraStamp)">
+    <Exec Command="dotnet exec --runtimeconfig &quot;$(_AuroraRoslyn)/csc.runtimeconfig.json&quot; &quot;$(_AuroraTool)&quot; &quot;$(_AuroraRoslyn)&quot; &quot;$(_AuroraInputs)&quot;" />
+    <Touch Files="$(_AuroraStamp)" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_AuroraInputs);$(_AuroraStamp)" />
+    </ItemGroup>
+  </Target>
+</Project>

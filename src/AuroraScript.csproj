@@ -84,6 +84,11 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\language-tools\AuroraScript.NativeDeclarations\AuroraScript.NativeDeclarations.csproj"
+		                  ReferenceOutputAssembly="false" PrivateAssets="all" Private="false"
+		                  UndefineProperties="PublishTrimmed;TrimMode;PublishSingleFile;SelfContained;PublishSelfContained;RuntimeIdentifier;PublishDir;EnableCompressionInSingleFile" />
+		<None Include="..\language-tools\AuroraScript.NativeDeclarations\AuroraScript.JIT.targets" Pack="true"
+		      PackagePath="build/;buildMultiTargeting/" />
 		<ProjectReference Include="..\language-tools\AuroraScript.Hosting.Generators\AuroraScript.Hosting.Generators.csproj">
 			<OutputItemType>Analyzer</OutputItemType>
 			<ReferenceOutputAssembly>false</ReferenceOutputAssembly>
@@ -102,8 +107,14 @@
 		<MSBuild Projects="$(MSBuildThisFileDirectory)..\language-tools\AuroraScript.Hosting.Generators\AuroraScript.Hosting.Generators.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=netstandard2.0" RemoveProperties="PublishTrimmed;TrimMode;PublishSingleFile;SelfContained;PublishSelfContained;RuntimeIdentifier;PublishDir;EnableCompressionInSingleFile">
 			<Output TaskParameter="TargetOutputs" ItemName="_HostingGeneratorDll" />
 		</MSBuild>
+		<MSBuild Projects="$(MSBuildThisFileDirectory)..\language-tools\AuroraScript.NativeDeclarations\AuroraScript.NativeDeclarations.csproj"
+		         Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=net8.0"
+		         RemoveProperties="PublishTrimmed;TrimMode;PublishSingleFile;SelfContained;PublishSelfContained;RuntimeIdentifier;PublishDir;EnableCompressionInSingleFile">
+			<Output TaskParameter="TargetOutputs" ItemName="_NativeDeclarationsDll" />
+		</MSBuild>
 		<ItemGroup>
 			<TfmSpecificPackageFile Include="@(_HostingGeneratorDll)" PackagePath="analyzers/dotnet/cs" />
+			<TfmSpecificPackageFile Include="@(_NativeDeclarationsDll)" PackagePath="tools/aurora" />
 		</ItemGroup>
 	</Target>
 

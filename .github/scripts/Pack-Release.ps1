@@ -85,7 +85,9 @@ if ($buildVsix) {
 $packages = @()
 if ($buildEngine) {
     Invoke-Pack $engine $EngineVersion
-    $files = @('analyzers/dotnet/cs/AuroraScript.Hosting.Generators.dll')
+    $files = @('analyzers/dotnet/cs/AuroraScript.Hosting.Generators.dll',
+               'build/AuroraScript.JIT.targets', 'buildMultiTargeting/AuroraScript.JIT.targets',
+               'tools/aurora/AuroraScript.NativeDeclarations.dll')
     $frameworks = ([xml](Get-Content $engine -Raw)).SelectSingleNode('/Project/PropertyGroup/TargetFrameworks').InnerText
     foreach ($tfm in $frameworks.Split(';')) { $files += "lib/$tfm/AuroraScript.dll" }
     $packages += Get-VerifiedPackage 'AuroraScript.JIT' $EngineVersion $files
@@ -116,7 +118,7 @@ if ($buildVsix) {
         [IO.File]::WriteAllBytes((Resolve-Path $manifest).Path, $original)
     }
     $vsix = "$extension/bin/Release/net472/AuroraScript.VisualStudio.vsix"
-    $xml = Read-ArchiveXml $vsix 'extension.vsixmanifest' @('AuroraScript.VisualStudio.dll', 'Server/AuroraScript.LanguageServer.exe')
+    $xml = Read-ArchiveXml $vsix 'extension.vsixmanifest' @('AuroraScript.VisualStudio.dll', 'AuroraScript.VisualStudio.pkgdef', 'Server/AuroraScript.LanguageServer.exe')
     $identity = $xml.PackageManifest.Metadata.Identity
     if ($identity.Id -cne 'AuroraScript.VisualStudio' -or $identity.Publisher -cne $listing.publisher -or $identity.Version -ne $VsixVersion) {
         throw 'Unexpected VSIX identity or version.'

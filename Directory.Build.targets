@@ -21,4 +21,8 @@
       <UndefineProperties>PublishTrimmed;TrimMode;PublishSingleFile;SelfContained;PublishSelfContained;RuntimeIdentifier;PublishDir;EnableCompressionInSingleFile</UndefineProperties>
     </ProjectReference>
   </ItemGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(MSBuildProjectName)' != 'AuroraScript' and '$(MSBuildProjectName)' != 'AuroraScript.Hosting.Generators' and '$(MSBuildProjectName)' != 'AuroraScript.NativeDeclarations'">
+    <_AuroraTool>$(MSBuildThisFileDirectory)language-tools/AuroraScript.NativeDeclarations/bin/$(Configuration)/net8.0/AuroraScript.NativeDeclarations.dll</_AuroraTool>
+  </PropertyGroup>
+  <Import Project="language-tools/AuroraScript.NativeDeclarations/AuroraScript.JIT.targets" Condition="'$(_AuroraTool)' != ''" />
 </Project>

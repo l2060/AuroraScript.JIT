@@ -925,7 +925,7 @@ export func testDraw() {
 		l -= k;
 		r += k;
 	}
-	console.log(buffer.stringAndRelease());
+	 console.log(buffer.stringAndRelease());
 }
 
 

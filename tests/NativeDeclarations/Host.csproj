@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);HOST</DefineConstants>
+    <AuroraNativeDeclarationDirectory>Assets/Scripts</AuroraNativeDeclarationDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AuroraScript.JIT" Version="5.0.0-integration" />
+    <None Update="Assets/Scripts/private.as" CopyToOutputDirectory="Never" />
+  </ItemGroup>
+  <Target Name="CheckGeneratedBeforeCompile" AfterTargets="_AuroraBeforeCompile"
+          Condition="'$(AuroraAutoGenerate)' == 'true'">
+    <Error Condition="!Exists('Assets/Scripts/native.global.as')" Text="Missing declaration before CoreCompile." />
+  </Target>
+</Project>

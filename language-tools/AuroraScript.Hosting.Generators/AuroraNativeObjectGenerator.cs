@@ -28,6 +28,15 @@ namespace AuroraScript.Hosting.Generators
                 return null;
             }
 
+            return ParseNativeObject(typeSymbol, typeAttribute, context.SemanticModel.Compilation, cancellationToken);
+        }
+
+        // The standalone declaration tool also needs parameter names and documentation.
+        // Keep symbols out of the incremental generator's cached models.
+        private static NativeObjectModel ParseNativeObject(INamedTypeSymbol typeSymbol, AttributeData typeAttribute,
+            Compilation compilation, System.Threading.CancellationToken cancellationToken,
+            Dictionary<ExportModel, IMethodSymbol>? methods = null)
+        {
             var scriptObjectBase = FindScriptObjectBase(typeSymbol);
             var receiverAttribute = typeSymbol.GetAttributes().FirstOrDefault(
                 attribute => attribute.AttributeClass?.ToDisplayString() == NativeReceiverAttribute);
@@ -202,7 +211,11 @@ namespace AuroraScript.Hosting.Generators
                             staticExport.DynamicAdapter == null && (!adapterNames.Add(staticExport.AdapterMethodName) ||
                                 typeSymbol.GetMembers(staticExport.AdapterMethodName).Length != 0))
                             diagnostics.Add(Diagnostic.Create(DuplicateExport, GetLocation(member), typeName, staticExport.ScriptName));
-                        else staticExports.Add(staticExport);
+                        else
+                        {
+                            staticExports.Add(staticExport);
+                            methods?.Add(staticExport, (IMethodSymbol)member);
+                        }
                         continue;
                     }
                     if (!member.IsStatic)
@@ -240,6 +253,7 @@ namespace AuroraScript.Hosting.Generators
                         continue;
                     }
                     exports.Add(export);
+                    methods?.Add(export, (IMethodSymbol)member);
                     continue;
                 }
 
@@ -304,6 +318,7 @@ namespace AuroraScript.Hosting.Generators
                             !fields.Any(field => field.ScriptName == export.ScriptName))
                         {
                             exports.Add(export);
+                            methods?.Add(export, methodSymbol);
                         }
                         else
                         {
@@ -379,6 +394,7 @@ namespace AuroraScript.Hosting.Generators
                             (export.DynamicAdapter != null || adapterNames.Add(export.AdapterMethodName)))
                         {
                             staticExports.Add(export);
+                            methods?.Add(export, staticMethodSymbol);
                         }
                         else
                         {
@@ -516,7 +532,7 @@ namespace AuroraScript.Hosting.Generators
                 generateConstructor,
                 generateTypedDocumentFactory,
                 typeName!,
-                ResolveOverrideAccessibility(scriptObjectBase, context.SemanticModel.Compilation),
+                ResolveOverrideAccessibility(scriptObjectBase, compilation),
                 exports,
                 fields,
                 staticExports,

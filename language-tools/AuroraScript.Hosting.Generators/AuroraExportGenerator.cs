@@ -25,8 +25,7 @@ namespace AuroraScript.Hosting.Generators
         Throw
     }
 
-    [Generator]
-    public sealed partial class AuroraExportGenerator : IIncrementalGenerator
+    public sealed partial class AuroraExportGenerator
     {
         private const string NativeTypeAttribute = "AuroraScript.Hosting.NativeTypeAttribute";
         private const string NativeReceiverAttribute = "AuroraScript.Hosting.NativeReceiverAttribute";
@@ -64,23 +63,6 @@ namespace AuroraScript.Hosting.Generators
             "AuroraScript.Hosting",
             DiagnosticSeverity.Warning,
             isEnabledByDefault: true);
-
-        public void Initialize(IncrementalGeneratorInitializationContext context)
-        {
-            var nativeTypes = context.SyntaxProvider.ForAttributeWithMetadataName(
-                NativeTypeAttribute,
-                static (node, _) => node is TypeDeclarationSyntax,
-                static (context, cancellationToken) => ParseNativeObject(context, cancellationToken));
-            var allNativeTypes = nativeTypes.Collect();
-
-            context.RegisterSourceOutput(
-                allNativeTypes,
-                static (productionContext, models) => ExecuteNativeObjects(productionContext, models));
-            context.RegisterSourceOutput(
-                allNativeTypes,
-                static (productionContext, models) =>
-                    EmitNativeObjectCatalog(productionContext, models));
-        }
 
         private static ExportModel? ParseExport(
             INamedTypeSymbol containingType,

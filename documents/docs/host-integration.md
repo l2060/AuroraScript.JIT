@@ -690,10 +690,57 @@ importable packages, replaceable members, implicit receivers and `ScriptContext`
 Dynamic values stay unannotated. Each registered signature is checked against
 the selected exports. A declaration never grants access to a CLR member.
 
+### Generate native declarations from a C# project
+
+Use an SDK-style C# project with a direct reference to an `AuroraScript.JIT`
+package that includes `AuroraGenerateNativeDeclarations`. In Solution Explorer,
+right-click the host project and choose **AuroraScript**. **Set Declaration
+Directory...** saves the folder in the project. **Generate native.global.as**
+runs once, **Open native.global.as** opens the result, and **Generate Before
+Build** toggles automatic generation. Save C# edits before running the command.
+
+These project settings also work with the .NET CLI and CI without Visual Studio.
+The directory defaults to `Scripts` and accepts a project-relative or absolute
+path. Automatic generation defaults to `false`.
+
+```xml
+<PropertyGroup>
+  <AuroraNativeDeclarationDirectory>Assets/Scripts</AuroraNativeDeclarationDirectory>
+  <AuroraAutoGenerate>true</AuroraAutoGenerate>
+</PropertyGroup>
+```
+
+With these settings, a build generates `Assets/Scripts/native.global.as`
+before C# compilation. The first build copies it and the project's other
+`.as` files under that directory to the corresponding output folder. Existing
+copy policies on the other scripts are preserved. Design-time builds skip
+generation. Unchanged inputs skip scanning and identical output keeps its timestamp.
+
+To generate once with automatic generation disabled, run this from the project directory.
+
+```sh
+dotnet msbuild Host.csproj -restore -t:AuroraGenerateNativeDeclarations
+```
+
+The scanner reads the current project's evaluated C# sources, references and
+conditional symbols. It includes public global `[NativeType]` classes even if
+the host has yet to register them. Imported `[NativePackage]` types and types
+defined only in other assemblies are outside the global declarations. Select
+the framework with `AuroraNativeTargetFramework` for a multi-targeted host.
+All outputs share one file, using the first target framework by default.
+The scanner never runs host initializers. A `static readonly` value it cannot
+prove from source appears with its type only. Use the runtime export above
+when the contract must reflect a specific registration set or runtime values.
+
+Keep custom declarations in `global.as`. The generated file carries a checksum.
+If it was edited or contains unrelated text, generation stops and leaves it
+intact. After reviewing the file, confirm replacement in the manual VS command
+or append `-p:AuroraOverwrite=true` to the one-time command.
+
 ### Exported constants
 
 Mark a public `const` or `static readonly` scalar field with `[Export]`. The
-generator reads its value when writing `native.global.as`. Accessing a static
+runtime export reads its value when writing `native.global.as`. Accessing a static
 field can run the host type initializer. Use values that stay stable across
 export and deployment. The linker checks declared values against registered
 fields. Instance fields and getters describe access and type only.

@@ -10,6 +10,7 @@
     <PlatformTarget>AnyCPU</PlatformTarget>
 	<InvariantGlobalization>true</InvariantGlobalization>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+    <AuroraNativeDeclarationDirectory>tests</AuroraNativeDeclarationDirectory>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
