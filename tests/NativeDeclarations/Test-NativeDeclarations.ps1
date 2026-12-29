@@ -68,7 +68,6 @@ try {
         $null = Invoke-HostBuild $manual 'Duplicate native type'
         if ((Get-Content $file -Raw) -cne $text) { throw 'Failed generation replaced the last valid file.' }
         if ((Get-Content Assets/Scripts/global.as -Raw).Trim() -cne '@global();') { throw 'Handwritten globals modified.' }
-        Write-Host 'Native declaration package integration checks passed.'
     } finally { Pop-Location }
 } finally {
     $env:NUGET_PACKAGES = $originalPackages
@@ -78,3 +77,7 @@ try {
         Remove-Item -LiteralPath $target.FullName -Recurse
     }
 }
+
+Write-Host 'Native declaration package integration checks passed.'
+# GitHub Actions propagates the last native exit code, which belongs to the expected duplicate-type failure.
+exit 0
