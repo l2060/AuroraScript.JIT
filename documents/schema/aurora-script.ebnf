@@ -35,6 +35,7 @@ statement          = ";"
                    | type-declaration
                    | context-declaration
                    | if-statement
+                   | sync-statement
                    | switch-statement
                    | while-statement
                    | do-while-statement
@@ -94,6 +95,8 @@ enum-declaration    = "enum" identifier "{" [ enum-member { "," enum-member } [ 
 enum-member         = identifier [ "=" number-literal ] ;
 
 if-statement        = "if" "(" expression ")" statement [ "else" statement ] ;
+sync-statement      = "sync" "(" expression ")" block
+                    | "sync" "(" expression "," expression ")" block [ "failed" block ] ;
 switch-statement    = "switch" "(" expression ")" "{" case-arm { case-arm } [ "default" ":" statement+ ] "}" ;
 case-arm            = "case" case-label { "," case-label } ":" statement+ ;
 case-label          = [ "-" ] number-literal | string-literal | boolean-literal | "null"

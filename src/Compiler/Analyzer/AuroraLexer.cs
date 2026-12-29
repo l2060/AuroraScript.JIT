@@ -374,6 +374,13 @@ namespace AuroraScript.Compiler.Analyzer
         internal bool ContainsIdentifier(string name) =>
             _nameIds?.ContainsKey(name) ?? _names.IndexOf(name, 1) >= 0;
 
+        // Reuse the lexer's name table for contextual keywords without materializing a Token.
+        internal string PeekIdentifier()
+        {
+            var token = tokens[Position];
+            return token.Kind == LexTokenKind.Identifier && token.TextId > 0 ? _names[token.TextId] : null;
+        }
+
         internal Token PeekToken(int offset) => Materialize(Math.Min(Position + offset, TokenCount - 1));
 
         internal LexerTokenInfo GetTokenInfo(int index)

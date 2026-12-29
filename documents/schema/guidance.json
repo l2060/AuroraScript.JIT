@@ -11,6 +11,12 @@
     "document": "language",
     "example": "valid/switch.as"
   },
+  "sync": {
+    "rule": "Use the same object to protect every access to shared state. The lock is released when control leaves the block.",
+    "condition": "Omit the timeout or pass -1 to wait indefinitely, pass 0 to try immediately, or give a positive integer limit in milliseconds. Explicit null is invalid. Only unsuccessful acquisition runs the optional failed block. Exceptions propagate.",
+    "document": "language",
+    "example": "valid/sync.as"
+  },
   "loops": {
     "rule": "Use do-while for at least one pass and for-in with const for a fresh read-only binding per iteration.",
     "condition": "An omitted for condition is true. Include an exit. Updates run from left to right after the body or continue.",

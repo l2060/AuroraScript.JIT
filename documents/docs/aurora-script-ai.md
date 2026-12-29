@@ -50,9 +50,11 @@ Version target: AuroraScript.JIT 5.0.0
 - Typed iteration: `for (var Number item in values) { ... }` checks each value supplied by the iterator.
 - Use `var { a: alias, ...others } = obj;` or `var [ first, , third, ...rest ] = array;`. Reassign existing writable names with `[a, b] = [b, a];` or `({x: a} = obj);`.
 - Enum: `enum Name { A, B = 3, C }`
-- Control flow: `if`, `else`, `switch`, `while`, `do-while`, `for`, `for-in`, `break`, `continue`, `return`, `throw`, `try`, `catch`, `finally`, `delete`, `debugger`
+- Control flow: `if`, `else`, `switch`, `sync`, `failed`, `while`, `do-while`, `for`, `for-in`, `break`, `continue`, `return`, `throw`, `try`, `catch`, `finally`, `delete`, `debugger`
 
 Use `switch (x) { case 1, 2: return true; default: return false; }` for constant labels. Matching uses `===`. Arms exit automatically. An optional default goes last. A break exits the nearest loop or switch. Continue always targets a loop.
+
+Share one object such as a module-level `const gate = {};` across all readers and writers. Use `sync (gate) { ... }` to wait or `sync (gate, ms) { ... } failed { ... }` to pass the wait policy as a value. Use `-1` to wait indefinitely, zero to try immediately or a positive integer for milliseconds. Explicit `null` is invalid. Only unsuccessful acquisition runs `failed`. Exiting releases the lock and propagates errors.
 
 Use `do { work(); } while (ready);`, `for (;;)`, `for (var i = 0, j = 9; i < j; i++, j--)` or `for (const item in values)`. Each iteration gets its own constant.
 

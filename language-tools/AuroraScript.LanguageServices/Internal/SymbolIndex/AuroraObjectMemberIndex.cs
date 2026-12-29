@@ -188,6 +188,12 @@ internal sealed class AuroraObjectMemberIndex
                 VisitStatement(ifStatement.Body);
                 VisitNode(ifStatement.Else);
                 break;
+            case SyncStatement sync:
+                VisitExpression(sync.Target);
+                VisitExpression(sync.Timeout);
+                VisitStatement(sync.Body);
+                VisitNode(sync.Failed);
+                break;
             case SwitchStatement selection:
                 VisitExpression(selection.Selector);
                 foreach (var arm in selection.Arms)

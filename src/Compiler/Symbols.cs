@@ -8,6 +8,11 @@ namespace AuroraScript.Compiler
 {
     internal class Symbols
     {
+        // Contextual words stay identifiers in the lexer. Only a matching statement consumes them.
+        internal const string CTX_SWITCH = "switch";
+        internal const string CTX_SYNC = "sync";
+        internal const string CTX_FAILED = "failed";
+
         // key words
 
         public static readonly Symbols KW_DECLARE = new Symbols("declare", SymbolTypes.KeyWord);

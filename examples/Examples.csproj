@@ -105,6 +105,9 @@
     <None Update="tests\reproduce_closure.as">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="tests\sync.as">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="tests\syntax.as">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

@@ -339,6 +339,12 @@
       "notes": ["Constant labels use strict equality. Branches have separate scopes and exit automatically. The optional default comes last."]
     },
     {
+      "id": "control.sync",
+      "syntax": "sync (gate) { work(); } | sync (gate, milliseconds) { work(); } failed { busy(); }",
+      "scope": "statement",
+      "notes": ["Reuse the same object reference. Omitting the timeout or passing -1 waits indefinitely. Zero tries immediately. Positive integers specify the wait in milliseconds up to 2147483647. Explicit null is invalid. Only the two-argument form allows an optional failed block. The lock is released on all exits and exceptions propagate."]
+    },
+    {
       "id": "control.do-while",
       "syntax": "do statement while (condition);",
       "scope": "statement",

@@ -738,6 +738,9 @@ internal static class AmbientDeclarationQuery
             case BlockStatement block:
                 return TryFindInitializer(block.Statements, variableName, declarationRange, out initializer) ||
                     TryFindInitializer(block.Functions, variableName, declarationRange, out initializer);
+            case SyncStatement sync:
+                return TryFindInitializer(sync.Body, variableName, declarationRange, out initializer) ||
+                    TryFindInitializer(sync.Failed, variableName, declarationRange, out initializer);
             case IfStatement ifStatement:
                 return TryFindInitializer(ifStatement.Body, variableName, declarationRange, out initializer) ||
                     TryFindInitializer(ifStatement.Else, variableName, declarationRange, out initializer);

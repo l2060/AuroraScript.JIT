@@ -118,6 +118,13 @@ namespace AuroraScript.Compiler
             AfterVisitNode(node);
         }
 
+        public void AcceptSyncStatement(SyncStatement node)
+        {
+            BeforeVisitNode(node);
+            VisitSyncStatement(node);
+            AfterVisitNode(node);
+        }
+
         public void AcceptSwitchStatement(SwitchStatement node)
         {
             BeforeVisitNode(node);
@@ -507,6 +514,14 @@ namespace AuroraScript.Compiler
 
         }
 
+
+        protected virtual void VisitSyncStatement(SyncStatement node)
+        {
+            node.Target.Accept(this);
+            node.Timeout?.Accept(this);
+            node.Body.Accept(this);
+            node.Failed?.Accept(this);
+        }
 
         protected virtual void VisitSwitchStatement(SwitchStatement node)
         {

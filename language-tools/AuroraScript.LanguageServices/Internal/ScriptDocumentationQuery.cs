@@ -166,6 +166,9 @@ internal readonly struct ScriptDocumentationQuery(ExpressionTypeResolver? types,
             case ForStatement loop:
                 return TryGetStatementHover(sourceName, sourceText, loop.Initializer as Statement, position, out hover) ||
                     TryGetStatementHover(sourceName, sourceText, loop.Body, position, out hover);
+            case SyncStatement sync:
+                return TryGetStatementHover(sourceName, sourceText, sync.Body, position, out hover) ||
+                    TryGetStatementHover(sourceName, sourceText, sync.Failed, position, out hover);
             case IfStatement branch:
                 return TryGetStatementHover(sourceName, sourceText, branch.Body, position, out hover) ||
                     TryGetStatementHover(sourceName, sourceText, branch.Else, position, out hover);
@@ -442,6 +445,11 @@ internal readonly struct ScriptDocumentationQuery(ExpressionTypeResolver? types,
                 return TryFindMemberDeclaration(throwStatement.Expression, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case DeleteStatement deleteStatement:
                 return TryFindMemberDeclaration(deleteStatement.Expression, sourceName, sourceText, definitionRange, hoverRange, out hover);
+            case SyncStatement sync:
+                return TryFindMemberDeclaration(sync.Target, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
+                    TryFindMemberDeclaration(sync.Timeout, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
+                    TryFindMemberDeclaration(sync.Body, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
+                    TryFindMemberDeclaration(sync.Failed, sourceName, sourceText, definitionRange, hoverRange, out hover);
             case IfStatement ifStatement:
                 return TryFindMemberDeclaration(ifStatement.Condition, sourceName, sourceText, definitionRange, hoverRange, out hover) ||
                     TryFindMemberDeclaration(ifStatement.Body, sourceName, sourceText, definitionRange, hoverRange, out hover) ||

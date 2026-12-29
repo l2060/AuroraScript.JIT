@@ -408,7 +408,14 @@ namespace AuroraScript.Compiler.Analyzer
             if (symbol == Symbols.KW_WHILE) return ParseWhileBlock();
             if (symbol == Symbols.KW_DO) return ParseDoWhileBlock();
             if (symbol == Symbols.KW_IF) return ParseIfBlock();
-            if (symbol == null && IsSwitchStart()) return ParseSwitch();
+            if (symbol == null && PeekSymbol(1) == Symbols.PT_LEFTPARENTHESIS)
+            {
+                switch (Lexer.PeekIdentifier())
+                {
+                    case Symbols.CTX_SWITCH when HasControlBlock(): return ParseSwitch();
+                    case Symbols.CTX_SYNC when HasControlBlock(): return ParseSync();
+                }
+            }
             if (symbol == Symbols.KW_CONTINUE) return ParseContinueStatement();
             if (symbol == Symbols.KW_BREAK) return ParseBreakStatement();
             if (symbol == Symbols.KW_RETURN) return ParseReturnStatement();
@@ -2202,6 +2209,41 @@ namespace AuroraScript.Compiler.Analyzer
             var block = new BlockStatement();
             block.AddStatement(body);
             return SetRange(block, start, body.Range);
+        }
+
+        // A contextual control word followed by a call without a block is an ordinary identifier.
+        private bool HasControlBlock()
+        {
+            var depth = 1;
+            for (var i = Lexer.Position + 2; i + 1 < Lexer.TokenCount; i++)
+            {
+                var symbol = Lexer.GetSymbolAt(i);
+                if (symbol == Symbols.PT_LEFTPARENTHESIS) depth++;
+                if (symbol == Symbols.PT_RIGHTPARENTHESIS && --depth == 0)
+                    return Lexer.GetSymbolAt(i + 1) == Symbols.PT_LEFTBRACE;
+            }
+            return false;
+        }
+
+        private SyncStatement ParseSync()
+        {
+            Lexer.NextSymbol(out var start);
+            Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
+            var target = ParseRequiredExpression("Sync target");
+            var timeout = Lexer.TestNext(Symbols.PT_COMMA) ? ParseRequiredExpression("Sync timeout") : null;
+            Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);
+            var body = ParseBlock();
+            var keyword = SourceSpan.None;
+            BlockStatement failed = null;
+            if (PeekSymbol(1) == Symbols.PT_LEFTBRACE && Lexer.PeekIdentifier() == Symbols.CTX_FAILED)
+            {
+                Lexer.NextSymbol(out keyword);
+                if (timeout == null)
+                    throw new AuroraCompilationException(AuroraCompilationStage.Parsing, Lexer.FullPath, keyword,
+                        "A failed block requires a sync timeout.");
+                failed = ParseBlock();
+            }
+            return SetRange(new SyncStatement(target, timeout, body, keyword, failed), start, (failed ?? body).Range);
         }
 
         private TryStatement ParseTryStatement()

@@ -1233,6 +1233,9 @@ namespace AuroraScript.Compiler.Backend.Emission
                     }
                     _il.Emit(_protectedRegionDepth == 0 ? OpCodes.Br : OpCodes.Leave, _returnLabel);
                     return;
+                case SyncStatement sync:
+                    EmitSync(sync);
+                    return;
                 case SwitchStatement selection:
                     EmitSwitch(selection);
                     return;
@@ -4927,6 +4930,13 @@ namespace AuroraScript.Compiler.Backend.Emission
                     return StackValueKind.Datum;
                 }
 
+                if (_savedOperands.Count != 0 && binding.ModuleSymbol.IsValid &&
+                    _module.Symbols[binding.ModuleSymbol].Declaration is VariableDeclaration declaration &&
+                    _savedOperands.TryGetValue(declaration, out var saved))
+                {
+                    _il.Emit(OpCodes.Ldloc, saved.Local);
+                    return saved.Kind;
+                }
                 _observer?.Site(_function, EmissionSite.ModuleRead, expression, binding.Name);
                 if (TryEmitModuleCachedRead(expression, out var cachedKind)) return cachedKind;
 
@@ -8173,6 +8183,11 @@ namespace AuroraScript.Compiler.Backend.Emission
                         return CanEmitExpression(code, expression.Expression);
                     case ReturnStatement @return:
                         return CanEmitExpression(code, @return.Expression);
+                    case SyncStatement sync:
+                        return CanEmitExpression(code, sync.Target) &&
+                            CanEmitExpression(code, sync.Timeout) &&
+                            CanEmitStatement(code, sync.Body, loopDepth) &&
+                            CanEmitStatement(code, sync.Failed, loopDepth);
                     case SwitchStatement selection:
                         if (!CanEmitExpression(code, selection.Selector)) return false;
                         foreach (var arm in selection.Arms)

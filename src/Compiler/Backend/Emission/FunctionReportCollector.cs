@@ -67,6 +67,12 @@ namespace AuroraScript.Compiler.Backend.Emission
                 case ReturnStatement @return:
                     VisitExpression(@return.Expression);
                     return;
+                case SyncStatement sync:
+                    VisitExpression(sync.Target);
+                    VisitExpression(sync.Timeout);
+                    VisitStatement(sync.Body);
+                    VisitStatement(sync.Failed);
+                    return;
                 case SwitchStatement selection:
                     VisitExpression(selection.Selector);
                     foreach (var arm in selection.Arms) VisitStatement(arm.Body);

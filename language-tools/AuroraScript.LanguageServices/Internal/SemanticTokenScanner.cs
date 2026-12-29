@@ -871,10 +871,17 @@ internal static class SemanticTokenScanner
             }
         }
 
+        protected override void VisitSyncStatement(SyncStatement node)
+        {
+            MarkControl(node.Range, Symbols.CTX_SYNC);
+            if (node.Failed != null) MarkControl(node.FailedKeyword, Symbols.CTX_FAILED);
+            base.VisitSyncStatement(node);
+        }
+
         protected override void VisitSwitchStatement(SwitchStatement node)
         {
             // These words are contextual. Only color actual statement and arm headers.
-            MarkControl(node.Range, "switch");
+            MarkControl(node.Range, Symbols.CTX_SWITCH);
             foreach (var arm in node.Arms)
                 MarkControl(arm.Body.Range, arm.Labels.Count == 0 ? "default" : "case");
             base.VisitSwitchStatement(node);

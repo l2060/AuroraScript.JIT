@@ -1,3 +1,4 @@
+using AuroraScript.Compiler;
 using AuroraScript.LanguageServices.Features.Completion;
 using AuroraScript.LanguageServices.Features.Hover;
 using AuroraScript.LanguageServices.Text;
@@ -40,13 +41,14 @@ internal static class AnnotationDocumentation
         if (masked[start] == ' ') return false;
 
         // Contextual keywords can also be local names, e.g. var type = Array.
-        if (keyword is "switch" or "case" or "default")
+        if (keyword is Symbols.CTX_SWITCH or Symbols.CTX_SYNC or Symbols.CTX_FAILED or "case" or "default")
         {
             var after = masked.AsSpan(token.End).TrimStart();
             var prefix = masked.AsSpan(0, start).TrimEnd();
             if (after.IsEmpty) return false;
-            if (keyword == "switch" && (after[0] != '(' || !HasSwitchBody(after) ||
+            if (keyword is Symbols.CTX_SWITCH or Symbols.CTX_SYNC && (!HasControlBlock(after) ||
                 prefix.EndsWith("func", StringComparison.Ordinal))) return false;
+            if (keyword == Symbols.CTX_FAILED && (after[0] != '{' || !FollowsTimedSync(prefix))) return false;
             if (keyword == "case" && (prefix.IsEmpty || prefix[^1] is not ('{' or ';' or '}') || after[0] is '=' or '.' or '(' or ';' or ',' || !InsideSwitch(prefix))) return false;
             if (keyword == "default" && (after[0] != ':' || !InsideSwitch(prefix))) return false;
         }
@@ -72,7 +74,7 @@ internal static class AnnotationDocumentation
 
     private static bool IsOperator(char c) => c is '?' or '=' or '!' or '<' or '>' or '&' or '|' or '^';
 
-    internal static bool HasSwitchBody(ReadOnlySpan<char> header)
+    internal static bool HasControlBlock(ReadOnlySpan<char> header)
     {
         if (header.IsEmpty || header[0] != '(') return false;
         var depth = 0;
@@ -81,6 +83,37 @@ internal static class AnnotationDocumentation
             if (header[i] == '(') depth++;
             if (header[i] == ')' && --depth == 0)
                 return header[(i + 1)..].TrimStart().StartsWith("{", StringComparison.Ordinal);
+        }
+        return false;
+    }
+
+    // Match the completed body and its header. Commas in a nested call do not introduce a timeout.
+    private static bool FollowsTimedSync(ReadOnlySpan<char> before)
+    {
+        if (before.IsEmpty || before[^1] != '}') return false;
+        int depth = 1, i = before.Length - 2;
+        for (; i >= 0; i--)
+        {
+            if (before[i] == '}') depth++;
+            if (before[i] == '{' && --depth == 0) break;
+        }
+        if (i < 0) return false;
+        var header = before[..i].TrimEnd();
+        if (header.IsEmpty || header[^1] != ')') return false;
+        var timed = false;
+        depth = 1;
+        for (i = header.Length - 2; i >= 0; i--)
+        {
+            if (header[i] is ')' or ']' or '}') depth++;
+            else if (header[i] == ',' && depth == 1) timed = true;
+            else if (header[i] is '(' or '[' or '{' && --depth == 0)
+            {
+                var name = header[..i].TrimEnd();
+                if (!timed || !name.EndsWith(Symbols.CTX_SYNC, StringComparison.Ordinal)) return false;
+                var prefix = name[..^Symbols.CTX_SYNC.Length];
+                return (prefix.IsEmpty || !LightweightBuiltinHoverQuery.IsIdentifierPart(prefix[^1])) &&
+                    !prefix.TrimEnd().EndsWith("func", StringComparison.Ordinal);
+            }
         }
         return false;
     }
@@ -113,7 +146,7 @@ internal static class AnnotationDocumentation
     private static readonly CompletionItem[] Chinese = Items(true);
 
     private static CompletionItem[] Items(bool chinese) =>
-        Array.ConvertAll(new[] { "switch", "do", "for", "throw", "case", "default" }, keyword =>
+        Array.ConvertAll(new[] { Symbols.CTX_FAILED, Symbols.CTX_SYNC, Symbols.CTX_SWITCH, "do", "for", "throw", "case", "default" }, keyword =>
         {
             var tip = Describe(keyword);
             return new CompletionItem(keyword, CompletionItemKind.Keyword, tip.Code,
@@ -125,14 +158,19 @@ internal static class AnnotationDocumentation
         var start = TextPositionMapper.ToOffset(text, position);
         while (start > 0 && LightweightBuiltinHoverQuery.IsIdentifierPart(text[start - 1])) start--;
         var before = text.AsSpan(0, start).TrimEnd();
-        if (!before.IsEmpty && before[^1] == '/')
+        // Keep ordinary completions on the source span. A quoted brace or comma can
+        // affect the backwards scan for a timed sync, so mask only when needed.
+        if (!before.IsEmpty && (before[^1] == '/' || before[^1] == '}' &&
+            before.Contains(Symbols.CTX_SYNC, StringComparison.Ordinal) && before.IndexOfAny("\"'`/") >= 0))
             before = LightweightDeclarations.MaskCommentsAndStrings(text).AsSpan(0, start).TrimEnd();
         if (before.IsEmpty || before[^1] is not (';' or '{' or '}' or ':')) return default;
         if (before[^1] == ':' && !InsideSwitch(before)) return default;
         if (before[^1] == '{' && before.Length > 1 && before[..^1].TrimEnd() is [.., '=' or ',' or '('])
             return default;
         var items = locale?.StartsWith("zh", StringComparison.OrdinalIgnoreCase) == true ? Chinese : English;
-        return InsideSwitch(before) ? items : items.AsSpan(0, 4);
+        var first = FollowsTimedSync(before) ? 0 : 1;
+        var end = InsideSwitch(before) ? items.Length : items.Length - 2;
+        return items.AsSpan(first, end - first);
     }
 
     private static (string Code, string English, string Chinese) Describe(string keyword) =>
@@ -165,7 +203,10 @@ internal static class AnnotationDocumentation
             "as" => ("const n = raw as Number;",
                 "Checks this value once. It does not parse strings or constrain later writes to raw.",
                 "仅检查本次表达式的值，不解析字符串，也不约束 raw 以后的写入。"),
-            "switch" or "case" or "default" => ("switch (n) { case 1, 2: return true; default: return false; }",
+            Symbols.CTX_SYNC or Symbols.CTX_FAILED => ("sync (gate, 0) { work(); } failed { return; }",
+                "Use the same object for all accesses. Omit the timeout or pass -1 to wait indefinitely. Use 0 to try once or a positive integer for milliseconds. Explicit null is invalid. Only a failed acquisition runs failed. Exiting releases the lock, including on throw.",
+                "用同一对象保护所有访问。省略时限或传 -1 表示无限等待，0 表示立即尝试，正整数指定等待毫秒数。不能传 null。仅获取失败时进入 failed。离开时自动释放，异常继续传播。"),
+            Symbols.CTX_SWITCH or "case" or "default" => ("switch (n) { case 1, 2: return true; default: return false; }",
                 "Match constant labels by strict equality. Arms exit automatically. Put the optional default last.",
                 "按严格相等匹配常量，多个标签用逗号合并。分支自动退出，可选的 default 放在最后。"),
             "do" => ("do { count++; } while (count < limit);",

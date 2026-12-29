@@ -17,6 +17,7 @@ Use `aurora_list_features` for syntax. Use `aurora_get_guidance` with a topic be
 |---|---|---|
 | Select a branch, default a null value or compare without coercion | `expression.conditional`, `expression.strict-equality` | [null-operators](../examples/valid/null-operators.as) |
 | Match constant labels | `control.switch` | [switch](../examples/valid/switch.as) |
+| Protect shared state and handle contention | `control.sync` | [sync](../examples/valid/sync.as) |
 | Loop at least once, omit a condition, iterate constants or update multiple counters | `control.do-while`, `control.for`, `control.for-in`, `declaration.var` | [loops](../examples/valid/loops.as) |
 | Skip elements, swap values, rename a field and collect the rest | `declaration.destructuring`, `declaration.const` | [destructuring](../examples/valid/destructuring.as) |
 | Update a bit field | `expression.bitwise-assignment` | [bitwise-assignment](../examples/valid/bitwise-assignment.as) |

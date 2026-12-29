@@ -582,6 +582,9 @@ internal static class AuroraDefinitionResolver
             case BlockStatement block:
                 return TryFindVariableInitializer(block.Statements, variableName, declarationRange, out initializer) ||
                     TryFindVariableInitializer(block.Functions, variableName, declarationRange, out initializer);
+            case SyncStatement sync:
+                return TryFindVariableInitializer(sync.Body, variableName, declarationRange, out initializer) ||
+                    TryFindVariableInitializer(sync.Failed, variableName, declarationRange, out initializer);
             case IfStatement ifStatement:
                 return TryFindVariableInitializer(ifStatement.Body, variableName, declarationRange, out initializer) ||
                     TryFindVariableInitializer(ifStatement.Else, variableName, declarationRange, out initializer);
@@ -659,6 +662,9 @@ internal static class AuroraDefinitionResolver
             case BlockStatement block:
                 return TryFindFunction(block.Functions, functionName, out function) ||
                     TryFindFunction(block.Statements, functionName, out function);
+            case SyncStatement sync:
+                return TryFindFunction(sync.Body, functionName, out function) ||
+                    TryFindFunction(sync.Failed, functionName, out function);
             case IfStatement ifStatement:
                 return TryFindFunction(ifStatement.Body, functionName, out function) ||
                     TryFindFunction(ifStatement.Else, functionName, out function);
@@ -697,6 +703,8 @@ internal static class AuroraDefinitionResolver
                     }
                 }
                 return null;
+            case SyncStatement sync:
+                return FindReturnExpression(sync.Body) ?? FindReturnExpression(sync.Failed);
             case IfStatement ifStatement:
                 return FindReturnExpression(ifStatement.Body) ?? FindReturnExpression(ifStatement.Else);
             case WhileStatement whileStatement:

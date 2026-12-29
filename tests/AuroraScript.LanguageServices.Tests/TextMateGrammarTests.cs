@@ -15,7 +15,7 @@ public sealed class TextMateGrammarTests
     {
         using var document = JsonDocument.Parse(File.ReadAllText(GetGrammarPath()));
         var repository = document.RootElement.GetProperty("repository");
-        foreach (var sample in new[] { "switch (x) {", "case 1, 2:", "default:" })
+        foreach (var sample in new[] { "switch (x) {", "case 1, 2:", "default:", "sync (gate, 0) {", "failed {" })
             AssertPattern(repository, "branches", "keyword.control.conditional.aurora", sample);
         AssertPattern(repository, "keywords", "keyword.control.loop.aurora", "do {");
         var pattern = repository.GetProperty("operators").GetProperty("patterns")[0].GetProperty("match").GetString()!;

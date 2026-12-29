@@ -523,6 +523,10 @@ namespace AuroraScript.Compiler.Backend.Code
                         Visit(selection.Selector);
                         foreach (var arm in selection.Arms) VisitOptional(arm.Body);
                         return true;
+                    case SyncStatement { Timeout: not null } sync:
+                        Visit(sync.Target);
+                        VisitAlternatives(sync.Timeout, sync.Body, sync.Failed);
+                        return true;
                     case IfStatement branch:
                         VisitAlternatives(branch.Condition, branch.Body, branch.Else);
                         return true;

@@ -53,6 +53,12 @@ namespace AuroraScript.Compiler.Backend.Traversal
                     return;
                 case ContextDeclaration:
                     return;
+                case SyncStatement sync:
+                    VisitIfNotNull(sync.Target, ref visitor);
+                    VisitIfNotNull(sync.Timeout, ref visitor);
+                    VisitIfNotNull(sync.Body, ref visitor);
+                    VisitIfNotNull(sync.Failed, ref visitor);
+                    return;
                 case SwitchStatement selection:
                     visitor.Visit(selection.Selector);
                     foreach (var arm in selection.Arms)

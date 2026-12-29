@@ -23,6 +23,15 @@
       ]
     },
     {
+      "path": "valid/sync.as",
+      "moduleName": "TEST",
+      "entry": "run",
+      "expected": 3,
+      "features": [
+        "control.sync"
+      ]
+    },
+    {
       "path": "valid/loops.as",
       "moduleName": "TEST",
       "entry": "run",

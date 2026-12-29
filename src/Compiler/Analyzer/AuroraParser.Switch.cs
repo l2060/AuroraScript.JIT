@@ -8,20 +8,6 @@ namespace AuroraScript.Compiler.Analyzer
 {
     internal partial class AuroraParser
     {
-        private bool IsSwitchStart()
-        {
-            if (PeekSymbol(1) != Symbols.PT_LEFTPARENTHESIS || !IsIdentifier(PeekToken(0), "switch")) return false;
-            var depth = 1;
-            for (var i = Lexer.Position + 2; i + 1 < Lexer.TokenCount; i++)
-            {
-                var symbol = Lexer.GetSymbolAt(i);
-                if (symbol == Symbols.PT_LEFTPARENTHESIS) depth++;
-                if (symbol == Symbols.PT_RIGHTPARENTHESIS && --depth == 0)
-                    return Lexer.GetSymbolAt(i + 1) == Symbols.PT_LEFTBRACE;
-            }
-            return false;
-        }
-
         private bool AtSwitchLabel()
         {
             if (Lexer.PeekSymbol() != null) return false;
@@ -34,7 +20,7 @@ namespace AuroraScript.Compiler.Analyzer
 
         private SwitchStatement ParseSwitch()
         {
-            var start = Lexer.Next().Range;
+            Lexer.NextSymbol(out var start);
             Lexer.Expect(Symbols.PT_LEFTPARENTHESIS);
             var selector = ParseRequiredExpression("Switch selector");
             Lexer.Expect(Symbols.PT_RIGHTPARENTHESIS);

@@ -805,6 +805,40 @@ Inside a catch body, `throw;` rethrows the original exception even if the catch 
 
 In AuroraScript, `try { ... } finally { ... }` consumes exceptions from the try block and runs the cleanup. An explicit `catch { ... }` also discards the error. Use `catch (error) { ... }` to inspect it. Control transfers from nested finally blocks still take effect.
 
+### Synchronizing shared state
+
+```as
+const gate = {};
+var stock = 10;
+
+export native func reserve() Boolean {
+    sync (gate, 100) {
+        if (stock <= 0) return false;
+        stock--;
+        return true;
+    } failed {
+        return false;
+    }
+}
+
+export func remaining() { sync (gate) { return stock; } }
+```
+
+Use one shared object for every access to the protected state. A module-level `const gate = {};` creates a distinct object per domain. Creating a new object on each call cannot coordinate concurrent callers. The lock uses reference identity and permits reentry on the owning thread. Null, strings, booleans and numbers are invalid targets.
+
+| Form | Acquisition |
+|---|---|
+| `sync (gate) { ... }` | Wait until acquired. A `failed` block is invalid here. |
+| `sync (gate, -1) { ... }` | Wait until acquired. An explicit timeout expression can evaluate to `-1` at runtime. |
+| `sync (gate, 0) { ... } failed { ... }` | Try immediately. |
+| `sync (gate, ms) { ... } failed { ... }` | A positive integer limits the wait to that many milliseconds, up to 2147483647. |
+
+Use `-1` to request an infinite wait through a parameter, for example `export native func take(int32 wait = -1) Boolean`. When the value is `-1`, acquisition cannot time out and the optional `failed` block never runs. Explicit `null`, values below `-1`, fractions and values above the maximum are errors. Omitting a function argument selects its default. Passing `null` does not select that default.
+
+The target and timeout are evaluated once in order. A failed acquisition skips the body and runs the optional `failed` block without acquiring the lock. Omitting it simply skips the body. Both blocks require braces and have separate local scopes. In `if (ready) sync (gate, 0) { work(); } else { idle(); }`, only a false `ready` calls `idle()`.
+
+Normal completion, `return`, `break`, `continue` and exceptions all release a held lock when they leave its block. Errors propagate to the enclosing handler and never trigger `failed`. Earlier writes remain visible. Keep the critical section short, avoid blocking callbacks and acquire multiple locks in a consistent order.
+
 ## Expressions
 
 ### Conditional and assignment operators

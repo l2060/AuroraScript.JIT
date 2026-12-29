@@ -35,6 +35,51 @@ public sealed class SyntaxExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void SyncBranchesHaveSeparateScopesAndContextualTokens()
+    {
+        const string source = "func run(gate, wait) { sync (gate, wait) { var x = 1; return x; } failed { var x = 2; return x; } }";
+        _service.OpenOrUpdateDocument(_path, source);
+        Assert.Empty(_service.GetDiagnostics(_path));
+        var tokens = _service.GetSemanticTokens(_path).Tokens;
+        TextPosition At(string word) => new(0, source.IndexOf(word, StringComparison.Ordinal));
+        foreach (var word in new[] { "sync", "failed" })
+        {
+            Assert.Contains(tokens, t => t.Character == At(word).Character && t.Length == word.Length &&
+                t.Type == AuroraSemanticTokenTypes.ControlFlow);
+            Assert.Contains(word, _service.GetHover(_path, At(word))!.Contents);
+        }
+        Assert.Equal(At("gate,"), _service.GetDefinition(_path, new TextPosition(0, source.LastIndexOf("gate", StringComparison.Ordinal)))!.Range.Start);
+        Assert.Equal(At("wait)"), _service.GetDefinition(_path, new TextPosition(0, source.LastIndexOf("wait", StringComparison.Ordinal)))!.Range.Start);
+        Assert.Equal(At("x = 1"), _service.GetDefinition(_path, At("x;"))!.Range.Start);
+        Assert.Equal(At("x = 2"), _service.GetDefinition(_path, new TextPosition(0, source.LastIndexOf("x;", StringComparison.Ordinal)))!.Range.Start);
+    }
+
+    [Fact]
+    public void SyncAndFailedRemainOrdinaryFunctionAndMemberNames()
+    {
+        const string source = "func sync(x) { return x; } func failed() { var o = {failed: 1}; return sync(o.failed); }";
+        _service.OpenOrUpdateDocument(_path, source);
+        Assert.Empty(_service.GetDiagnostics(_path));
+        Assert.DoesNotContain(_service.GetSemanticTokens(_path).Tokens, t => t.Type == AuroraSemanticTokenTypes.ControlFlow);
+        const string text = "func run(gate){sync(gate,0){}failed{} sync(gate);}";
+        var formatted = Assert.Single(_service.FormatDocument(_path, text, new FormattingOptions()).Edits).NewText;
+        Assert.Contains("sync (gate, 0) {} failed {}", formatted);
+        Assert.Contains("sync(gate);", formatted);
+        Assert.Empty(_service.FormatDocument(_path, formatted, new FormattingOptions()).Edits);
+    }
+
+    [Theory]
+    [InlineData("func run(g) { sync (g) {} fa")]
+    [InlineData("func run() { sync (pick(a, b)) {} fa")]
+    [InlineData("func sync(a, b) {} fa")]
+    [InlineData("func run(g) { sync (g, 1) {} failed {} fa")]
+    public void FailedCompletionRequiresATimedHeader(string text)
+    {
+        var items = _service.GetCompletions(_path, text, new TextPosition(0, text.Length)).Items;
+        Assert.DoesNotContain(items, i => i.Kind == CompletionItemKind.Keyword && i.Label == "failed");
+    }
+
+    [Fact]
     public void ContextualWordsAreNotReservedNames()
     {
         const string source = "func switch(x) { var case = x; var obj = {default: case}; return obj.default; }";
@@ -46,6 +91,10 @@ public sealed class SyntaxExtensionsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("func run() { sy", "sync")]
+    [InlineData("func run(g) { sync (g, 0) {} fa", "failed")]
+    [InlineData("func run(g) { sync (pick(g, g), 1) { if (true) {} } fa", "failed")]
+    [InlineData("func run(g) { sync (g, 0) { log('}'); /* { */ } fa", "failed")]
     [InlineData("func run() { sw", "switch")]
     [InlineData("func run() { do", "do")]
     [InlineData("func run(x) { switch(x) { ca", "case")]

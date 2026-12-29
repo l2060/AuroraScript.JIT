@@ -180,7 +180,7 @@ namespace AuroraScript.Compiler.Backend.Emission
                     MarkSequencePoint(enumDeclaration);
                     EmitEnum(enumDeclaration);
                     return;
-                case SwitchStatement or ForStatement or ForInStatement or WhileStatement:
+                case SyncStatement or SwitchStatement or ForStatement or ForInStatement or WhileStatement:
                     _typed.EmitInitializerStatement((Statement)node);
                     return;
                 case ExpressionStatement expressionStatement:

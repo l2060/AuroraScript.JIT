@@ -382,6 +382,13 @@ namespace AuroraScript.Compiler.Backend.Code
                             if (_loop != null && _finallyDepth > _loopFinallyDepth)
                                 (_function.LoopsWithFinallyTransfer ??= new()).Add(_loop);
                             break;
+                        case SyncStatement sync:
+                            _function.HasProtectedRegion = true;
+                            BindExpression(sync.Target);
+                            BindExpression(sync.Timeout);
+                            BindNode(sync.Body);
+                            BindNode(sync.Failed);
+                            break;
                         case IfStatement @if:
                             BindExpression(@if.Condition);
                             BindNode(@if.Body);
@@ -1006,6 +1013,42 @@ namespace AuroraScript.Compiler.Backend.Code
                 }
             }
 
+            // Timed acquisition has two paths like an if, with no predicate to refine.
+            private Fallthrough AnalyzeBranches(Expression condition, Statement whenTrue, Statement whenFalse)
+            {
+                var indexBoundsBeforeIf = IndexBoundCount;
+                var integerBeforeIf = SnapshotIntegerRanges();
+                var ifBefore = CopyShapes(_localShapes);
+                if (condition != null) RefineCondition(condition);
+                var thenExit = AnalyzeStatement(whenTrue);
+                var thenShapes = _localShapes;
+                // Keep the completed path and give the other path its own entry state.
+                var integerThen = StartAlternatePath(integerBeforeIf);
+                RestoreIndexBounds(indexBoundsBeforeIf);
+                _localShapes = ifBefore;
+                if (condition != null) RefineCondition(condition, truth: false);
+                else if (_function.IsModuleInitializer) InvalidateModuleValues();
+                var elseExit = AnalyzeStatement(whenFalse);
+                RestoreIndexBounds(indexBoundsBeforeIf);
+                if (elseExit == Fallthrough.Never)
+                {
+                    ReleaseShapes(_localShapes);
+                    _localShapes = thenShapes;
+                    RestoreIntegerRanges(integerThen);
+                }
+                else if (thenExit != Fallthrough.Never)
+                {
+                    JoinShapes(thenShapes);
+                    MergeIntegerRanges(integerThen);
+                }
+                else
+                {
+                    ReleaseShapes(thenShapes);
+                    ReleaseIntegerRanges(integerThen);
+                }
+                return thenExit > elseExit ? thenExit : elseExit;
+            }
+
             private Fallthrough AnalyzeStatement(Statement statement)
             {
                 switch (statement)
@@ -1064,36 +1107,17 @@ namespace AuroraScript.Compiler.Backend.Code
                         return AnalyzeSwitch(selection);
                     case IfStatement @if:
                         AnalyzeExpression(@if.Condition);
-                        var indexBoundsBeforeIf = IndexBoundCount;
-                        var integerBeforeIf = SnapshotIntegerRanges();
-                        var ifBefore = CopyShapes(_localShapes);
-                        RefineCondition(@if.Condition);
-                        var thenExit = AnalyzeStatement(@if.Body);
-                        var thenShapes = _localShapes;
-                        // Keep the completed path and give the other path its own entry state.
-                        var integerThen = StartAlternatePath(integerBeforeIf);
-                        RestoreIndexBounds(indexBoundsBeforeIf);
-                        _localShapes = ifBefore;
-                        RefineCondition(@if.Condition, truth: false);
-                        var elseExit = AnalyzeStatement(@if.Else);
-                        RestoreIndexBounds(indexBoundsBeforeIf);
-                        if (elseExit == Fallthrough.Never)
-                        {
-                            ReleaseShapes(_localShapes);
-                            _localShapes = thenShapes;
-                            RestoreIntegerRanges(integerThen);
-                        }
-                        else if (thenExit != Fallthrough.Never)
-                        {
-                            JoinShapes(thenShapes);
-                            MergeIntegerRanges(integerThen);
-                        }
-                        else
-                        {
-                            ReleaseShapes(thenShapes);
-                            ReleaseIntegerRanges(integerThen);
-                        }
-                        return thenExit > elseExit ? thenExit : elseExit;
+                        return AnalyzeBranches(@if.Condition, @if.Body, @if.Else);
+                    case SyncStatement sync:
+                        AnalyzeExpression(sync.Target);
+                        AnalyzeExpression(sync.Timeout);
+                        // A different thread may have changed module storage while we waited.
+                        if (_function.IsModuleInitializer) InvalidateModuleValues();
+                        var syncExit = sync.Timeout == null
+                            ? AnalyzeStatement(sync.Body)
+                            : AnalyzeBranches(null, sync.Body, sync.Failed);
+                        if (_function.IsModuleInitializer) InvalidateModuleValues();
+                        return syncExit;
                     case WhileStatement @while:
                         var indexBoundsBeforeWhile = IndexBoundCount;
                         InvalidateLoopWrites(@while);

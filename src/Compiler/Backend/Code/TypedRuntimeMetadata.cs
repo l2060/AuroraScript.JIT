@@ -404,6 +404,21 @@ namespace AuroraScript.Compiler.Backend.Code
             return Method(typeof(TypeCheckOps), name, typeof(ScriptDatum));
         }
 
+        internal static class Sync
+        {
+            private delegate void EnterMonitor(object target, ref bool taken);
+            private delegate void TryEnterMonitor(object target, int milliseconds, ref bool taken);
+
+            internal static readonly MethodInfo Target = ((Func<ScriptDatum, object>)SyncOps.Target).Method;
+            internal static readonly MethodInfo Timeout = ((Func<ScriptDatum, int>)SyncOps.Timeout).Method;
+            internal static readonly MethodInfo Timeout32 = ((Func<int, int>)SyncOps.Timeout32).Method;
+            internal static readonly MethodInfo Timeout64 = ((Func<long, bool, int>)SyncOps.Timeout64).Method;
+            internal static readonly MethodInfo TimeoutNumber = ((Func<double, int>)SyncOps.TimeoutNumber).Method;
+            internal static readonly MethodInfo Enter = ((EnterMonitor)System.Threading.Monitor.Enter).Method;
+            internal static readonly MethodInfo TryEnter = ((TryEnterMonitor)System.Threading.Monitor.TryEnter).Method;
+            internal static readonly MethodInfo Exit = ((Action<object>)System.Threading.Monitor.Exit).Method;
+        }
+
         private static MethodInfo Method(Type type, string name, params Type[] parameterTypes)
         {
             return type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, parameterTypes)

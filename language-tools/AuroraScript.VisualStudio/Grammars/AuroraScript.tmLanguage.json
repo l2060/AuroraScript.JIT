@@ -342,7 +342,11 @@
       "patterns": [
         {
           "name": "keyword.control.conditional.aurora",
-          "match": "(?<![\\w$.])switch\\b(?=\\s*\\([^;{}]*\\)\\s*\\{)"
+          "match": "(?<![\\w$.])(?:switch|sync)\\b(?=\\s*\\([^;{}]*\\)\\s*\\{)"
+        },
+        {
+          "name": "keyword.control.conditional.aurora",
+          "match": "(?<![\\w$.])failed\\b(?=\\s*\\{)"
         },
         {
           "name": "keyword.control.conditional.aurora",

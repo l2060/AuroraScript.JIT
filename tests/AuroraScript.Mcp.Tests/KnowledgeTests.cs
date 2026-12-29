@@ -11,6 +11,7 @@ public class KnowledgeTests(McpHost host)
     [Theory]
     [InlineData("null-operators", "expression.conditional")]
     [InlineData("switch", "control.switch")]
+    [InlineData("sync", "control.sync")]
     [InlineData("loops", "control.do-while")]
     [InlineData("destructuring", "declaration.destructuring")]
     [InlineData("bitwise-assignment", "expression.bitwise-assignment")]

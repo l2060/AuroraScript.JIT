@@ -564,6 +564,10 @@ internal static class AuroraShapeQuery
                     CollectVariableType(block.Statements[i], identifier, function, useModule, index, usePath, ref found, ref resolveModule, ref resolvePath);
                 }
                 return;
+            case SyncStatement sync:
+                CollectVariableType(sync.Body, identifier, function, useModule, index, usePath, ref found, ref resolveModule, ref resolvePath);
+                CollectVariableType(sync.Failed, identifier, function, useModule, index, usePath, ref found, ref resolveModule, ref resolvePath);
+                return;
             case IfStatement ifStatement:
                 CollectVariableType(ifStatement.Body, identifier, function, useModule, index, usePath, ref found, ref resolveModule, ref resolvePath);
                 CollectVariableType(ifStatement.Else, identifier, function, useModule, index, usePath, ref found, ref resolveModule, ref resolvePath);

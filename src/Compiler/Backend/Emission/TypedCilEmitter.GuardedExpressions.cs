@@ -14,7 +14,9 @@ namespace AuroraScript.Compiler.Backend.Emission
 {
     internal sealed partial class TypedCilEmitter
     {
-        private readonly Dictionary<Expression, (LocalBuilder Local, StackValueKind Kind)> _savedOperands =
+        // Expression keys represent evaluated operands. A declaration key identifies a
+        // stable module binding reused across distinct reads inside a sync body.
+        private readonly Dictionary<AstNode, (LocalBuilder Local, StackValueKind Kind)> _savedOperands =
             new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<Expression> _guardedRoots = new(ReferenceEqualityComparer.Instance);
 

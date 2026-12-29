@@ -1504,15 +1504,22 @@ internal sealed class AuroraSyntaxTagger : ITagger<ClassificationTag>
             return declarationClassification;
         }
 
-        if (lastSignificant != '.' && value is "switch" or "case" or "default")
+        if (lastSignificant != '.' && value is "switch" or "sync" or "failed" or "case" or "default")
         {
             var next = SkipTrivia(text, end);
-            if (value == "switch" && lastIdentifier != "func" && next < text.Length && text[next] == '(')
+            if (value is "switch" or "sync" && lastIdentifier != "func" && next < text.Length && text[next] == '(')
             {
                 var close = FindMatchingDelimiter(text, next, '(', ')');
-                if (close >= 0 && NextNonWhitespaceIs(text, close + 1, '{'))
-                    return AuroraSyntaxClassificationTypes.ControlFlow;
+                if (close >= 0)
+                {
+                    var body = SkipTrivia(text, close + 1);
+                    if (body < text.Length && text[body] == '{')
+                        return AuroraSyntaxClassificationTypes.ControlFlow;
+                }
             }
+            // Only the branch between two blocks is a keyword. Keep failed() and property names ordinary.
+            if (value == "failed" && lastSignificant == '}' && next < text.Length && text[next] == '{')
+                return AuroraSyntaxClassificationTypes.ControlFlow;
             if (next < text.Length && lastSignificant is '{' or '}' or ';' &&
                 (value == "case" && (IsIdentifierStart(text[next]) || char.IsDigit(text[next]) ||
                     text[next] is '-' or '\'' or '"') ||

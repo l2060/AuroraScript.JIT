@@ -216,6 +216,12 @@ internal static class AstQuery
                 Visit(ifStatement.Body, state);
                 Visit(ifStatement.Else, state);
                 return;
+            case SyncStatement sync:
+                Visit(sync.Target, state);
+                Visit(sync.Timeout, state);
+                Visit(sync.Body, state);
+                Visit(sync.Failed, state);
+                return;
             case SwitchStatement selection:
                 Visit(selection.Selector, state);
                 foreach (var arm in selection.Arms)

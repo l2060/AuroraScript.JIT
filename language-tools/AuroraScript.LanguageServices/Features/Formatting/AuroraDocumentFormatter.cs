@@ -105,9 +105,9 @@ internal static class AuroraDocumentFormatter
                     documentRoot && token.SymbolId == Symbols.OP_SUBTRACT.Id ||
                     starts?.Contains(token.Offset) == true,
                     conditionalColon,
-                    token.Kind == SyntaxTokenKind.Identifier && token.Length == 6 &&
-                        sourceText.AsSpan(token.Offset, token.Length).SequenceEqual("switch") &&
-                        AnnotationDocumentation.HasSwitchBody(sourceText.AsSpan(token.Offset + token.Length).TrimStart()) &&
+                    token.Kind == SyntaxTokenKind.Identifier && token.Length is 4 or 6 &&
+                        sourceText.AsSpan(token.Offset, token.Length) is Symbols.CTX_SWITCH or Symbols.CTX_SYNC &&
+                        AnnotationDocumentation.HasControlBlock(sourceText.AsSpan(token.Offset + token.Length).TrimStart()) &&
                         (tokens.Count == 0 || tokens[^1].SymbolId != Symbols.PT_DOT.Id &&
                             tokens[^1].SymbolId != Symbols.KW_FUNC.Id)));
             }
@@ -459,7 +459,7 @@ internal static class AuroraDocumentFormatter
         out bool requiredSpace)
     {
         requiredSpace = false;
-        if (current.IsConditionalColon || previous.IsSwitch && current.SymbolId == Symbols.PT_LEFTPARENTHESIS.Id)
+        if (current.IsConditionalColon || previous.IsControlHeader && current.SymbolId == Symbols.PT_LEFTPARENTHESIS.Id)
         {
             requiredSpace = true;
             return true;
@@ -714,7 +714,7 @@ internal static class AuroraDocumentFormatter
         int Length,
         int SymbolId,
         SyntaxTokenKind Kind,
-        bool IsDocumentValueStart, bool IsConditionalColon, bool IsSwitch)
+        bool IsDocumentValueStart, bool IsConditionalColon, bool IsControlHeader)
     {
         public int EndOffset => Offset + Length;
     }

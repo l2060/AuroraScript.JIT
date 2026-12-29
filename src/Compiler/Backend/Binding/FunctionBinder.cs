@@ -152,7 +152,7 @@ namespace AuroraScript.Compiler.Backend.Binding
                 foreach (var statement in _modulePlan.Declaration.Statements)
                 {
                     if (statement is VariableDeclaration variable) DeclarePattern(variable);
-                    else if (statement is SwitchStatement or ForStatement or ForInStatement or WhileStatement)
+                    else if (statement is SyncStatement or SwitchStatement or ForStatement or ForInStatement or WhileStatement)
                         CollectDeclarations(statement);
                 }
                 _scopeStack.Pop();
